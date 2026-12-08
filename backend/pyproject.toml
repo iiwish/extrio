@@ -9,7 +9,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
   "beautifulsoup4>=4.13,<5",
   "crawlee[parsel]>=1.9,<2",
-  "cryptography>=45,<51",
+  "cryptography>=45,<52",
   "fastapi>=0.116,<1",
   "httpx>=0.28,<1",
   "jsonschema[format]>=4.25,<5",
