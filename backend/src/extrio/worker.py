@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import signal
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
@@ -99,18 +100,47 @@ def final_run_status(*, accepted: int, rejected: int, stop_reason: str) -> str:
     return "succeeded"
 
 
+class AnalyticsPublisher:
+    """Queue at most one follow-up per collection while the current snapshot is being written."""
+
+    def __init__(self, store, executor):
+        self.store = store
+        self.executor = executor
+        self.pending: set[str] = set()
+        self.lock = threading.Lock()
+
+    def enqueue(self, collection_id):
+        with self.lock:
+            if collection_id in self.pending:
+                return
+            self.pending.add(collection_id)
+            try:
+                self.executor.submit(self._consume, collection_id)
+            except Exception:
+                self.pending.discard(collection_id)
+                raise
+
+    def _consume(self, collection_id):
+        from extrio.analytics import publish
+
+        # Clear before starting the snapshot so a commit during publication schedules another pass.
+        with self.lock:
+            self.pending.remove(collection_id)
+        publish(self.store, collection_id)
+
+
 class Worker:
-    _publisher: ThreadPoolExecutor | None = None
+    _publisher: AnalyticsPublisher | None = None
 
     def publish_analytics(self, run_id: str) -> None:
         try:
-            from extrio.analytics import after_run
+            from extrio.analytics import publish, run_collection
 
-            # The worker uses a serial publisher. One-shot invocations flush before returning.
-            if self._publisher:
-                self._publisher.submit(after_run, self.store, run_id)
-            else:
-                after_run(self.store, run_id)
+            if collection_id := run_collection(self.store, run_id):
+                if self._publisher:
+                    self._publisher.enqueue(collection_id)
+                else:
+                    publish(self.store, collection_id)
         except Exception:
             logger.warning("Failed to schedule analytics for %s; retry analytics rebuild", run_id, exc_info=True)
 
@@ -625,7 +655,8 @@ class Worker:
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         retention_task = asyncio.create_task(self._retention_loop())
         try:
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analytics") as self._publisher:
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analytics") as executor:
+                self._publisher = AnalyticsPublisher(self.store, executor)
                 await self._serve_jobs()
         finally:
             self._publisher = None

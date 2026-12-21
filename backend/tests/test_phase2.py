@@ -1,8 +1,11 @@
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import duckdb
 import httpx
+import pytest
 from test_agent_tokens import admin as admin
 from test_agent_tokens import create
 from test_collection_versions import client as client
@@ -54,11 +57,31 @@ def test_parquet_catalog_and_sandbox(admin, monkeypatch):
         "load httpfs",
         "install httpfs",
         "with x as (select 1) delete from observations",
+        "select * from duckdb_settings()",
+        "select current_setting('allowed_paths')",
+        "select current_setting('enable_external_access')",
+        "select * from pragma_version()",
+        "select * from information_schema.tables",
+        "select * from sqlite_master",
+        "select * from visible",
+        "select * from query_table('observations')",
+        "select * from query('select 1')",
+        "select * from json_execute_serialized_sql('{}')",
+        "select * from glob('*.csv')",
+        "select * from sniff_csv('test')",
+        "select * from parquet_metadata('test')",
+        "with t as (select * from duckdb_settings()) select * from t",
+        "select * from observations where exists (select 1 from pragma_version())",
+        "select * from observations union all select * from visible",
         "select * from read_csv('/etc/passwd')",
         "select * from read_parquet('https://example.invalid/file')",
     ]:
         assert query(sql).status_code == 422, sql
-    assert query("select current_setting('enable_external_access') as external_access").json()["rows"] == [{"external_access": False}]
+    assert query("select 'duckdb_settings()' as label").json()["rows"] == [{"label": "duckdb_settings()"}]
+    assert query("select json_extract_string(extracted_json, '$.title') as title from observations limit 1").status_code == 200
+    assert query("with t as (select * from observations), u as (select * from t) select count(*) as n from u").json()["rows"] == [
+        {"n": 206}
+    ]
     assert query("select count(*) as n from observations").json()["rows"] == [{"n": 206}]
     assert query("select count(*) as n from latest_entities").json()["rows"] == [{"n": 205}]
     assert query("select count(*) as n from latest_accepted_entities").json()["rows"] == [{"n": 206}]
@@ -215,8 +238,6 @@ def test_collection_deletion_and_delivery_replay(admin, tmp_path):
 
 
 def test_concurrent_approval_and_changed_payload(admin):
-    from concurrent.futures import ThreadPoolExecutor
-
     _, agent = create(admin, scopes=["proposals:create"])
     store = app.store
     source = store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
@@ -227,8 +248,9 @@ def test_concurrent_approval_and_changed_payload(admin):
     assert store.get_collector(source["id"])["schedule"]["revision"] == 2
     key = propose(admin, agent, source, payload={"enabled": False})
     with store.transaction() as conn:
-        conn.execute("UPDATE agent_proposals SET payload_json=? WHERE id=?",
-                     (store.dialect.json_param({"enabled": True}), key.split("/")[-1]))
+        conn.execute(
+            "UPDATE agent_proposals SET payload_json=? WHERE id=?", (store.dialect.json_param({"enabled": True}), key.split("/")[-1])
+        )
     result = admin.post(key + "/approve")
     assert result.status_code == 409 and result.json()["code"] == "PAYLOAD_DIGEST_MISMATCH"
     assert store.get_collector(source["id"])["schedule"]["revision"] == 2
@@ -245,3 +267,202 @@ def test_proposal_idempotency_and_read_scope(admin):
     assert admin.get(P, headers=second).json()["total"] == 0
     assert admin.get(key, headers=second).status_code == 404
     assert admin.post(key + "/reject", headers=first, json={"note": "reject"}).status_code == 403
+
+
+def test_connection_policy_and_concurrent_query_limit(admin, monkeypatch):
+    store = app.store
+    cid = store.create_collection("Queries", "Collect")["id"]
+    analytics.rebuild(store, cid)
+    ready = threading.Barrier(3, timeout=5)
+    release = threading.Event()
+    execute = analytics.execute
+
+    def hold(db, spec, sql):
+        for name in (
+            "enable_external_access",
+            "allow_community_extensions",
+            "allow_unsigned_extensions",
+            "allow_persistent_secrets",
+            "python_enable_replacements",
+        ):
+            assert db.execute("SELECT current_setting(?)", [name]).fetchall()[0] == (False,)
+        assert db.execute("SELECT current_setting('threads')").fetchall()[0] == (1,)
+        with pytest.raises(duckdb.PermissionException):
+            db.execute("SELECT * FROM read_csv('/etc/passwd')")
+        ready.wait()
+        assert release.wait(5)
+        return execute(db, spec, sql)
+
+    def query():
+        return admin.post(API + "/analytics/query", json={"collectionId": cid, "sql": "select 1 as n"})
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as executor:
+        patch.setattr(analytics, "execute", hold)
+        running = [executor.submit(query) for _ in range(2)]
+        try:
+            ready.wait()
+            result = query()
+            assert result.status_code == 429 and result.json()["retryable"]
+        finally:
+            release.set()
+        assert all(task.result().status_code == 200 for task in running)
+    assert query().status_code == 200
+
+
+def test_scoped_rebuild_skips_bad_collection(client, caplog):
+    from test_api_output import output_item, seed_items
+
+    store = app.store
+    other, _ = seed_entity_query(store)
+    damaged = other["collectionId"]
+    source = store.create_collector(
+        "Healthy", "Collect", "https://extra.test", "extra.test", collection_id="collection_extra", collection_name="Extra"
+    )
+    healthy = source["collectionId"]
+    seed_items(store, source["id"], "run_extra", [output_item("extra", source["id"], "run_extra", "2026-09-09 10:00", "key_000")])
+    analytics.rebuild(store)
+    folder = analytics.directory(store, damaged)
+    manifest = folder / "manifest.json"
+    original = manifest.read_bytes()
+    part = folder / json.loads(original)["partitions"]["run_old"]["file"]
+    for damage in ("manifest", "wrong_file", "missing", "parquet"):
+        if damage == "manifest":
+            manifest.write_bytes(b"{")
+        elif damage == "wrong_file":
+            bad = json.loads(original)
+            bad["partitions"]["run_old"]["file"] = "../elsewhere.parquet"
+            manifest.write_text(json.dumps(bad))
+        elif damage == "missing":
+            part.unlink()
+        else:
+            part.write_bytes(b"invalid data")
+        result = client.post(API + "/analytics/rebuild", json={"collectionId": healthy})
+        assert result.status_code == 200 and not result.json()["items"][0]["needsRebuild"]
+        assert (folder / "needs-rebuild").is_file()
+        unavailable = client.post(API + "/analytics/query", json={"collectionId": damaged, "sql": "SELECT * FROM observations"})
+        assert unavailable.status_code == 409 and unavailable.json()["code"] == "ANALYTICS_NOT_READY"
+        assert next(x for x in analytics.status(store)["items"] if x["collectionId"] == damaged)["needsRebuild"]
+        with duckdb.connect(str(folder.parent / "analytics.duckdb"), read_only=True) as db:
+            assert db.execute("SELECT _item_id FROM observations").fetchall() == [("extra",)]
+        analytics.rebuild(store, damaged)
+        assert not (folder / "needs-rebuild").exists() and part.exists()
+    assert "Skipping damaged analytics collection" in caplog.text
+
+
+def test_coalesced_analytics_queue(client, monkeypatch):
+    from extrio.worker import AnalyticsPublisher
+
+    store = app.store
+    first, _ = seed_entity_query(store)
+    worker = make_worker(store, None)
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def rebuild(target, cid, *, incremental):
+        assert target is store and incremental
+        calls.append(cid)
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(analytics, "rebuild", rebuild)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker._publisher = AnalyticsPublisher(store, executor)
+        worker.publish_analytics("run_old")
+        try:
+            assert started.wait(5)
+            with ThreadPoolExecutor(max_workers=4) as producers:
+                list(producers.map(worker.publish_analytics, ["run_new", "run_old"] * 10))
+            worker._publisher.enqueue("other")
+            worker._publisher.enqueue("other")
+            assert worker._publisher.pending == {first["collectionId"], "other"}
+        finally:
+            release.set()
+    assert calls == [first["collectionId"], first["collectionId"], "other"]
+    assert not worker._publisher.pending
+
+
+def test_reject_invalid_signed_decisions_and_large_proposals(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    source.update(
+        status="ready_review", candidate=build_candidate(source, app.contracts, LIST_HTML, [("https://example.com/detail/a", DETAIL_HTML)])
+    )
+    store.save_collector(source)
+    body = {
+        "action": "publish_rule",
+        "targetType": "collector",
+        "targetId": source["id"],
+        "expectedRevision": source.get("managementRevision", 0),
+        "rationale": "review",
+    }
+
+    def submit(decisions, impact=None):
+        return admin.post(P, headers=agent, json={**body, "payload": {"reviewDecisions": decisions}, "impactSummary": impact or {}})
+
+    extra = {**REVIEW_DECISIONS, "unexpected": "approved"}
+    for invalid in (extra, {**REVIEW_DECISIONS, "title": "unknown"}, {**REVIEW_DECISIONS, "title": []}):
+        assert submit(invalid).status_code == 422
+    for invalid in (submit({"太" * 22000: "approved"}), submit(REVIEW_DECISIONS, {"scope": "大" * 22000})):
+        assert invalid.status_code == 422 and invalid.json()["code"] == "PROPOSAL_TOO_LARGE"
+    assert admin.get(P).json()["total"] == 0
+    result = admin.post(
+        API + "/collectors/" + source["id"] + "/publish",
+        json={"reviewDecisions": extra},
+        headers={"Idempotency-Key": "prevent-extra-decision"},
+    )
+    assert result.status_code == 409 and result.json()["code"] == "REVIEW_DECISION_INVALID"
+    assert store.list_rule_versions_for_collector(source["id"]) == []
+
+
+def test_expired_read_has_no_write_transaction(admin, monkeypatch):
+    _, agent = create(admin, scopes=["proposals:create"])
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    key = propose(admin, agent, source)
+    with store.transaction() as conn:
+        conn.execute("UPDATE agent_proposals SET expires_at='2001-01-01T00:00:00Z'")
+    propose(admin, agent, source)
+    with store.transaction() as writer:
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "transaction", lambda: pytest.fail("GET opened a write transaction"))
+            assert admin.get(key).json()["status"] == "expired"
+            for status in ("expired", "pending"):
+                result = admin.get(P, params={"status": status}).json()
+                assert result["total"] == len(result["items"]) == 1 and result["items"][0]["status"] == status
+            assert sorted(p["status"] for p in admin.get(P).json()["items"]) == ["expired", "pending"]
+        assert writer.execute("SELECT count(*) AS n FROM agent_proposals WHERE status='pending'").fetchone()["n"] == 2
+
+
+def test_proposal_request_response_contracts(admin):
+    from jsonschema import Draft202012Validator
+
+    def schema(name):
+        return Draft202012Validator({"$ref": f"#/components/schemas/{name}", "components": app.contracts.openapi["components"]})
+
+    target = app.store.create_collector("Example", "Collect", "https://example.com/", "example.com")
+    body = {
+        "targetId": target["id"],
+        "action": "toggle_schedule",
+        "targetType": "collector",
+        "rationale": "Confirm schedule",
+        "expectedRevision": 0,
+        "payload": {"enabled": True},
+        "payloadDigest": None,
+        "expiresInSeconds": 60,
+    }
+    validator = schema("ProposalInput")
+    validator.validate(body)
+    for delta in ({"extra": True}, {"targetId": ""}, {"targetId": "a" * 201}, {"expectedRevision": 2147483648}):
+        assert not validator.is_valid({**body, **delta})
+        assert admin.post(P, json={**body, **delta}).status_code == 422
+    result = admin.post(P, json=body)
+    assert result.status_code == 201
+    value = result.json()
+    schema("Proposal").validate(value)
+    assert "expiresInSeconds" not in value
+    assert not schema("Proposal").is_valid({**value, "expiresInSeconds": 1})
+    for name, action in (("ApprovalInput", "approve"), ("RejectionInput", "reject")):
+        invalid = {"note": "Review", "extra": False}
+        assert not schema(name).is_valid(invalid)
+        assert admin.post(P + "/" + value["id"] + "/" + action, json=invalid).status_code == 422

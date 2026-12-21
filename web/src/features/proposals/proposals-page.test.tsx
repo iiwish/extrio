@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { api } from '@/api/client'
+import { api, ApiRequestError } from '@/api/client'
 import type { Proposal, UserRole } from '@/api/types'
 import { AuthGate } from '@/features/auth/auth-gate'
 import { ProposalsPage } from './proposals-page'
@@ -11,7 +11,7 @@ import { ProposalsPage } from './proposals-page'
 const proposal: Proposal = {
   id: 'proposal_test', status: 'pending', targetType: 'collector', targetId: 'collector_test',
   action: 'toggle_schedule', expectedRevision: 2, rationale: 'Resume daily runs',
-  proposedBy: { type: 'agent', id: 'agent_test', name: 'Operator' }, expiresInSeconds: 3600,
+  proposedBy: { type: 'agent', id: 'agent_test', name: 'Operator' },
   payload: { enabled: true }, impactSummary: { before: { schedule: { enabled: false } }, proposed: {} },
   payloadDigest: 'test', createdAt: '2026-05-01T00:00:00Z', expiresAt: '2026-05-02T00:00:00Z',
   webReviewPath: '/proposals/proposal_test',
@@ -55,12 +55,30 @@ it('requires a reason and restricts schedule approval to administrators', async 
 
 it('shows the executed receipt only after server confirmation', async () => {
   const user = mount('administrator')
-  const decide = vi.spyOn(api, 'decideProposal').mockRejectedValueOnce(new Error('conflict'))
+  const decide = vi.spyOn(api, 'decideProposal').mockRejectedValueOnce(new ApiRequestError({
+    code: 'REVISION_CONFLICT', message: 'Conflict', requestId: 'request', retryable: false,
+  }, 409))
     .mockResolvedValueOnce({ ...proposal, status: 'executed', decidedByUserId: 'admin' })
   await user.click(await screen.findByText('批准并执行'))
-  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(await screen.findByRole('alert')).toHaveTextContent('请核对提案状态和目标版本')
   expect(screen.queryByText('已执行')).toBeNull()
   await user.click(screen.getByText('批准并执行'))
   expect(await screen.findByText('audit_test')).toBeInTheDocument()
   expect(decide).toHaveBeenCalledWith(proposal.id, 'approve', '')
+})
+
+it.each([403, 422, 500, undefined])('shows the specific error for %s instead of a conflict', async (status) => {
+  const user = mount('administrator')
+  const message = status ? `Request failed (${status})` : 'Connection failed'
+  vi.spyOn(api, 'decideProposal').mockRejectedValue(new ApiRequestError({
+    code: 'UNEXPECTED_RESPONSE', message, requestId: 'request', retryable: false,
+  }, status))
+  await user.click(await screen.findByText('批准并执行'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(message)
+  expect(screen.getByRole('textbox')).toBeInTheDocument()
+})
+
+it.each([['2.9', 2], ['-1', 1], ['bad', 1], ['Infinity', 1_000_000]])('normalizes page %s', async (input, expected) => {
+  mount('viewer', '/proposals?page=' + input)
+  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('pending', expected))
 })

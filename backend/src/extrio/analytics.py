@@ -9,6 +9,7 @@ import re
 import tempfile
 import threading
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 import duckdb
@@ -21,6 +22,39 @@ from extrio.store import coverage_metadata, utc_now
 
 logger = logging.getLogger(__name__)
 TIMEOUT = 5
+QUERY_SLOTS = threading.BoundedSemaphore(2)
+PUBLIC_VIEWS = frozenset({"observations", "latest_entities", "latest_accepted_entities"})
+TABLE_FUNCTIONS = frozenset({"range", "generate_series", "unnest", "json_each", "json_tree"})
+# Only pure analytics functions. New engine extensions, introspection and dynamic SQL stay inaccessible by default.
+FUNCTIONS = TABLE_FUNCTIONS | frozenset(
+    """
+    + - * / // % ** ^ & | ~ << >> || -> ->> ~~ !~~ ~~* !~~* !
+    abs ceil ceiling floor trunc round round_even sign exp pow power sqrt cbrt ln log log2 log10 pi
+    sin cos tan asin acos atan atan2 degrees radians mod isfinite isnan isinf
+    count count_star countif count_if sum avg mean min max min_by max_by first last any_value arg_min arg_max
+    approx_count_distinct approx_quantile approx_top_k median quantile quantile_cont quantile_disc mode
+    stddev stddev_pop stddev_samp variance var_pop var_samp covar_pop covar_samp corr bool_or bool_and
+    row_number rank dense_rank percent_rank cume_dist ntile lead lag first_value last_value nth_value
+    greatest least if ifnull coalesce nullif typeof grouping grouping_id
+    length char_length octet_length strlen lower upper concat concat_ws replace repeat trim ltrim rtrim left right
+    substring substr contains starts_with ends_with prefix suffix reverse strpos instr split_part string_split
+    regexp_matches regexp_full_match regexp_extract regexp_extract_all regexp_replace regexp_split_to_array
+    strftime strptime try_strptime date_part datepart date_trunc datetrunc date_diff datediff date_add date_sub
+    time_bucket epoch epoch_ms epoch_us epoch_ns to_timestamp make_date make_timestamp year month day week quarter
+    dayname monthname dayofweek dayofyear isodow isoyear yearweek hour minute second today now current_date current_timestamp
+    list list_value list_extract list_contains list_distinct list_sort list_count array_agg array_length array_extract
+    string_agg group_concat struct_pack struct_extract map map_extract map_extract_value
+    json json_value json_extract json_extract_string json_extract_path json_extract_path_text json_exists
+    json_type json_valid json_keys json_array_length json_contains json_structure json_object json_array
+    json_group_object json_group_array json_group_structure to_json array_to_json row_to_json from_json
+""".split()
+)
+
+
+class QueryBusy(Exception):
+    """All per-process analytics connections are in use."""
+
+
 COLUMNS = """_item_id _run_id _collector_id _collection_id _collection_version _rule_version_id
 _rule_digest _attestation_id _decision _change_type _observed_at _source_url _artifact_mode
 _entity_key extracted_json _created_at""".split()
@@ -142,9 +176,82 @@ def parquet_source(paths):
     return f"read_parquet([{literals}], hive_partitioning=false)"
 
 
+class Partition(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    file: str = Field(pattern=r"^[a-f0-9]{64}\.parquet$")
+    rows: int = Field(ge=0)
+
+
+class Manifest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    collectionId: str
+    latestRunId: str | None
+    updatedAt: str
+    coverageComplete: bool
+    rowCount: int = Field(ge=0)
+    pendingQualityCount: int = Field(ge=0)
+    partitions: dict[str, Partition]
+
+
+def load_manifest(folder):
+    manifest = Manifest.model_validate_json((folder / "manifest.json").read_bytes())
+    if manifest.collectionId != folder.name or manifest.rowCount != sum(p.rows for p in manifest.partitions.values()):
+        raise ValueError("Inconsistent analytics manifest")
+    if manifest.latestRunId is not None and manifest.latestRunId not in manifest.partitions:
+        raise ValueError("Unknown latest run")
+    return manifest
+
+
+@lru_cache(maxsize=8192)
+def verify_partition(path, inode, changed_ns, size):
+    # Immutable files can be checked once per file identity. Replacements and in-place damage invalidate the cache.
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != path.stem:
+            raise ValueError("Partition checksum mismatch")
+        stream.seek(0)
+        metadata = pq.read_metadata(stream)
+    if metadata.schema.to_arrow_schema() != SCHEMA:
+        raise ValueError("Unexpected analytics schema")
+    return metadata.num_rows
+
+
+def partition_paths(folder, manifest, *, verify=False):
+    paths = []
+    for part in manifest.partitions.values():
+        path = folder / part.file
+        if path.is_symlink() or not path.is_file():
+            raise FileNotFoundError
+        if verify:
+            stat = path.stat()
+            if verify_partition(path, stat.st_ino, stat.st_ctime_ns, stat.st_size) != part.rows:
+                raise ValueError("Partition row count mismatch")
+        if part.rows:
+            paths.append(path)
+    return paths
+
+
+def catalog_paths(store, base, targets):
+    paths = []
+    for folder in base.iterdir():
+        if not folder.is_dir() or folder.is_symlink() or not store.get_collection(folder.name):
+            continue
+        try:
+            # Add all or none of a collection. A partial collection would misrepresent coverage.
+            paths.extend(partition_paths(folder, load_manifest(folder), verify=True))
+        except (OSError, ValueError, pa.ArrowException):
+            if folder in targets:
+                raise
+            logger.warning("Skipping damaged analytics collection %s; retry analytics rebuild", folder.name, exc_info=True)
+            try:
+                (folder / "needs-rebuild").touch()
+            except OSError:
+                logger.warning("Cannot mark analytics collection %s for rebuild", folder.name)
+    return paths
+
+
 def snapshot(store, folder, temp, incremental):
     manifest = folder / "manifest.json"
-    prior = json.loads(manifest.read_text())["partitions"] if incremental and manifest.exists() else {}
+    prior = load_manifest(folder).model_dump()["partitions"] if incremental and manifest.exists() else {}
     parts = {}
     with store.connect() as conn:
         conn.execute("BEGIN" if store.dialect.name == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -195,12 +302,11 @@ def rebuild(store, cid=None, *, incremental=False):
         folders = [directory(store, key) for key in ids]
         for folder in folders:
             folder.mkdir(exist_ok=True)
-            (folder / "needs-rebuild").touch()
-            snapshot(store, folder, temp, incremental)
-        paths = []
-        for entry in base.glob("*/manifest.json"):
-            if entry.parent != temp and store.get_collection(entry.parent.name):
-                paths.extend(entry.parent / p["file"] for p in json.loads(entry.read_text())["partitions"].values() if p["rows"])
+            marker = folder / "needs-rebuild"
+            reuse = incremental and not marker.exists()
+            marker.touch()
+            snapshot(store, folder, temp, reuse)
+        paths = catalog_paths(store, base, set(folders))
         catalog = temp / "analytics.duckdb"
         with duckdb.connect(str(catalog)) as db:
             views(db, parquet_source(paths))
@@ -210,33 +316,62 @@ def rebuild(store, cid=None, *, incremental=False):
     return status(store, cid)
 
 
-def after_run(store, run_id):
+def run_collection(store, run_id):
+    with store.connect() as conn:
+        row = conn.execute(
+            "SELECT collection_id FROM source_history_ownership WHERE resource_type='run' AND resource_id=?", (run_id,)
+        ).fetchone()
+    return row["collection_id"] if row else None
+
+
+def publish(store, collection_id):
     try:
-        with store.connect() as conn:
-            row = conn.execute(
-                "SELECT collection_id FROM source_history_ownership WHERE resource_type='run' AND resource_id=?", (run_id,)
-            ).fetchone()
-        if row and row["collection_id"]:
-            rebuild(store, row["collection_id"], incremental=True)
+        rebuild(store, collection_id, incremental=True)
     except Exception:
-        logger.warning("Analytics publication failed for %s; retry analytics rebuild", run_id, exc_info=True)
+        logger.warning("Analytics publication failed for %s; retry analytics rebuild", collection_id, exc_info=True)
 
 
 def status(store, cid=None):
     items = []
     for key in [cid] if cid is not None else [c["id"] for c in store.list_collections()]:
         folder = directory(store, key)
-        manifest = folder / "manifest.json"
-        data = json.loads(manifest.read_text()) if manifest.exists() else {"collectionId": key}
-        parts = data.pop("partitions", {})
-        data["needsRebuild"] = (
-            not manifest.exists()
-            or not (folder.parent / "analytics.duckdb").exists()
-            or (folder / "needs-rebuild").exists()
-            or any(not (folder / part["file"]).is_file() for part in parts.values())
-        )
+        try:
+            manifest = load_manifest(folder)
+            partition_paths(folder, manifest)
+            data = manifest.model_dump(exclude={"partitions"})
+            data["needsRebuild"] = not (folder.parent / "analytics.duckdb").exists() or (folder / "needs-rebuild").exists()
+        except (OSError, ValueError):
+            data = {"collectionId": key, "needsRebuild": True}
         items.append(data)
     return {"items": items}
+
+
+def validate_node(node, tables):
+    if isinstance(node, list):
+        for child in node:
+            validate_node(child, tables)
+        return
+    if not isinstance(node, dict):
+        return
+
+    # A CTE name becomes visible only after its own query has been validated, within this scope.
+    for entry in node.get("cte_map", {}).get("map", []):
+        validate_node(entry["value"], tables)
+        tables = tables | {entry["key"].lower()}
+
+    kind = node.get("type")
+    if kind == "BASE_TABLE" or "function_name" in node:
+        path = node.get("qualified_name", {}).get("path", [])
+        if len(path) != 1:
+            raise ValueError
+        name = path[0].lower()
+        if name not in (tables if kind == "BASE_TABLE" else FUNCTIONS):
+            raise ValueError
+    if kind == "TABLE_FUNCTION" and node.get("function", {}).get("function_name", "").lower() not in TABLE_FUNCTIONS:
+        raise ValueError
+    for key, child in node.items():
+        if key != "cte_map":
+            validate_node(child, tables)
 
 
 def validate_sql(db, spec):
@@ -246,6 +381,11 @@ def validate_sql(db, spec):
     statements = db.extract_statements(sql)
     if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
         raise ValueError
+    raw = db.execute("SELECT json_serialize_sql(?, skip_null:=true, skip_empty:=true, skip_default:=true)", [sql]).fetchall()[0][0]
+    tree = json.loads(raw)
+    if tree.get("error") or len(tree.get("statements", [])) != 1:
+        raise ValueError
+    validate_node(tree["statements"][0], PUBLIC_VIEWS)
     return sql
 
 
@@ -264,16 +404,30 @@ def execute(db, spec, sql):
 
 
 def query(store, spec):
+    if not QUERY_SLOTS.acquire(blocking=False):
+        raise QueryBusy
+    try:
+        return _query(store, spec)
+    finally:
+        QUERY_SLOTS.release()
+
+
+def _query(store, spec):
     folder = directory(store, spec.collectionId)
-    manifest = folder / "manifest.json"
-    if not manifest.exists():
-        raise FileNotFoundError
-    data = json.loads(manifest.read_text())
+    try:
+        manifest = load_manifest(folder)
+        paths = partition_paths(folder, manifest, verify=(folder / "needs-rebuild").exists())
+    except (OSError, ValueError, pa.ArrowException) as exc:
+        raise FileNotFoundError from exc
+    data = manifest.model_dump(exclude={"partitions"})
     data["needsRebuild"] = (folder / "needs-rebuild").exists()
-    paths = [folder / p["file"] for p in data.pop("partitions").values() if p["rows"]]
     with duckdb.connect(
         config={
             "enable_external_access": False,
+            "allow_community_extensions": False,
+            "allow_unsigned_extensions": False,
+            "allow_persistent_secrets": False,
+            "python_enable_replacements": False,
             "threads": 1,
             "memory_limit": "256MB",
             "temp_directory": "",

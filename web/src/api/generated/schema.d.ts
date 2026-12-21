@@ -13,6 +13,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Only the three public analytics views, scoped CTEs and approved analytics functions are accessible. */
         post: operations["queryAnalytics"];
         delete?: never;
         options?: never;
@@ -1441,17 +1442,26 @@ export interface components {
             action: "publish_rule" | "delete_collector" | "update_collector_intent" | "toggle_schedule" | "delete_collection" | "replay_delivery";
             expectedRevision: number;
             rationale: string;
+            /** @description Compact UTF-8 JSON up to 65536 bytes. */
             payload?: {
                 [key: string]: unknown;
             };
-            payloadDigest?: string;
+            payloadDigest?: string | null;
+            /** @description Compact UTF-8 JSON up to 65536 bytes. */
             impactSummary?: {
                 [key: string]: unknown;
             };
             /** @description Defaults to 86400 seconds. */
             expiresInSeconds?: number;
         };
-        Proposal: components["schemas"]["ProposalInput"] & {
+        Proposal: {
+            /** @enum {string} */
+            targetType: "collector" | "collection" | "delivery";
+            targetId: string;
+            /** @enum {string} */
+            action: "publish_rule" | "delete_collector" | "update_collector_intent" | "toggle_schedule" | "delete_collection" | "replay_delivery";
+            expectedRevision: number;
+            rationale: string;
             id: string;
             status: components["schemas"]["ProposalStatus"];
             payload: {
@@ -1708,7 +1718,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -3294,6 +3304,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnalyticsResult"];
                 };
             };
+            429: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };

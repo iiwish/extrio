@@ -72,9 +72,9 @@ Web 只访问 `/api/v1`。FastAPI 控制面是领域状态的唯一在线写入�
 
 ### 分析与变更提案
 
-`POST /analytics/query` 要求会话或 `analytics:query`、`data:read` 之一。仅支持单条 SELECT 或 WITH SELECT，禁止分号与外部访问。查询 `observations`、`latest_entities`、`latest_accepted_entities` 时默认隐藏拒收，最新实体先排名后过滤。通过 `json_extract_string(extracted_json, '$.title')` 提取字段。默认 100 行，上限 500 行，单行 64 KiB、总计 512 KiB，超限截断。执行预算 5 秒。管理员通过 `extrio analytics status` 和 `extrio analytics rebuild [--collection ID]` 检查或恢复目录。外部读者以只读模式打开 `$EXTRIO_INSTANCE_DIR/analytics/analytics.duckdb`，本地目录包含全部决策。
+`POST /analytics/query` 要求会话或 `analytics:query`、`data:read` 之一。仅支持单条 SELECT 或 WITH SELECT。语法树校验仅允许下列三个视图、查询内定义的 CTE 和获准的分析函数，禁止系统目录、动态 SQL、分号与外部访问。单个 API 进程同时执行至多两条分析查询，超额返回可重试的 429。查询 `observations`、`latest_entities`、`latest_accepted_entities` 时默认隐藏拒收，最新实体先排名后过滤。通过 `json_extract_string(extracted_json, '$.title')` 提取字段。默认 100 行，上限 500 行，单行 64 KiB、总计 512 KiB，超限截断。执行预算 5 秒。管理员通过 `extrio analytics status` 和 `extrio analytics rebuild [--collection ID]` 检查或恢复目录。外部读者以只读模式打开 `$EXTRIO_INSTANCE_DIR/analytics/analytics.duckdb`，本地目录包含全部决策。定向重建跳过清单或分区受损的其他采集需求，标记其需要重建并记录告警。
 
-`POST /proposals` 要求工程师或管理员角色，Agent 需 `proposals:create`。可选 Idempotency-Key 按主体去重。只有创建权限的 Agent 可查看自己的提案，`read:all` 可查看全部提案。来源以 managementRevision、需求以 revision、投递以 redeliveryCount 为 expectedRevision。payload 分别为发布的 reviewDecisions、调度的 enabled、目标变更的 intent 或删除和重放的空对象。服务端核对规范化 JSON 的 SHA-256 十六进制摘要并冻结目标快照摘要。默认有效期 24 小时。人工审核员可批准 publish_rule，管理员可批准所有动作。批准同步执行并返回 executed 与 receipt，重复审批或目标漂移返回 409。拒绝须填写 note。
+`POST /proposals` 要求工程师或管理员角色，Agent 需 `proposals:create`。可选 Idempotency-Key 按主体去重。只有创建权限的 Agent 可查看自己的提案，`read:all` 可查看全部提案。来源以 managementRevision、需求以 revision、投递以 redeliveryCount 为 expectedRevision。payload 分别为发布的 reviewDecisions、调度的 enabled、目标变更的 intent 或删除和重放的空对象。服务端核对规范化 JSON 的 SHA-256 十六进制摘要并冻结目标快照摘要。payload 和 impactSummary 各自的紧凑 UTF-8 JSON 上限为 65536 字节。发布决定必须逐项匹配所有候选字段，取值为 approved、risk_accepted 或 excluded，并符合必填和风险约束。默认有效期 24 小时，读取提案时按到期时间展示和筛选过期状态。人工审核员可批准 publish_rule，管理员可批准所有动作。批准同步执行并返回 executed 与 receipt，重复审批或目标漂移返回 409。拒绝须填写 note。
 
 ### Agent 身份
 

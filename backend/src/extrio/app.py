@@ -87,7 +87,6 @@ contracts = ContractBundle(settings.contracts_path)
 rule_signer = LocalEd25519Signer(settings.signing_private_key_path, settings.signing_key_id)
 credential_cipher = CredentialCipher(settings.credential_encryption_key_path)
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out"}
-ALLOWED_REVIEW_DECISIONS = {"approved", "risk_accepted", "excluded"}
 ALLOWED_MODEL_PROVIDERS = {"openai", "deepseek", "qwen", "custom"}
 MODEL_PROVIDER_NAMES = {"openai": "OpenAI", "deepseek": "DeepSeek", "qwen": "阿里云百炼", "custom": "OpenAI 兼容服务"}
 mutation_lock = threading.RLock()
@@ -2436,12 +2435,12 @@ def _publish_rule(collector_id: str, request: Request, idempotency_key: str, bod
 def publish_reviewed(command_store, collector, decisions, audit):
     require_active(collector)
     fields = (collector.get("candidate") or {}).get("fields", [])
-    if not isinstance(decisions, dict):
+    if not isinstance(decisions, dict) or set(decisions) != {field["key"] for field in fields}:
         raise proposals.Error("REVIEW_DECISION_INVALID")
     invalid = []
     for field in fields:
         decision = decisions.get(field["key"])
-        valid = isinstance(decision, str) and decision in ALLOWED_REVIEW_DECISIONS
+        valid = isinstance(decision, str) and decision in proposals.ALLOWED_REVIEW_DECISIONS
         valid = valid and (not field["required"] or decision == "approved")
         valid = valid and (not field["warning"] or decision in {"risk_accepted", "excluded"})
         if not valid:
@@ -3147,6 +3146,8 @@ app.openapi = custom_openapi
 def query_analytics(request: Request, spec: analytics.Query):
     try:
         return analytics.query(store, spec)
+    except analytics.QueryBusy:
+        return platform_error(request, "ANALYTICS_BUSY", "Analytics query capacity reached. Retry shortly.", 429, retryable=True)
     except KeyError:
         return platform_error(request, "COLLECTION_NOT_FOUND", "Collection not found", 404)
     except FileNotFoundError:

@@ -12,6 +12,7 @@ paths:
   /analytics/query:
     post:
       operationId: queryAnalytics
+      description: Only the three public analytics views, scoped CTEs and approved analytics functions are accessible.
       security: [{sessionCookie: []}, {agentBearer: []}]
       x-agent-scopes-any: ['analytics:query', 'data:read']
       requestBody:
@@ -25,6 +26,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/AnalyticsResult'}
+        '429':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /analytics/status:
@@ -2854,43 +2857,48 @@ components:
       enum: [pending, approved, rejected, expired, executed, failed]
     ProposalInput:
       type: object
+      additionalProperties: false
       required: [targetType, targetId, action, expectedRevision, rationale]
       properties:
         targetType: {type: string, enum: [collector, collection, delivery]}
-        targetId: {type: string}
+        targetId: {type: string, minLength: 1, maxLength: 200}
         action: {type: string, enum: [publish_rule, delete_collector, update_collector_intent, toggle_schedule, delete_collection, replay_delivery]}
-        expectedRevision: {type: integer, minimum: 0}
+        expectedRevision: {type: integer, minimum: 0, maximum: 2147483647}
         rationale: {type: string, minLength: 1, maxLength: 2000}
-        payload: {type: object, additionalProperties: true}
-        payloadDigest: {type: string}
-        impactSummary: {type: object, additionalProperties: true}
+        payload: {type: object, additionalProperties: true, description: Compact UTF-8 JSON up to 65536 bytes.}
+        payloadDigest: {type: [string, 'null']}
+        impactSummary: {type: object, additionalProperties: true, description: Compact UTF-8 JSON up to 65536 bytes.}
         expiresInSeconds: {type: integer, minimum: 1, maximum: 604800, description: Defaults to 86400 seconds.}
     Proposal:
-      allOf:
-        - {$ref: '#/components/schemas/ProposalInput'}
-        - type: object
-          required: [id, status, payload, payloadDigest, impactSummary, proposedBy, webReviewPath, expiresAt, createdAt, receipt]
+      type: object
+      additionalProperties: false
+      required: [id, targetType, targetId, action, expectedRevision, rationale, status, payload, payloadDigest, impactSummary, proposedBy, webReviewPath, expiresAt, createdAt, receipt]
+      properties:
+        targetType: {type: string, enum: [collector, collection, delivery]}
+        targetId: {type: string, minLength: 1, maxLength: 200}
+        action: {type: string, enum: [publish_rule, delete_collector, update_collector_intent, toggle_schedule, delete_collection, replay_delivery]}
+        expectedRevision: {type: integer, minimum: 0, maximum: 2147483647}
+        rationale: {type: string, minLength: 1, maxLength: 2000}
+        id: {type: string}
+        status: {$ref: '#/components/schemas/ProposalStatus'}
+        payload: {type: object, additionalProperties: true}
+        impactSummary: {type: object, additionalProperties: true}
+        payloadDigest: {type: string}
+        proposedBy:
+          type: object
+          required: [type, id, name]
           properties:
+            type: {type: string}
             id: {type: string}
-            status: {$ref: '#/components/schemas/ProposalStatus'}
-            payload: {type: object, additionalProperties: true}
-            impactSummary: {type: object, additionalProperties: true}
-            payloadDigest: {type: string}
-            proposedBy:
-              type: object
-              required: [type, id, name]
-              properties:
-                type: {type: string}
-                id: {type: string}
-                name: {type: string}
-            webReviewPath: {type: string}
-            expiresAt: {type: string}
-            createdAt: {type: string}
-            decidedByUserId: {type: [string, 'null']}
-            decisionNote: {type: [string, 'null']}
-            decidedAt: {type: [string, 'null']}
-            executedAt: {type: [string, 'null']}
-            receipt: {$ref: '#/components/schemas/Receipt'}
+            name: {type: string}
+        webReviewPath: {type: string}
+        expiresAt: {type: string}
+        createdAt: {type: string}
+        decidedByUserId: {type: [string, 'null']}
+        decisionNote: {type: [string, 'null']}
+        decidedAt: {type: [string, 'null']}
+        executedAt: {type: [string, 'null']}
+        receipt: {$ref: '#/components/schemas/Receipt'}
     ProposalList:
       type: object
       required: [items, total]
@@ -2899,10 +2907,12 @@ components:
         total: {type: integer}
     ApprovalInput:
       type: object
+      additionalProperties: false
       properties:
         note: {type: string, maxLength: 2000}
     RejectionInput:
       type: object
+      additionalProperties: false
       required: [note]
       properties:
         note: {type: string, minLength: 1, maxLength: 2000}
@@ -3348,6 +3358,19 @@ components:
         - CANDIDATE_VALIDATION_FAILED
         - RULE_ATTESTATION_INVALID
         - REVIEW_DECISION_INVALID
+        - ANALYTICS_BUSY
+        - ANALYTICS_NOT_READY
+        - ANALYTICS_TIMEOUT
+        - INVALID_ANALYTICS_QUERY
+        - INVALID_PROPOSAL
+        - PROPOSAL_TOO_LARGE
+        - TARGET_NOT_FOUND
+        - PROPOSAL_NOT_FOUND
+        - PROPOSAL_CONFLICT
+        - PROPOSAL_NOT_PENDING
+        - DECISION_NOTE_REQUIRED
+        - PAYLOAD_DIGEST_MISMATCH
+        - REVISION_CONFLICT
         - OPERATION_CANCELLED
         - OPERATION_TIMED_OUT
         - JOB_CANCELLED

@@ -3,7 +3,7 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
-import { api } from '@/api/client'
+import { api, ApiRequestError } from '@/api/client'
 import type { Proposal } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -57,7 +57,11 @@ function ProposalReview({ id }: { id: string }) {
         <section>{t('after')}<pre>{proposed}</pre></section>
       </div>
       <details><summary>{t('snapshot')}</summary><pre>{pretty(snapshot)}</pre></details>
-      {decision.isError && <p role="alert">{t('conflict')}</p>}
+      {decision.isError && <p role="alert">
+        {decision.error instanceof ApiRequestError && decision.error.status === 409
+          ? t('conflict')
+          : decision.error.message || t('api:error.requestFailed', { keyPrefix: '' })}
+      </p>}
       {p.status === 'pending' && (reviewer ? <footer>
         {p.action !== 'toggle_schedule' && <p>{t('irreversible')}</p>}
         {!approve && <p>{t('admin')}</p>}
@@ -85,7 +89,7 @@ function ProposalList() {
   const { t, i18n } = useTranslation('common')
   const [params, setParams] = useSearchParams()
   const status = params.get('status') ?? 'pending'
-  const page = Math.max(1, Number(params.get('page')) || 1)
+  const page = Math.min(1_000_000, Math.max(1, Math.trunc(Number(params.get('page')) || 1)))
   const query = useQuery({ queryKey: ['proposals', status, page], queryFn: () => api.proposals(status, page), retry: false })
   const { data } = query
   const date = (time: string) => new Date(time).toLocaleString(i18n.language, { dateStyle: 'short', timeStyle: 'short' })

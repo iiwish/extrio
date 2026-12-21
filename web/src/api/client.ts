@@ -88,9 +88,11 @@ export class ApiRequestError extends Error {
   requestId: string
   retryable: boolean
   pointer?: string | null
+  readonly status?: number
 
-  constructor(error: PlatformError) {
+  constructor(error: PlatformError, status?: number) {
     super(error.message)
+    this.status = status
     this.name = 'ApiRequestError'
     this.code = error.code
     this.requestId = error.requestId
@@ -131,7 +133,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         : i18next.t('api:error.requestFailed'),
       requestId: response.headers.get('X-Request-ID') ?? 'request_id_unavailable',
       retryable: response.status >= 500,
-    })
+    }, response.status)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -145,7 +147,7 @@ function requestError(response: Response): ApiRequestError {
       : i18next.t('api:error.requestFailed'),
     requestId: response.headers.get('X-Request-ID') ?? 'request_id_unavailable',
     retryable: response.status >= 500,
-  })
+  }, response.status)
 }
 
 export interface ItemsQuery {

@@ -3,7 +3,7 @@
   "docsetVersion": "v0.46.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-21T11:50:12.747Z",
+  "generatedAt": "2026-12-21T12:13:24.664Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -92,12 +92,12 @@
     {
       "path": "docs/contracts/openapi.yaml",
       "version": "extrio.control-plane.v1",
-      "sha256": "5587bb0b335a33d50a975edb74028ff75af08d2e48e3be8ad7e2a7d73c11e940"
+      "sha256": "d3f25ea024eb269789ec3485c61856c3a53cc6beacb3b3011a8d62c2953e8f79"
     },
     {
       "path": "docs/contracts/api-contract.md",
       "version": "v1.17.0",
-      "sha256": "21743945264352f44e5d6fed0d58959a6b6e4a7c7de506de45302ce8beb8072c"
+      "sha256": "be31571dd1d26767e0ea72fce921456404e4d9e3712b43f4572e0d99cc983b57"
     },
     {
       "path": "docs/runtime-contract.md",
@@ -132,7 +132,7 @@
     {
       "path": "docs/frontend-prototype.md",
       "version": "v1.38.1",
-      "sha256": "e503417d4f8d0901a2c45aa23eb8e8203bfa756c07cfaa91c0ba3b3bfcb0c767"
+      "sha256": "f78708e03274ad78cdae3643a7ead0fb944bd00a2251d2f2cce377900f946757"
     },
     {
       "path": "docs/backend-vertical-slice.md",

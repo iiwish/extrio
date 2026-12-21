@@ -1,5 +1,6 @@
 """One locked transaction for proposal validation, domain command, audit and decision."""
 
+import json
 import uuid
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,8 @@ from extrio.integrity import IntegrityError
 from extrio.receipts import receipt, summary
 from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store, payload_hash, utc_now
 
+ALLOWED_REVIEW_DECISIONS = frozenset({"approved", "risk_accepted", "excluded"})
+JSON_BYTE_LIMIT = 65536
 Action = Literal["publish_rule", "delete_collector", "delete_collection", "toggle_schedule", "update_collector_intent", "replay_delivery"]
 Status = Literal["pending", "approved", "rejected", "expired", "executed", "failed"]
 
@@ -76,6 +79,13 @@ def locked_target(store, kind, key):
 
 
 def validate(spec):
+    for value in (spec.payload, spec.impactSummary):
+        try:
+            encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        except (ValueError, RecursionError) as exc:
+            raise Error("INVALID_PROPOSAL", 422) from exc
+        if len(encoded) > JSON_BYTE_LIMIT:
+            raise Error("PROPOSAL_TOO_LARGE", 422)
     kind = {"delete_collection": "collection", "replay_delivery": "delivery"}.get(spec.action, "collector")
     p = spec.payload
     expected = {"toggle_schedule": {"enabled"}, "publish_rule": {"reviewDecisions"}, "update_collector_intent": {"intent"}}
@@ -86,14 +96,15 @@ def validate(spec):
     if "intent" in p and (not isinstance(p["intent"], str) or not 1 <= len(p["intent"].strip()) <= 10000):
         raise Error("INVALID_PROPOSAL", 422)
     if "reviewDecisions" in p and (
-        not isinstance(p["reviewDecisions"], dict) or any(not isinstance(v, str) for v in p["reviewDecisions"].values())
+        not isinstance(p["reviewDecisions"], dict)
+        or any(not isinstance(v, str) or v not in ALLOWED_REVIEW_DECISIONS for v in p["reviewDecisions"].values())
     ):
         raise Error("INVALID_PROPOSAL", 422)
     if spec.payloadDigest is not None and spec.payloadDigest != payload_hash(p):
         raise Error("PAYLOAD_DIGEST_MISMATCH")
 
 
-def view(store, row):
+def view(store, row, *, now=None):
     if row is None:
         raise Error("PROPOSAL_NOT_FOUND", 404)
     return {
@@ -103,7 +114,7 @@ def view(store, row):
         "targetId": row["target_id"],
         "expectedRevision": row["expected_revision"],
         "payloadDigest": row["payload_digest"],
-        "status": row["status"],
+        "status": "expired" if row["status"] == "pending" and row["expires_at"] <= (now or utc_now()) else row["status"],
         "payload": store.dialect.decode_json(row["payload_json"]),
         "impactSummary": store.dialect.decode_json(row["impact_summary_json"]),
         "rationale": row["rationale"],
@@ -124,8 +135,8 @@ def fetch(store, conn, key):
 
 
 def read(store, actor, key=None, status=None, page=1, limit=50):
-    with store.transaction() as conn:
-        conn.execute("UPDATE agent_proposals SET status='expired' WHERE status='pending' AND expires_at<=?", (utc_now(),))
+    with store.connect() as conn:
+        now = utc_now()
         own = actor.get("agentTokenId") and "read:all" not in actor["scopes"]
         if key:
             result = fetch(store, conn, key)
@@ -134,7 +145,13 @@ def read(store, actor, key=None, status=None, page=1, limit=50):
             return result
         filters = []
         params = ()
-        if status:
+        if status == "pending":
+            filters.append("status='pending' AND expires_at>?")
+            params += (now,)
+        elif status == "expired":
+            filters.append("(status='expired' OR (status='pending' AND expires_at<=?))")
+            params += (now,)
+        elif status:
             filters.append("status=?")
             params += (status,)
         if own:
@@ -146,7 +163,7 @@ def read(store, actor, key=None, status=None, page=1, limit=50):
             "SELECT * FROM agent_proposals" + where + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
             (*params, limit, (page - 1) * limit),
         )
-        return {"items": [view(store, r) for r in rows], "total": total}
+        return {"items": [view(store, r, now=now) for r in rows], "total": total}
 
 
 def create(store, spec, actor, audit, idempotency_key=None):
@@ -169,7 +186,10 @@ def create(store, spec, actor, audit, idempotency_key=None):
         before = summary(target)
         if spec.action == "publish_rule":
             candidate = target.get("candidate") or {}
-            before.update(fields=candidate.get("fields", []), candidateDigest=payload_hash(candidate))
+            fields = candidate.get("fields", [])
+            if set(spec.payload["reviewDecisions"]) != {field["key"] for field in fields}:
+                raise Error("REVIEW_DECISION_INVALID", 422)
+            before.update(fields=fields, candidateDigest=payload_hash(candidate))
         if spec.action == "delete_collector":
             before["plan"] = lifecycle_plan(scoped, spec.targetId, conn)
         impact = {"before": before, "proposed": spec.impactSummary, "requiresAdmin": spec.action != "publish_rule"}
