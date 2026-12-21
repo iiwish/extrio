@@ -1241,6 +1241,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Operation'
+        '403':
+          $ref: '#/components/responses/PlatformError'
+        '404':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /ai-runs:
@@ -1497,6 +1501,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '404':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /items/export:
@@ -1564,6 +1572,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '404':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /items/{itemId}:
@@ -1590,6 +1602,10 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/HarvestResult'
                   - $ref: '#/components/schemas/ProjectedItem'
+        '404':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /collectors/{collectorId}/sinks:
@@ -1843,8 +1859,8 @@ components:
     ItemFields:
       name: fields
       in: query
-      description: Repeated or comma-separated extractedData keys.
-      schema: {type: array, items: {type: string}}
+      description: Up to 100 repeated or comma-separated extractedData keys, 1–64 characters each and 6500 characters total.
+      schema: {type: array, maxItems: 100, items: {type: string, minLength: 1, maxLength: 6500}}
     ItemCompact:
       name: compact
       in: query
@@ -2679,7 +2695,7 @@ components:
         expiresAt: {type: [string, 'null'], format: date-time}
         revokedAt: {type: [string, 'null'], format: date-time}
         lastUsedAt: {type: [string, 'null'], format: date-time}
-        status: {enum: [active, expired, revoked]}
+        status: {enum: [active, issuer_inactive, expired, revoked]}
     AgentTokenList:
       type: object
       required: [items]

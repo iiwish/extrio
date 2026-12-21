@@ -1302,7 +1302,7 @@ export interface components {
             /** Format: date-time */
             lastUsedAt: string | null;
             /** @enum {unknown} */
-            status: "active" | "expired" | "revoked";
+            status: "active" | "issuer_inactive" | "expired" | "revoked";
         };
         AgentTokenList: {
             items: components["schemas"]["AgentToken"][];
@@ -3020,7 +3020,7 @@ export interface components {
         NumberedPage: number;
         /** @description Literal case-insensitive text search for numbered lists. */
         ListSearch: string;
-        /** @description Repeated or comma-separated extractedData keys. */
+        /** @description Up to 100 repeated or comma-separated extractedData keys, 1–64 characters each and 6500 characters total. */
         ItemFields: string[];
         /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
         ItemCompact: boolean;
@@ -4577,6 +4577,8 @@ export interface operations {
                     "application/json": components["schemas"]["Operation"];
                 };
             };
+            403: components["responses"]["PlatformError"];
+            404: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -4853,7 +4855,7 @@ export interface operations {
                 page?: number;
                 /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
                 view?: components["parameters"]["ItemView"];
-                /** @description Repeated or comma-separated extractedData keys. */
+                /** @description Up to 100 repeated or comma-separated extractedData keys, 1–64 characters each and 6500 characters total. */
                 fields?: components["parameters"]["ItemFields"];
                 /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
                 compact?: components["parameters"]["ItemCompact"];
@@ -4893,6 +4895,8 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            404: components["responses"]["PlatformError"];
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -4901,7 +4905,7 @@ export interface operations {
             query: {
                 /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
                 view?: components["parameters"]["ItemView"];
-                /** @description Repeated or comma-separated extractedData keys. */
+                /** @description Up to 100 repeated or comma-separated extractedData keys, 1–64 characters each and 6500 characters total. */
                 fields?: components["parameters"]["ItemFields"];
                 /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
                 compact?: components["parameters"]["ItemCompact"];
@@ -4944,6 +4948,8 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            404: components["responses"]["PlatformError"];
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -4952,7 +4958,7 @@ export interface operations {
             query?: {
                 /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
                 view?: components["parameters"]["ItemView"];
-                /** @description Repeated or comma-separated extractedData keys. */
+                /** @description Up to 100 repeated or comma-separated extractedData keys, 1–64 characters each and 6500 characters total. */
                 fields?: components["parameters"]["ItemFields"];
                 /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
                 compact?: components["parameters"]["ItemCompact"];
@@ -4977,6 +4983,8 @@ export interface operations {
                     "application/json": components["schemas"]["HarvestResult"] | components["schemas"]["ProjectedItem"];
                 };
             };
+            404: components["responses"]["PlatformError"];
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };

@@ -14,6 +14,8 @@
     "revoke": "Revoke",
     "confirm": "Revoke token",
     "confirmText": "Clients using “{{name}}” will lose access immediately. This action is irreversible.",
+    "secret": "One-time secret",
+    "issuer_inactive": "Issuer inactive",
     "active": "Active",
     "revoked": "Revoked",
     "expired": "Expired",

@@ -463,3 +463,29 @@ async def test_streamable_http_isolates_callers_and_checks_role_and_scope(store)
         assert "403" in await invoke(read["token"])
         assert "403" in await invoke(viewer["token"])
         assert "COLLECTOR_NOT_FOUND" in await invoke(os.environ["EXTRIO_API_TOKEN"])
+
+
+async def test_invalid_authorization_rejected_before_client_construction(monkeypatch):
+    def unexpected_client(*args, **kwargs):
+        pytest.fail("malformed Authorization reached API client")
+
+    monkeypatch.setattr(mcp_server, "ApiClient", unexpected_client)
+    inner = RecordingApp()
+    middleware = BearerTokenMiddleware(inner)
+    valid = b"Bearer ext_" + b"a" * 16
+    invalid = [valid[:-1], valid + b"a" * 113, valid + b" ", valid + b".", valid + b"\n", valid + b"\xff"]
+    cases = [[(b"authorization", value)] for value in invalid]
+    cases.append([(b"Authorization", valid), (b"authorization", valid)])
+    for headers in cases:
+        messages = await _drive_asgi(middleware, {"type": "http", "method": "POST", "path": "/mcp", "headers": headers})
+        assert messages[0]["status"] == 401
+    assert not inner.scopes
+
+
+async def test_invalid_resource_id_is_tool_error(store):
+    for value in ("", "..", "a/b", "x?y", "x#y"):
+        with pytest.raises(mcp_server.ToolError, match="VALIDATION_FAILED"):
+            mcp_server.segment(value)
+    async with create_connected_server_and_client_session(server()) as s:
+        result = await s.call_tool("get_item", {"item_id": "a/b"})
+        assert result.isError and "VALIDATION_FAILED" in result.content[0].text

@@ -82,7 +82,9 @@ def test_semantic_views_and_projection(admin):
 def test_migration_parity():
     root = Path(__file__).parents[1] / "migrations"
     sqlite = (root / "015_agent_tokens.sqlite.sql").read_text()
-    assert sqlite.replace("scopes_json TEXT", "scopes_json JSONB") == (root / "015_agent_tokens.postgres.sql").read_text()
+    assert "idx_agent_tokens_created_by_user_id ON agent_tokens(created_by_user_id)" in sqlite
+    assert "idx_agent_tokens_created_at ON agent_tokens(created_at DESC)" in sqlite
+    assert sqlite.replace("scopes_json TEXT", "scopes_json JSONB") == (root / "015_agent_tokens.pg.sql").read_text()
 
 
 def test_cli_dry_run_and_json(capsys):
@@ -158,3 +160,127 @@ async def test_cli_routes_and_credentials(monkeypatch):
             "method": method, "path": "/api/v1" + path}
     status = await user_cli.execute(user_cli.parse(["status"]), transport=httpx.MockTransport(request))
     assert status["health"]["path"] == "/healthz" and not status["ready"]["ready"]
+
+
+def test_last_used_is_best_effort_under_write_contention(admin, caplog):
+    row, bearer = create(admin)
+    with app.store.transaction() as conn:
+        conn.execute("UPDATE agent_tokens SET name=name WHERE id=?", (row["id"],))
+        assert admin.get("/api/v1/items", headers=bearer).status_code == 200
+    assert "last_used_at update failed" in caplog.text and row["token"] not in caplog.text
+    assert admin.get(ROOT).json()["items"][0]["lastUsedAt"] is None
+    assert admin.get("/api/v1/items", headers=bearer).status_code == 200
+    assert admin.get(ROOT).json()["items"][0]["lastUsedAt"]
+
+
+def test_agent_paths_are_denied_by_default_even_with_admin_cookie(admin):
+    _, bearer = create(admin)
+    for path in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc", "/metrics", "/api/v1/collectors"):
+        response = admin.get(path, headers=bearer)
+        assert response.status_code == 403 and response.json()["code"] == "FORBIDDEN"
+        assert response.json()["requestId"] == response.headers["X-Request-ID"]
+    # Readiness also checks optional worker dependencies absent from this fixture.
+    assert admin.get("/readyz", headers=bearer).status_code == admin.get("/readyz").status_code
+    for path in ("/healthz", "/api/v1/items"):
+        assert admin.get(path, headers=bearer).status_code == 200
+    assert admin.get("/api/v1/items", headers=[*bearer.items(), *bearer.items()]).status_code == 401
+
+
+def test_issuer_status_matches_authentication_on_disable_demotion_and_restore(admin):
+    from extrio.auth import hash_password
+
+    row, bearer = create(admin)
+    app.store.create_user(username="manager", role="administrator", display_name="Manager", password_hash=hash_password("manager-fixture"))
+    assert admin.post("/api/v1/auth/login", json={"username": "manager", "password": "manager-fixture"}).status_code == 200
+
+    def check(status):
+        assert admin.get(ROOT).json()["items"][0]["status"] == status
+        assert admin.get("/api/v1/items", headers=bearer).status_code == (200 if status == "active" else 401)
+
+    issuer = row["createdByUserId"]
+    for disable, restore in [({"enabled": False}, {"enabled": True}), ({"role": "engineer"}, {"role": "administrator"})]:
+        app.store.update_user(issuer, **disable)
+        check("issuer_inactive")
+        app.store.update_user(issuer, **restore)
+        check("active")
+    app.store.update_user(issuer, enabled=False)
+    assert admin.post(ROOT + "/" + row["id"] + "/revoke").json()["status"] == "revoked"
+    check("revoked")
+    app.store.update_user(issuer, enabled=True)
+    check("revoked")
+
+
+def test_agent_cancel_distinguishes_missing_from_non_run(admin):
+    _, bearer = create(admin, scopes=["runs:cancel"])
+    collector = app.store.create_collector("Test", "Collect", "https://example.com", "example.com")
+    app.store.save_operation({"kind": "explore", "id": "op_test", "status": "queued"}, collector["id"])
+    for operation, status, code in [("missing", 404, "OPERATION_NOT_FOUND"), ("op_test", 403, "FORBIDDEN")]:
+        response = admin.post(f"/api/v1/operations/{operation}/cancel", headers={**bearer, "Idempotency-Key": "cancel-test-" + operation})
+        assert response.status_code == status and response.json()["code"] == code
+    assert app.store.get_operation("op_test")["status"] == "queued"
+
+
+def test_projection_and_export_validation(admin):
+    seed_entity_query(app.store)
+    _, bearer = create(admin)
+    for path in ("items", "items/export?format=csv", "items/export?format=jsonl"):
+        response = admin.get("/api/v1/" + path + ("&" if "?" in path else "?") + "collectorId=missing", headers=bearer)
+        assert response.status_code == 404 and response.json()["code"] == "COLLECTOR_NOT_FOUND"
+    for path, params in [("items", {"limit": 1}), ("items/export", {"format": "jsonl", "entityKey": "key_000"}), ("items/latest", {})]:
+        def project(keys, path=path, params=params):
+            return admin.get("/api/v1/" + path, params={**params, "fields": keys}, headers=bearer)
+
+        for fields in ("", "a,,b", "x" * 65, ["a"] * 101, ",".join(["a"] * 101), " " * 6500 + "a"):
+            assert project(fields).status_code == 422
+        assert project(["x" * 64] * 100).status_code == 200
+
+
+def test_scoped_window_reuse_and_post_rank_filters(admin, monkeypatch):
+    from test_api_output import output_item, seed_items
+
+    from extrio.store_dialect import DialectConnection
+
+    store = app.store
+    source, _ = seed_entity_query(store)
+    extra = store.create_collector("Extra", "Collect", "https://extra.test", "extra.test",
+                                   collection_id="collection_extra", collection_name="Extra")
+    seed_items(store, extra["id"], "run_extra", [output_item("extra", extra["id"], "run_extra", "2026-09-09 10:00", "key_000")])
+    execute = DialectConnection.execute
+    windows = []
+
+    def trace(conn, sql, params=()):
+        if "ROW_NUMBER()" in sql.upper():
+            windows.append((sql, params))
+        return execute(conn, sql, params)
+
+    monkeypatch.setattr(DialectConnection, "execute", trace)
+
+    def check_window(column, first_param):
+        assert len(windows) == 1
+        sql, values = windows.pop()
+        assert sql.upper().count("ROW_NUMBER()") == 1 and values[0] == first_param
+        where = sql.split("WINDOW history")[0].split("WHERE")[-1]
+        assert column in where and "=?" in where
+        if store.dialect.name == "sqlite" and column == "collectorId":
+            with store.connect() as conn:
+                plan = execute(conn, "EXPLAIN QUERY PLAN " + sql, values).fetchall()
+                assert any("SEARCH i USING INDEX idx_items_entity_latest" in row["detail"] for row in plan)
+
+    filters = dict(view="latest_accepted_entities", collector_id=source["id"], decision="accepted", compact=True)
+    page = store.list_items_cursor(**filters, page_number=1000, limit=50)
+    assert page["total"] == 205 and page["pendingQualityCount"] == 1
+    assert page["pagination"]["page"] == 5 and len(page["items"]) == 5 and page["nextCursor"] is None
+    check_window("collectorId", source["id"])
+    filters.update(entity_key="key_000", run_id="run_old", q="Hospital")
+    page = store.list_items_cursor(**filters)
+    assert page["pendingQualityCount"] == 0 and [row["id"] for row in page["items"]] == ["old_000"]
+    check_window("collectorId", source["id"])
+    assert list(store.iter_items_export(**filters)) == page["items"]
+    check_window("collectorId", source["id"])
+    filters["view"] = "latest_entities"
+    page = store.list_items_cursor(**filters)
+    assert page["total"] == 0 and not page["items"]
+    check_window("collectorId", source["id"])
+    summary = store.dataset_summary(source["collectionId"])
+    assert (summary["observationCount"], summary["latestAcceptedEntityCount"], summary["pendingQualityCount"]) == (207, 206, 1)
+    check_window("owner.collection_id", source["collectionId"])

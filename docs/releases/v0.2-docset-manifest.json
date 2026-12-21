@@ -3,7 +3,7 @@
   "docsetVersion": "v0.46.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-21T11:01:41.403Z",
+  "generatedAt": "2026-12-21T11:26:27.932Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -12,12 +12,12 @@
     {
       "path": "docs/SSOT.md",
       "version": "v0.46.0",
-      "sha256": "1c31c0b8cad0641313c9f3d205f10d3da26692d47fa3d8631241b7eda45bd977"
+      "sha256": "7b83c9c737aaa38cad40ed9b49108c23f42b1505bcd4783fd0c582259bf6e45b"
     },
     {
       "path": "docs/product-contract.md",
       "version": "v0.46.0",
-      "sha256": "f2ea4cd74a21ad99d6798ccc8f7c5b5b1c11d2ed1f3ed7f61ff747f4c8c46a21"
+      "sha256": "a98f2c77ccf90898c4ca408c0c613b283288de6c61449eee6998dfc12239d240"
     },
     {
       "path": "docs/domain-model.md",
@@ -92,12 +92,12 @@
     {
       "path": "docs/contracts/openapi.yaml",
       "version": "extrio.control-plane.v1",
-      "sha256": "344af00fda677714784041e1c2de1d2722dcd5a08cbc10d9037f9f40ab3cc4e7"
+      "sha256": "a7ca8ac3a1d364e9ee278b89319f8f0de0e00f5adec7f724fa7eac6ec8e95e54"
     },
     {
       "path": "docs/contracts/api-contract.md",
       "version": "v1.16.0",
-      "sha256": "84fdaa2a950de6ebe60072f3eabdbc264f6131cfd937f257de3af3314434b11b"
+      "sha256": "fb3c669e2f70805c94777697448edbffbc9025bdfc9ebe1a8287838b7904fddd"
     },
     {
       "path": "docs/runtime-contract.md",
@@ -132,7 +132,7 @@
     {
       "path": "docs/frontend-prototype.md",
       "version": "v1.38.1",
-      "sha256": "ae0ff8b5e08a2bf039923f88902358cf6b2080d66a82e5e1d214f4519cd0640e"
+      "sha256": "07553e24b8c8fca4179910e465af2ca04d6ada0580290efeb49a768e0d2d0356"
     },
     {
       "path": "docs/backend-vertical-slice.md",
@@ -152,7 +152,7 @@
     {
       "path": "docs/releases/v0.2-acceptance.md",
       "version": "v0.46.0",
-      "sha256": "51b26a8d75fb46e1f47f88b9c39b78499ee3ab160da806b2124cb4b7e761ebdc"
+      "sha256": "d211572cced9783f71a6b1f2c084c88a8072259ebcb31bb3fc10f43c98fbbc16"
     },
     {
       "path": "docs/planning/v1.0-scope-matrix.md",

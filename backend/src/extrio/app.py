@@ -21,6 +21,7 @@ from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from pydantic import AfterValidator
 from starlette.background import BackgroundTask
 
 from extrio import agent_tokens
@@ -625,10 +626,15 @@ async def request_id_middleware(request: Request, call_next):
     request.state.auth_user = None
     if "authorization" in request.headers and request.method != "OPTIONS":
         scheme, _, token = request.headers["authorization"].partition(" ")
-        if scheme.lower() == "bearer" and token.startswith("ext_"):
+        if len(request.headers.getlist("authorization")) == 1 and scheme.lower() == "bearer" and re.fullmatch(
+            r"ext_[A-Za-z0-9_-]{16,128}", token
+        ):
             request.state.auth_user = await asyncio.to_thread(agent_tokens.authenticate, store, token)
         if request.state.auth_user is None:
             return platform_error(request, "AUTH_REQUIRED", "Agent Token 无效、已过期或已撤销", 401)
+        # FastAPI's built-in docs and other non-APIRoutes skip route dependencies.
+        if request.url.path not in {"/healthz", "/readyz"} and not request.url.path.startswith("/api/v1/"):
+            return await scope_denied(request, ScopeDenied())
     elif not settings.auth_enabled:
         request.state.auth_user = {
             "id": "user_local_development",
@@ -2357,8 +2363,12 @@ def cancel_operation(operation_id: str, request: Request, idempotency_key: str |
 
     if error := require_idempotency(request, idempotency_key):
         return error
-    if request.state.auth_user.get("agentTokenId") and (store.get_operation(operation_id) or {}).get("kind") != "run":
-        raise ScopeDenied
+    if request.state.auth_user.get("agentTokenId"):
+        operation = store.get_operation(operation_id)
+        if operation is None:
+            return platform_error(request, "OPERATION_NOT_FOUND", "Operation 不存在", 404)
+        if operation.get("kind") != "run":
+            raise ScopeDenied
     scope = principal_scope(request, f"POST:/operations/{operation_id}/cancel")
     body = {"operationId": operation_id}
     if found := replay(scope, idempotency_key, body, request):
@@ -2796,6 +2806,20 @@ EXPORT_BYTES_CAP = 256 * 1024 * 1024
 ITEM_VIEWS = "^(observations|entities|latest_entities|latest_accepted_entities)$"
 
 
+def validate_item_fields(groups: list[str] | None) -> list[str] | None:
+    if groups is None:
+        return None
+    if sum(map(len, groups)) > 6500:
+        raise ValueError("field projection too long")
+    keys = [key.strip() for group in groups for key in group.split(",")]
+    if len(keys) > 100 or any(not 1 <= len(key) <= 64 for key in keys):
+        raise ValueError("invalid field projection")
+    return keys
+
+
+ItemFields = Annotated[list[str] | None, Query(max_length=100), AfterValidator(validate_item_fields)]
+
+
 @app.get("/api/v1/items")
 def list_items(
     request: Request,
@@ -2803,7 +2827,7 @@ def list_items(
     cursor: str | None = Query(None),
     page_number: int | None = Query(None, alias="page", ge=1),
     view: str = Query("observations", pattern=ITEM_VIEWS),
-    fields: Annotated[list[str] | None, Query()] = None,
+    fields: ItemFields = None,
     compact: bool | None = Query(None),
     include_raw: bool | None = Query(None, alias="includeRaw"),
     include_lineage: bool | None = Query(None, alias="includeLineage"),
@@ -2814,7 +2838,7 @@ def list_items(
     source_host: str | None = Query(None, alias="sourceHost"),
     q: str | None = Query(None, max_length=500),
 ):
-    if collector_id and request.state.auth_user.get("agentTokenId") and store.get_collector(collector_id, include_deleted=True) is None:
+    if collector_id is not None and store.get_collector(collector_id, include_deleted=True) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     if page_number is not None and cursor is not None:
         return platform_error(request, "INVALID_CURSOR", "page 与 cursor 不能同时使用", 400)
@@ -2848,13 +2872,15 @@ def export_items(
     decision: str | None = Query(None),
     entity_key: str | None = Query(None, alias="entityKey"),
     view: str = Query("observations", pattern=ITEM_VIEWS),
-    fields: Annotated[list[str] | None, Query()] = None,
+    fields: ItemFields = None,
     compact: bool | None = Query(None),
     include_raw: bool | None = Query(None, alias="includeRaw"),
     include_lineage: bool | None = Query(None, alias="includeLineage"),
     source_host: str | None = Query(None, alias="sourceHost"),
     q: str | None = Query(None, max_length=500),
 ):
+    if collector_id is not None and store.get_collector(collector_id, include_deleted=True) is None:
+        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     filters = {
         "collector_id": collector_id,
         "run_id": run_id,
@@ -2910,7 +2936,7 @@ def export_items(
 def get_item(
     item_id: str, request: Request,
     view: str = Query("observations", pattern=ITEM_VIEWS),
-    fields: Annotated[list[str] | None, Query()] = None,
+    fields: ItemFields = None,
     compact: bool | None = Query(None),
     include_raw: bool | None = Query(None, alias="includeRaw"),
     include_lineage: bool | None = Query(None, alias="includeLineage"),

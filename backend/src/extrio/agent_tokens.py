@@ -1,12 +1,17 @@
 """Scoped bearer principals. Only allow explicitly enumerated FastAPI routes."""
+import logging
 import secrets
+import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import psycopg
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from extrio.auth import ROLES, session_token_hash, validate_role
 from extrio.store import IdempotencyConflict, Store, payload_hash, utc_now
+
+logger = logging.getLogger(__name__)
 
 DATA_PATHS = {
     "/items", "/items/export", "/items/{item_id}", "/collections", "/collections/{collection_id}/schema",
@@ -65,20 +70,33 @@ class TokenRequest(BaseModel):
         return expiry
 
 
-def metadata(store, row):
+def _issuer_active_sql(store):
+    return f"u.enabled={store.dialect.bool_true()} AND u.role='administrator'"
+
+
+def metadata(store, row, *, active_issuer=True):
     expires = row["expires_at"]
     expired = bool(expires and datetime.fromisoformat(expires) <= datetime.now(UTC))
+    status = "active" if active_issuer else "issuer_inactive"
+    if row["revoked_at"]:
+        status = "revoked"
+    elif expired:
+        status = "expired"
     return {
         "id": row["id"], "name": row["name"], "tokenPrefix": row["token_prefix"], "role": row["role"],
         "scopes": store.dialect.decode_json(row["scopes_json"]), "createdByUserId": row["created_by_user_id"],
         "expiresAt": expires, "revokedAt": row["revoked_at"], "createdAt": row["created_at"], "lastUsedAt": row["last_used_at"],
-        "status": "revoked" if row["revoked_at"] else "expired" if expired else "active",
+        "status": status,
     }
 
 
 def list_tokens(store: Store):
     with store.connect() as conn:
-        return [metadata(store, row) for row in conn.execute("SELECT * FROM agent_tokens ORDER BY created_at DESC").fetchall()]
+        rows = conn.execute(
+            f"SELECT t.*, ({_issuer_active_sql(store)}) AS issuer_active FROM agent_tokens t "
+            "LEFT JOIN auth_users u ON u.id=t.created_by_user_id ORDER BY t.created_at DESC"
+        ).fetchall()
+        return [metadata(store, row, active_issuer=row["issuer_active"]) for row in rows]
 
 
 def issue(store: Store, spec: TokenRequest, audit: dict, key: str | None = None):
@@ -122,7 +140,7 @@ def authenticate(store: Store, token: str):
     with store.connect() as conn:
         row = conn.execute(
             "SELECT t.* FROM agent_tokens t JOIN auth_users u ON u.id=t.created_by_user_id "
-            "WHERE t.token_hash=? AND t.revoked_at IS NULL AND u.enabled AND u.role='administrator'",
+            f"WHERE t.token_hash=? AND t.revoked_at IS NULL AND {_issuer_active_sql(store)}",
             (session_token_hash(token),),
         ).fetchone()
     if not row or row["role"] not in ROLES or metadata(store, row)["status"] != "active":
@@ -130,9 +148,18 @@ def authenticate(store: Store, token: str):
     now = datetime.now(UTC)
     threshold = now - timedelta(minutes=1)
     if not row["last_used_at"] or datetime.fromisoformat(row["last_used_at"]) < threshold:
-        with store.transaction() as conn:
-            conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL "
-                         "AND (last_used_at IS NULL OR last_used_at<?)",
-                         (utc_now(), row["id"], threshold.isoformat().replace("+00:00", "Z")))
+        # Use a single autocommit UPDATE. A normal SQLite transaction takes
+        # BEGIN IMMEDIATE before we can reduce the connection's busy timeout.
+        try:
+            with store.connect() as conn:
+                if store.dialect.name == "sqlite":
+                    conn.execute("PRAGMA busy_timeout=0")
+                else:
+                    conn.execute("SET lock_timeout = '50ms'")
+                conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL "
+                             "AND (last_used_at IS NULL OR last_used_at<?)",
+                             (utc_now(), row["id"], threshold.isoformat().replace("+00:00", "Z")))
+        except (sqlite3.DatabaseError, psycopg.DatabaseError) as exc:
+            logger.warning("Agent last_used_at update failed for %s (%s)", row["id"], type(exc).__name__)
     return {"id": row["id"], "agentTokenId": row["id"], "actorType": "agent", "role": row["role"],
             "scopes": store.dialect.decode_json(row["scopes_json"])}

@@ -23,6 +23,7 @@ import pytest
 from test_item_query import seed_entity_query
 from test_overview import seed_overview
 
+from extrio import agent_tokens
 from extrio.cli import create_backup, restore_backup
 from extrio.credentials import CredentialCipher
 from extrio.store import IdempotencyConflict, InvalidCursor, Store, UsernameTaken
@@ -111,12 +112,32 @@ def test_initialize_applies_baseline_migrations_idempotently(pg_store: Store) ->
         "deliveries",
         "delivery_attempts",
         "audit_events",
+        "agent_tokens",
         "collector_schedules",
         "platform_setting_values",
         "collection_versions",
         "collection_migrations",
         "field_suggestions",
     }.issubset(tables)
+
+
+def test_agent_token_lifecycle_and_indexes(pg_store: Store) -> None:
+    with pg_store.connect() as conn:
+        indexes = {row["indexname"] for row in conn.execute(
+            "SELECT indexname FROM pg_indexes WHERE schemaname='public' AND tablename='agent_tokens'"
+        ).fetchall()}
+        assert {"idx_agent_tokens_created_by_user_id", "idx_agent_tokens_created_at"} <= indexes
+    admin = pg_store.create_first_auth_user(username="admin", display_name="Admin", password_hash="fixture")
+    audit = {"tenantId": "default", "actorId": admin["id"], "requestId": "test_pg_token"}
+    spec = agent_tokens.TokenRequest(name="PG", role="engineer", scopes=["data:read"])
+    issued = agent_tokens.issue(pg_store, spec, audit)
+    identity = agent_tokens.authenticate(pg_store, issued["token"])
+    assert identity["agentTokenId"] == issued["id"] and identity["scopes"] == spec.scopes
+    listed, = agent_tokens.list_tokens(pg_store)
+    assert listed["lastUsedAt"] and listed["status"] == "active" and "token" not in listed
+    assert agent_tokens.revoke(pg_store, issued["id"], audit)["status"] == "revoked"
+    assert agent_tokens.authenticate(pg_store, issued["token"]) is None
+    assert pg_store.verify_audit_chain("default")
 
 
 def test_runtime_initializes_without_schema_create_privilege(pg_store: Store, monkeypatch) -> None:

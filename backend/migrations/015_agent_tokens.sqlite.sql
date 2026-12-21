@@ -11,3 +11,5 @@ CREATE TABLE agent_tokens (
     last_used_at TEXT,
     created_at TEXT NOT NULL
 );
+CREATE INDEX idx_agent_tokens_created_by_user_id ON agent_tokens(created_by_user_id);
+CREATE INDEX idx_agent_tokens_created_at ON agent_tokens(created_at DESC);

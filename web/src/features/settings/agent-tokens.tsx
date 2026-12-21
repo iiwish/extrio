@@ -48,7 +48,7 @@ export function AgentTokens() {
     try {
       if (mode === 'create') {
         const form = new FormData(event.currentTarget)
-        const expires = String(form.get('expires'))
+        const expires = String(form.get('expires') ?? '')
         if (expires && !(Date.parse(expires) > Date.now())) {
           setError(t('tokens.invalid'))
           return
@@ -99,7 +99,7 @@ export function AgentTokens() {
           <td>{row.lastUsedAt ? date(row.lastUsedAt) : t('tokens.unused')}</td>
           <td><span className={row.status === 'active' ? 'text-emerald-700' : 'text-muted-foreground'}>{t(`tokens.${row.status}`)}</span>
             {row.revokedAt && <small>{date(row.revokedAt)}</small>}</td>
-          <td>{row.status === 'active' && <Button size="sm" variant="outline" onClick={() => setMode(row)}>{t('tokens.revoke')}</Button>}</td>
+          <td>{(row.status === 'active' || row.status === 'issuer_inactive') && <Button size="sm" variant="outline" onClick={() => setMode(row)}>{t('tokens.revoke')}</Button>}</td>
         </tr>)}
         {!query.data.length && <tr><td colSpan={7} className="text-center text-muted-foreground">{t('tokens.empty')}</td></tr>}</tbody>
       </table>}
@@ -110,7 +110,7 @@ export function AgentTokens() {
           <DialogDescription>{mode === 'create' ? t('tokens.description') : mode === 'issued' ? t('tokens.warning') :
             t('tokens.confirmText', { name: mode?.name })}</DialogDescription>
         </DialogHeader>
-        {mode === 'issued' ? <Input readOnly aria-label="Token" className="font-mono" value={secret} onFocus={event => event.target.select()} /> :
+        {mode === 'issued' ? <Input readOnly aria-label={t('tokens.secret')} className="font-mono" value={secret} onFocus={event => event.target.select()} /> :
           <form id="agent-form" className="settings-dialog-form" onSubmit={submit}>
             {mode === 'create' && <>
               <div className="grid grid-cols-2 gap-4">

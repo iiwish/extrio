@@ -128,6 +128,19 @@ describe('agent tokens', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
+  it('explains inactive issuers and still allows revocation', async () => {
+    vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+      user: { id: 'admin', username: 'admin', displayName: 'Admin', role: 'administrator' } })
+    vi.spyOn(api, 'agentTokens').mockResolvedValue([{
+      id: 'agent_test', name: 'Feed', tokenPrefix: 'ext_prefix', role: 'viewer', scopes: ['data:read'],
+      status: 'issuer_inactive', expiresAt: null, revokedAt: null, lastUsedAt: null,
+      createdByUserId: 'disabled-admin', createdAt: '2026-12-21T00:00:00Z',
+    }])
+    mount('/settings?tab=tokens', true)
+    expect(await screen.findByText('签发人不可用')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled()
+  })
+
   it('shows a secret only on issue, copies it and confirms revocation', async () => {
     const user = userEvent.setup()
     vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
@@ -147,9 +160,11 @@ describe('agent tokens', () => {
     expect(dialog.getByRole('checkbox', { name: /runs:trigger/ })).toBeDisabled()
     await user.selectOptions(dialog.getByRole('combobox'), 'engineer')
     await user.click(dialog.getByRole('checkbox', { name: /runs:trigger/ }))
+    // Disabled optional controls are omitted from FormData.
+    dialog.getByLabelText(/过期时间/).setAttribute('disabled', '')
     await user.click(dialog.getByRole('button', { name: '新建 Token' }))
     expect(create).toHaveBeenCalledWith({ name: 'Feed', role: 'engineer', scopes: row.scopes, expiresAt: null })
-    expect(await dialog.findByDisplayValue('ext_prefix_fixture')).toBeInTheDocument()
+    expect(await dialog.findByLabelText('一次性明文')).toHaveValue('ext_prefix_fixture')
     await user.click(dialog.getByRole('button', { name: '复制 Token' }))
     expect(await navigator.clipboard.readText()).toEqual('ext_prefix_fixture')
     await user.click(dialog.getByRole('button', { name: '完成' }))

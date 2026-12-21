@@ -14,6 +14,8 @@
     "revoke": "撤销",
     "confirm": "撤销 Token",
     "confirmText": "撤销后，使用「{{name}}」的客户端将无法继续访问。此操作不可撤回。",
+    "secret": "一次性明文",
+    "issuer_inactive": "签发人不可用",
     "active": "有效",
     "revoked": "已撤销",
     "expired": "已过期",
