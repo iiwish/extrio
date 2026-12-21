@@ -49,6 +49,7 @@ def test_parquet_catalog_and_sandbox(admin, monkeypatch):
     for sql in [
         "select 1;select 2",
         "PRAGMA version",
+        "SELECT * FROM (SHOW ALL TABLES)",
         "call foo()",
         "copy observations to 'x'",
         "delete from observations",

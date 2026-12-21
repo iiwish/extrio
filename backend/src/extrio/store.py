@@ -41,7 +41,7 @@ DEFAULT_COLLECTOR_SCHEDULE = {
 }
 DEFAULT_COLLECTION_ID = "collection_nationwide_tender"
 DEFAULT_COLLECTION_NAME = "全国公共资源交易标讯"
-SINK_TYPES = ("webhook",)
+SINK_TYPES = ("webhook", "postgres_sink", "parquet_directory_sink", "duckdb_snapshot_sink", "s3_parquet_sink")
 DELIVERY_STATUSES = ("pending", "delivering", "delivered", "failed", "dead_lettered")
 EXPORT_ITEMS_CAP = 100_000
 OPERATION_METRIC_KEYS = (
@@ -2512,6 +2512,7 @@ class Store:
     def iter_items_export(
         self,
         *,
+        collection_id: str | None = None,
         fields: str | list[str] | None = None,
         compact: bool = False,
         include_raw: bool | None = None,
@@ -2543,9 +2544,15 @@ class Store:
             q=q,
         )
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        if collection_id is not None:
+            where += (" AND " if where else "WHERE ") + (
+                "run_id IN (SELECT resource_id FROM source_history_ownership WHERE resource_type='run' AND collection_id=?)"
+            )
+            params.append(collection_id)
         connection = self.connect()
         try:
-            cursor = connection.execute(
+            connection.execute("BEGIN")
+            cursor = connection.export_cursor(
                 f"SELECT data, collection_attribution, collector_deleted_at FROM {source} {where} "
                 f"ORDER BY {observed_at} DESC, {entity_key_expression} DESC, id DESC",
                 (*scope, *params),

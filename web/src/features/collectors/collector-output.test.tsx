@@ -131,7 +131,7 @@ function stubApi(options: { invalidSink?: boolean; initiallyEmpty?: boolean } = 
       const sink: Sink = {
         id: 'sink_created',
         collectorId,
-        type: 'webhook',
+        type: body.type ?? 'webhook',
         url: body.url,
         enabled: body.enabled ?? true,
         version: 1,
@@ -191,7 +191,7 @@ async function openConfigurationTab(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByText('北京市公共资源交易标讯')
   await user.click(screen.getByRole('tab', { name: '采集配置' }))
   await user.click(screen.getByText('数据推送与投递记录'))
-  await screen.findByLabelText('Webhook 推送配置')
+  await screen.findByLabelText('投递目标配置')
 }
 
 describe('Collector output loop surfaces', () => {
@@ -214,7 +214,7 @@ describe('Collector output loop surfaces', () => {
     stubApi({initiallyEmpty: true})
     renderCollectorPage()
     await openConfigurationTab(userEvent.setup())
-    const panel = screen.getByLabelText('Webhook 投递记录')
+    const panel = screen.getByLabelText('投递记录列表')
     expect(within(panel).getByText('暂无投递记录。发送测试推送或等待新数据触发。')).toBeInTheDocument()
     expect(await within(panel).findByText('已送达', {}, {timeout: 7000})).toBeInTheDocument()
   }, 10000)
@@ -224,14 +224,14 @@ describe('Collector output loop surfaces', () => {
     renderCollectorPage()
     await openConfigurationTab(user)
 
-    const webhookPanel = screen.getByLabelText('Webhook 推送配置')
+    const webhookPanel = screen.getByLabelText('投递目标配置')
     expect(within(webhookPanel).getByText('https://hooks.example.com/extrio/beijing')).toBeInTheDocument()
     expect(within(webhookPanel).getByText('已启用')).toBeInTheDocument()
     expect(within(webhookPanel).getByText('v1')).toBeInTheDocument()
     expect(within(webhookPanel).getByText('密钥已配置')).toBeInTheDocument()
     expect(within(webhookPanel).getByRole('button', { name: '向 https://hooks.example.com/extrio/beijing 发送测试推送' })).toBeInTheDocument()
 
-    const deliveryPanel = screen.getByLabelText('Webhook 投递记录')
+    const deliveryPanel = screen.getByLabelText('投递记录列表')
     expect(within(deliveryPanel).getByText('已送达')).toBeInTheDocument()
     expect(within(deliveryPanel).getByText('失败待重试')).toBeInTheDocument()
     expect(within(deliveryPanel).getByText('死信')).toBeInTheDocument()
@@ -244,7 +244,7 @@ describe('Collector output loop surfaces', () => {
     renderCollectorPage()
     await openConfigurationTab(user)
 
-    await user.click(screen.getByRole('button', { name: '添加 Webhook' }))
+    await user.click(screen.getByRole('button', { name: '添加投递目标' }))
     await user.type(screen.getByLabelText('Webhook 地址'), 'https://hooks.example.com/extrio/new')
     await user.click(screen.getByRole('button', { name: '保存' }))
 
@@ -257,13 +257,31 @@ describe('Collector output loop surfaces', () => {
     expect(await screen.findByText('https://hooks.example.com/extrio/new')).toBeInTheDocument()
   })
 
+  it('masks remote credentials and clears them when switching target types', async () => {
+    const user = userEvent.setup()
+    renderCollectorPage()
+    await openConfigurationTab(user)
+    await user.click(screen.getByRole('button', { name: '添加投递目标' }))
+    const kind = screen.getByRole('combobox', { name: '目标类型' })
+    await user.selectOptions(kind, 'postgres_sink')
+    const secret = screen.getByLabelText('PostgreSQL 连接串')
+    expect(secret).toHaveAttribute('type', 'password')
+    await user.type(secret, 'postgresql://fixture')
+    await user.selectOptions(kind, 'parquet_directory_sink')
+    expect(screen.queryByLabelText('PostgreSQL 连接串')).toBeNull()
+    await user.type(screen.getByLabelText('存储目标'), 'warehouse/items')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(commandCalls[0]?.body).toEqual({ type: 'parquet_directory_sink', url: 'warehouse/items', enabled: true }))
+    expect(await screen.findByText('warehouse/items')).toBeInTheDocument()
+  })
+
   it('maps INVALID_URL failures to the scoped webhook hint', async () => {
     stubApi({ invalidSink: true })
     const user = userEvent.setup()
     renderCollectorPage()
     await openConfigurationTab(user)
 
-    await user.click(screen.getByRole('button', { name: '添加 Webhook' }))
+    await user.click(screen.getByRole('button', { name: '添加投递目标' }))
     await user.type(screen.getByLabelText('Webhook 地址'), 'https://user:pass@example.com/hook')
     await user.click(screen.getByRole('button', { name: '保存' }))
 
@@ -299,7 +317,7 @@ describe('Collector output loop surfaces', () => {
       const refetches = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).endsWith('/deliveries'))
       expect(refetches.length).toBeGreaterThanOrEqual(2)
     })
-    expect(await within(screen.getByLabelText('Webhook 投递记录')).findByText('待投递')).toBeInTheDocument()
+    expect(await within(screen.getByLabelText('投递记录列表')).findByText('待投递')).toBeInTheDocument()
   })
 
   it('expands a delivery row to show the full attempt history', async () => {

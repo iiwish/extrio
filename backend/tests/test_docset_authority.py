@@ -24,11 +24,11 @@ def test_product_contract_defers_scope_and_ux_policy_to_ssot() -> None:
     product_contract = (ROOT / "docs/product-contract.md").read_text()
     ssot = (ROOT / "docs/SSOT.md").read_text()
 
-    assert "| 文档版本 | `v0.46.0` |" in product_contract
-    assert "| 文档版本 | `v0.46.0` |" in ssot
+    assert "| 文档版本 | `v0.47.0` |" in product_contract
+    assert "| 文档版本 | `v0.47.0` |" in ssot
     assert "| 对应产品版本 | `v1.0.0`（未发布） |" in product_contract
     assert "| 对应产品版本 | `v1.0.0`（未发布） |" in ssot
-    assert "| 产品需求 | [`product-contract.md`](./product-contract.md) | `v0.46.0` |" in ssot
+    assert "| 产品需求 | [`product-contract.md`](./product-contract.md) | `v0.47.0` |" in ssot
     assert "v0.6" not in product_contract
 
     ssot_owned_sections = (

@@ -114,4 +114,4 @@ export type DeliveryAttempt = Schemas['DeliveryAttempt']
 export type DeliverySummary = Schemas['DeliverySummary']
 export type DeliveryDetail = Schemas['DeliveryDetail']
 export type DeliveryPage = Schemas['DeliveryPage']
-export type ExportFormat = 'csv' | 'jsonl'
+export type ExportFormat = 'csv' | 'jsonl' | 'duckdb' | 'parquet'

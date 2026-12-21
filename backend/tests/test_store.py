@@ -406,6 +406,7 @@ def test_initialize_records_baseline_migration_and_replays_idempotently(tmp_path
         "014_bounded_recovery",
         "015_agent_tokens",
         "016_agent_proposals",
+        "017_storage_sinks",
     ]
 
 

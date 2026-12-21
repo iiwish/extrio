@@ -1301,16 +1301,17 @@ function WebhookPushPanel({ collectorId }: { collectorId: string }) {
               <Badge variant="outline" className={cn('rounded-md px-1.5 py-0.5 font-medium', sink.enabled ? deliveryToneClasses.success : deliveryToneClasses.neutral)}>
                 {sink.enabled ? t('webhook.enabledOn') : t('webhook.enabledOff')}
               </Badge>
+              <span>{t(`webhook.types.${sink.type}`)}</span>
               <span>{t('webhook.version', { version: sink.version })}</span>
-              <span className={sink.credentialConfigured ? '' : 'text-[#9b5907]'}>{sink.credentialConfigured ? t('webhook.credentialConfigured') : t('webhook.credentialMissing')}</span>
+              {!['duckdb_snapshot_sink', 'parquet_directory_sink'].includes(sink.type) && <span className={sink.credentialConfigured ? '' : 'text-[#9b5907]'}>{sink.credentialConfigured ? t('webhook.credentialConfigured') : t('webhook.credentialMissing')}</span>}
             </div>
           </div>
-          <Button variant="outline" size="sm" disabled={readOnly || testSink.isPending} aria-label={t('webhook.testAria', { url: sink.url })} onClick={() => testSink.mutate(sink.id)}>
+          <Button variant="outline" size="sm" disabled={readOnly || (user.role !== 'administrator' && sink.type !== 'webhook') || testSink.isPending} aria-label={t('webhook.testAria', { url: sink.url })} onClick={() => testSink.mutate(sink.id)}>
             {testSink.isPending ? <LoaderCircle className="animate-spin" /> : <Send />}{t('webhook.test')}
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" disabled={readOnly} aria-label={t('webhook.actionsAria', { url: sink.url })}><MoreHorizontal /></Button>
+              <Button variant="ghost" size="icon-sm" disabled={readOnly || (user.role !== 'administrator' && sink.type !== 'webhook')} aria-label={t('webhook.actionsAria', { url: sink.url })}><MoreHorizontal /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setEditing(sink)}><Pencil />{t('webhook.edit')}</DropdownMenuItem>
@@ -1325,10 +1326,18 @@ function WebhookPushPanel({ collectorId }: { collectorId: string }) {
   )
 }
 
+const sinkKinds: Sink['type'][] = ['webhook', 'postgres_sink', 'parquet_directory_sink', 'duckdb_snapshot_sink', 's3_parquet_sink']
+
 function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink: 'new' | Sink; onClose: () => void }) {
   const { t } = useTranslation('collectors')
   const queryClient = useQueryClient()
+  const { user } = useAuth()
   const isEdit = sink !== 'new'
+  const [kind, setKind] = useState<Sink['type']>(isEdit ? sink.type : 'webhook')
+  const local = kind === 'parquet_directory_sink' || kind === 'duckdb_snapshot_sink'
+  const webhook = kind === 'webhook'
+  const hint = webhook ? t('webhook.urlPlaceholder') : local ? 'warehouse/notices' : kind === 'postgres_sink' ? 'public.extrio_' : 'https://storage.example.com/bucket/notices'
+  const credential = kind === 'postgres_sink' ? t('webhook.pgUri') : kind === 's3_parquet_sink' ? t('webhook.s3Key') : t('webhook.secret')
   const [url, setUrl] = useState(isEdit ? sink.url : '')
   const [secret, setSecret] = useState('')
   const [enabled, setEnabled] = useState(isEdit ? sink.enabled : true)
@@ -1342,7 +1351,7 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
         if (trimmedSecret) input.secret = trimmedSecret
         return api.updateSink(collectorId, sink.id, input)
       }
-      const input: SinkInput = { type: 'webhook', url: trimmedUrl, enabled }
+      const input: SinkInput = { type: kind, url: trimmedUrl, enabled }
       if (trimmedSecret) input.secret = trimmedSecret
       return api.createSink(collectorId, input)
     },
@@ -1360,12 +1369,23 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
       <DialogContent className="webhook-dialog">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('webhook.dialogEditTitle') : t('webhook.dialogAddTitle')}</DialogTitle>
-          <DialogDescription>{t('webhook.dialogDescription')}</DialogDescription>
+          <DialogDescription>{t(`webhook.help.${kind}`)}</DialogDescription>
         </DialogHeader>
         <form id="sink-settings-form" className="definition-form" onSubmit={(event) => { event.preventDefault(); save.mutate() }}>
-          <label><span>{t('webhook.url')}</span><Input type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder={t('webhook.urlPlaceholder')} required /></label>
-          <div className="field-group">
-            <label htmlFor="sink-secret">{t('webhook.secret')}</label>
+          {user.role === 'administrator' && <label>
+            <span>{t('webhook.kind')}</span>
+            <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" disabled={isEdit} value={kind} onChange={(event) => {
+              setKind(event.target.value as Sink['type'])
+              setUrl('')
+              setSecret('')
+              setShowSecret(false)
+            }}>
+              {sinkKinds.map((value) => <option key={value} value={value}>{t(`webhook.types.${value}`)}</option>)}
+            </select>
+          </label>}
+          <label><span>{webhook ? t('webhook.url') : t('webhook.destination')}</span><Input type={webhook || kind === 's3_parquet_sink' ? 'url' : 'text'} value={url} onChange={(event) => setUrl(event.target.value)} placeholder={hint} required /></label>
+          {!local && <div className="field-group">
+            <label htmlFor="sink-secret">{credential}</label>
             <div className="credential-input">
               <KeyRound />
               <Input
@@ -1373,15 +1393,16 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
                 type={showSecret ? 'text' : 'password'}
                 value={secret}
                 onChange={(event) => setSecret(event.target.value)}
-                placeholder={isEdit && sink.credentialConfigured ? t('webhook.secretKeep') : t('webhook.secretPlaceholder')}
+                required={!webhook && !isEdit}
+                placeholder={isEdit && sink.credentialConfigured ? t('webhook.secretKeep') : webhook ? t('webhook.secretPlaceholder') : credential}
                 autoComplete="new-password"
               />
               <Button type="button" variant="ghost" size="icon-sm" aria-label={showSecret ? t('webhook.hideSecret') : t('webhook.showSecret')} onClick={() => setShowSecret((visible) => !visible)}>
                 {showSecret ? <EyeOff /> : <Eye />}
               </Button>
             </div>
-            <small className="credential-help">{isEdit && sink.credentialConfigured ? t('webhook.secretKeep') : t('webhook.secretHelp')}</small>
-          </div>
+            <small className="credential-help">{isEdit && sink.credentialConfigured ? t('webhook.secretKeep') : webhook ? t('webhook.secretHelp') : t('webhook.private')}</small>
+          </div>}
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={enabled} onCheckedChange={(checked) => setEnabled(checked === true)} /><span>{t('webhook.enabled')}</span></label>
         </form>
         {save.error && <Alert variant="destructive"><AlertTitle>{t('webhook.saveFailed', { message: errorMessage })}</AlertTitle></Alert>}

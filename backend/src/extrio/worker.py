@@ -486,11 +486,11 @@ class Worker:
                     raise RuntimeError(f"Operation {operation_id} not found")
                 operation.update(status="succeeded", phase="completed", progress=100, metrics=result.metrics, error=None)
                 self.store.save_operation(operation, collector_id, connection)
-                enqueued = self.enqueue_run_deliveries(collector_id, result.items, connection)
+                enqueued = self.enqueue_run_deliveries(collector_id, result.items, connection, run_id=run_id)
                 self.store.finish_job(job["id"], connection)
             self.publish_analytics(run_id)
             if enqueued:
-                logger.info("Enqueued %s webhook deliveries run=%s collector=%s", enqueued, run_id, collector_id)
+                logger.info("Enqueued %s deliveries run=%s collector=%s", enqueued, run_id, collector_id)
             if final_status == "failed":
                 self.maybe_pause_schedule_after_failures(collector_id)
             return
@@ -543,18 +543,19 @@ class Worker:
         )
         return True
 
-    def enqueue_run_deliveries(self, collector_id: str, items: list[dict[str, Any]], connection=None) -> int:
-        """Enqueue one webhook delivery per accepted new/updated item and enabled sink.
-
-        Rejected and unchanged items never produce deliveries; with no enabled
-        sinks this is a no-op. Idempotency is enforced by the store per
-        ``(item_event_id, sink_id)``.
-        """
-
-        sinks = [sink for sink in self.store.list_sinks_for_collector(collector_id, connection) if sink["enabled"]]
-        if not sinks:
-            return 0
+    def enqueue_run_deliveries(self, collector_id: str, items: list[dict[str, Any]], connection=None, *, run_id=None) -> int:
+        """Queue storage once per run and webhooks for accepted changes in the run transaction."""
+        enabled = [s for s in self.store.list_sinks_for_collector(collector_id, connection) if s["enabled"]]
+        sinks = [s for s in enabled if s["type"] == "webhook"]
         enqueued = 0
+        for sink in enabled:
+            if sink["type"] != "webhook" and run_id:
+                self.store.enqueue_delivery(
+                    collector_id=collector_id, sink_id=sink["id"], item_event_id=f"run:{run_id}", connection=connection
+                )
+                enqueued += 1
+        if not sinks:
+            return enqueued
         for item in items:
             if item.get("decision") != "accepted" or item.get("changeType") not in DELIVERABLE_CHANGE_TYPES:
                 continue
@@ -657,7 +658,12 @@ class Worker:
         try:
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analytics") as executor:
                 self._publisher = AnalyticsPublisher(self.store, executor)
-                await self._serve_jobs()
+                delivery_task = asyncio.create_task(self._delivery_loop())
+                try:
+                    await self._serve_jobs()
+                finally:
+                    self.stop_event.set()
+                    await delivery_task
         finally:
             self._publisher = None
             heartbeat_task.cancel()
@@ -691,6 +697,18 @@ class Worker:
                 logger.error("Worker heartbeat persistence failed")
                 self.stop_event.set()
 
+    async def _delivery_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                if await self.process_due_deliveries():
+                    continue
+            except Exception as exc:
+                logger.error("Delivery cycle failed type=%s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=self.settings.worker_poll_seconds)
+            except TimeoutError:
+                pass
+
     async def _serve_jobs(self) -> None:
         logger.info("Worker started; database=%s", self.store.describe_target())
         while not self.stop_event.is_set():
@@ -700,12 +718,10 @@ class Worker:
 
                 job = claim_suggestion(self.store)
             if job is None:
-                processed = await self.process_due_deliveries()
-                if processed == 0:
-                    try:
-                        await asyncio.wait_for(self.stop_event.wait(), timeout=self.settings.worker_poll_seconds)
-                    except TimeoutError:
-                        pass
+                try:
+                    await asyncio.wait_for(self.stop_event.wait(), timeout=self.settings.worker_poll_seconds)
+                except TimeoutError:
+                    pass
                 continue
             logger.info("Processing %s operation=%s", job["kind"], job["operationId"])
             try:
@@ -713,7 +729,6 @@ class Worker:
             except Exception as exc:  # noqa: BLE001
                 logger.error("Job failed operation=%s type=%s", job["operationId"], type(exc).__name__)
                 self.fail(job, exc)
-            await self.process_due_deliveries()
 
 
 async def _main() -> None:

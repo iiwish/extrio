@@ -164,6 +164,45 @@ extrio deliveries list --collector-id COLLECTOR_ID
 
 真实 HTTP/stdio 示例脚本为 `scripts/g3-client-smoke.py`，只允许明确命名的本地 `g3-qa-*` 实例，创建手写固定规则，不调用模型。它不是生产数据初始化器，也不代表真实模型编译或外站验收。
 
+## 分级操作与只读分析
+
+- L1 读取。使用 `data:read` 查询与导出数据，或仅授予 `analytics:query` 进行沙箱 SQL 分析。`read:all` 覆盖运行、证据与投递等观测接口。
+- L2 操作。工程师在对应作用域内通过 CLI 或 MCP 的 `create_collector`、`update_collection_draft`、`trigger_explore`、`trigger_repair`、`trigger_run`、`cancel_run` 执行操作。检查 Operation 终态和 Checkpoint。
+- L3 审批。Agent 使用 `proposals:create` 通过 `create_proposal` 或 `extrio proposals create` 提交动作、目标、预期版本、参数和理由。通过 `get_proposal` 查看 `webReviewPath`，由审核员签收规则发布，其他动作由管理员签收。审批校验目标版本、内容摘要与有效期。检查 `executed`、回执和审计事件。拒绝需给出理由。Agent 不能自行签收或管理存储目标。
+
+API 和 Worker 共用同一 `EXTRIO_INSTANCE_DIR`。运行完成后，Worker 在 `analytics/<collectionId>` 发布不可变 Parquet 和 manifest，并原子替换只读目录 `analytics/analytics.duckdb`。目录依赖原分区路径。管理员使用 `extrio analytics status` 检查状态，使用 `extrio analytics rebuild --collection ID` 重建。SQL 或 MCP 的 `query_analytics_sql` 仅接受一条受限 SELECT，禁止外部文件、系统元数据、SHOW 和动态 SQL，执行预算 5 秒，最多 500 行、512 KiB。默认隐藏拒收，`--include-rejected` 显式纳入。
+
+```bash
+extrio data sql --collection ID --sql 'SELECT _run_id, count(*) FROM observations GROUP BY _run_id'
+extrio data export --collection ID --format duckdb --output snapshot.duckdb
+extrio data export --collection ID --format parquet --view latest_accepted_entities --decision accepted --fields title,buyer --output accepted.parquet
+duckdb -readonly snapshot.duckdb 'SELECT * FROM _extrio_manifest'
+```
+
+独立文件按主库一致性读生成，支持 `observations`、`latest_entities` 和 `latest_accepted_entities`，也可选 CSV、JSONL。默认导出包含拒收观测。每次最多 100,000 行和 256 MiB。DuckDB 的三个物理表均保留谱系列，Parquet 输出一张表。妥善限制快照和归档目录的访问权限。
+
+## 存储交付与冷归档
+
+停机备份后运行 `extrio-migrate`，确认应用 `017_storage_sinks`。API 与 Worker 使用同一加密密钥环和下列配置，远程目标默认关闭。管理员在来源的采集配置中创建目标，或向 `POST /api/v1/collectors/{collectorId}/sinks` 提交 `type`、公开 `url`、可选 `enabled` 与只写 `secret`，携带 Idempotency-Key。编辑时省略 secret 保留凭据。勿在公开地址中填写凭据。
+
+| 类型 | 目标与凭据 | 运维约束 |
+| --- | --- | --- |
+| postgres_sink | `url=warehouse.extrio_`，secret 为完整 PostgreSQL URI，含登录用户、密码、主机、端口和库名 | `EXTRIO_POSTGRES_SINK_HOSTS` 为逗号分隔的 host:port，默认端口 5432。仅允许 sslmode 参数，默认 require，生产推荐 verify-full。隔离测试可显式 disable。连接 5 秒，锁等待 5 秒，语句 15 秒。使用专用账号，授予目标库 TEMP、建 schema 与目标表写入权限。 |
+| parquet_directory_sink | 相对目录，如 `warehouse/notices`，不填凭据 | `EXTRIO_EXPORT_ROOT` 指向预建的受控绝对目录。逐层拒绝符号链接、绝对子路径和父目录跳转。按 Run 原子发布不可变分区，重投核对已有内容。 |
+| duckdb_snapshot_sink | 同一目录规则，可与 Parquet 目标并用 | 按 Sink ID 原子替换独立文件，包含该来源在运行所属需求下的历史快照。 |
+| s3_parquet_sink | HTTPS 路径式桶地址及前缀，secret 为 `accessKey:secretKey` | `EXTRIO_S3_SINK_HOSTS` 为逗号分隔的精确主机名（显式端口也需匹配）。`EXTRIO_S3_SINK_REGION` 默认 us-east-1，R2 可设 auto。SigV4 PUT 使用稳定 Run 文件名，测试写入空对象 `_extrio_probe`。明文 HTTP 仅限显式列入清单的 127.0.0.1。 |
+
+允许列表是管理员的网络信任边界。仅配置可信 DNS 和主机，使用出口防火墙限制目标网段，内网地址也需显式批准。PostgreSQL 的 schema 和表前缀均须匹配 `[a-z_][a-z0-9_]{0,30}`。表前缀直接拼接 observations 与 latest_accepted_entities，前者按 _item_id 更新，后者按冻结需求、来源及实体键保留最新接收行。Webhook 仅投递接收且新增或变化的 Item，存储目标覆盖每次运行的全部决策。独立租约按同一 Delivery ID 最多尝试五次。失败进入死信后检查目标与版本并人工重投。目标修改后旧版本不能改投。存储文件沿用导出上限，超过上限需缩小运行或快照范围。
+
+冷归档须停止 API 和 Worker，使用同一实例数据库及 Artifact 配置。时间按 observedAt 判断，无时区值按实例本地时间解释。每个历史需求、来源与实体组合保留最新观测和最新接收行。无法确认历史归属的记录跳过。
+
+```bash
+extrio-archive --older-than-days 90 --output /private/archives
+extrio-archive --before 2026-01-01T00:00:00Z --output /private/archives --apply
+```
+
+默认 dry-run 输出候选行数和未压缩字节估算。apply 写入唯一批次目录的 items.parquet 和 archive-manifest.json，回读数据并核对行数、SHA-256 后，在主库事务中标记归档。正文仍保留，主库磁盘占用不会减少。重复运行跳过已标记数据。校验或事务失败可能留下未登记批次，恢复前核对清单与 item_archives。独立备份归档目录。
+
 ## 持续观测
 
 `scripts/observe-runtime.py` 仅创建新的 `g3-observation-*` 本地目录，运行独立 API、Worker、变更式本地来源和 HMAC 接收器；默认三来源、每五分钟计划、每分钟取样、72 小时到期。记录部署摘要、UTC 起止、进程 ID、样本间隔、运行/队列/Delivery、调度延迟和签名检查，不读取用户实例或调用真实模型。

@@ -22,6 +22,12 @@
 
 `fields` 支持重复传参及逗号分隔，只裁剪 `extractedData`。最多 100 个字段，每个字段名去除首尾空白后长 1–64 个字符，参数值合计上限 6500 个字符，超限或空字段返回 422。查询与导出指定不存在的 `collectorId` 均返回 404。Agent 默认 `compact=true`，可通过 `includeRaw` 和 `includeLineage` 单独取正文与谱系。列表返回规范化 `viewSemantics` 和按其他筛选条件统计的最新拒收实体数 `pendingQualityCount`。指定运行或来源时，已知观测覆盖模式的普通运行返回 `coverageComplete`。需求的 `/schema` 与 `/summary` 提供字段及基于冻结归属的观测数、最新接收实体数、待处理数和最近运行。
 
+## 快照与存储目标
+
+`GET /items/export` 的 `collectionId` 依据运行时归属筛选。`format=csv|jsonl|parquet|duckdb` 统一限制 100,000 行与 256 MiB，超限返回 400 / EXPORT_TOO_LARGE。二进制格式使用固定谱系列及 `extracted_json`，仅 `fields` 裁剪提取字段，原文与紧凑开关仅适用于文本导出。DuckDB 的 observations 表包含所选记录，latest_entities、latest_accepted_entities 分别保留这些记录中满足对应全局排名的行。清单包含 collectionId、exportedAt、latestRunId、rowCount 与 pendingQualityCount。无需求范围时 collectionId 可为空。
+
+`/collectors/{collectorId}/sinks` 接受固定类型与公开 `url`，`secret` 只写，更新省略时保留。Webhook 允许工程师和管理员管理，存储目标的创建、更新、删除和测试仅限管理员会话。Agent 无权配置目标。配置格式及允许列表见[运维指南](../self-hosted-operations.md#存储交付与冷归档)。每次成功修改递增版本。存储投递的 itemEventId 为 `run:<runId>`，重投保留 deliveryId 和尝试记录，版本不匹配进入死信。
+
 ## 需求字段草稿与预览
 
 `PATCH /collections/{collectionId}` 接受 `revision` 与 `fieldDraft: {fields: [...]}`，要求工程师或管理员、Idempotency-Key 及当前 revision；归档需求拒绝写入。每个字段包含 key、label、type、required、identity、fingerprint、description；最多 100 个，key 必须唯一、以英文字母开头、仅含字母数字下划线且不超过 64 字符，身份字段必须必填。空数组表示有意清空草稿，不回退为来源字段。草稿写入与幂等回执、AuditEvent 原子提交，不修改任何来源或已发布版本。
@@ -57,7 +63,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 合同 ID | `extrio.control-plane.v1` |
-| 合同版本 | `v1.17.0` |
+| 合同版本 | `v1.18.0` |
 | 对应产品版本 | `v0.6` |
 | 状态 | `Confirmed` |
 | 机器合同 | [`openapi.yaml`](./openapi.yaml) |

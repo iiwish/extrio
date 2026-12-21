@@ -15,6 +15,8 @@
     "title": "导出",
     "aria": "导出当前筛选的数据",
     "csv": "导出 CSV",
+    "duckdb": "导出 DuckDB",
+    "parquet": "导出 Parquet",
     "jsonl": "导出 JSONL",
     "exporting": "正在导出…",
     "tooLarge": "导出数据量超过上限，请缩小筛选范围",

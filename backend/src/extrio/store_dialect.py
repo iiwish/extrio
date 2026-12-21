@@ -57,6 +57,14 @@ class DialectConnection:
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         return self.raw.execute(self.dialect.translate_sql(sql), self.dialect.translate_params(params))
 
+    def export_cursor(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+        """Stream large reads inside the caller's transaction instead of buffering all PostgreSQL rows."""
+        if self.dialect.name == "sqlite":
+            return self.execute(sql, params)
+        cursor = self.raw.cursor(name="extrio_export")
+        cursor.execute(self.dialect.translate_sql(sql), self.dialect.translate_params(params))
+        return cursor
+
     def commit(self) -> None:
         self.raw.commit()
 

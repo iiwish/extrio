@@ -15,6 +15,8 @@
     "title": "Export",
     "aria": "Export data with the current filters",
     "csv": "Export CSV",
+    "duckdb": "Export DuckDB",
+    "parquet": "Export Parquet",
     "jsonl": "Export JSONL",
     "exporting": "Exporting…",
     "tooLarge": "The export exceeds the item cap. Narrow the filters and retry.",

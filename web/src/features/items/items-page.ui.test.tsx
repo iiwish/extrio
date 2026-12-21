@@ -65,7 +65,7 @@ describe('ItemsPage operational list', () => {
     expect(screen.getByRole('group', { name: '质量决定筛选' })).toBeInTheDocument()
   })
 
-  it('exports CSV carrying the URL filter state as query params and downloads the blob', async () => {
+  it.each(['CSV', 'DuckDB', 'Parquet'])('exports %s with the current filters', async (label) => {
     const user = userEvent.setup()
     URL.createObjectURL = vi.fn(() => 'blob:export-mock')
     URL.revokeObjectURL = vi.fn()
@@ -79,14 +79,14 @@ describe('ItemsPage operational list', () => {
     renderPage('/items?collector=collector_shanghai_procurement&decision=accepted&source=example.com&q=KEY-2026&page=3&pageSize=20')
 
     await user.click(screen.getByRole('button', { name: '导出当前筛选的数据' }))
-    await user.click(await screen.findByText('导出 CSV'))
+    await user.click(await screen.findByText('导出 ' + label))
 
     await waitFor(() => {
       const exportCall = vi.mocked(fetch).mock.calls.find(([input]) => String(input).includes('/items/export'))
       expect(exportCall).toBeTruthy()
     })
     const exportUrl = new URL(String(vi.mocked(fetch).mock.calls.find(([input]) => String(input).includes('/items/export'))?.[0]), 'http://localhost')
-    expect(exportUrl.searchParams.get('format')).toBe('csv')
+    expect(exportUrl.searchParams.get('format')).toBe(label.toLowerCase())
     expect(exportUrl.searchParams.get('collectorId')).toBe('collector_shanghai_procurement')
     expect(exportUrl.searchParams.get('decision')).toBe('accepted')
     expect(exportUrl.searchParams.get('q')).toBe('KEY-2026')

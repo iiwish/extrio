@@ -992,8 +992,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Stream items as CSV or JSONL in the same deterministic order as listItems.
-         * @description The response body is streamed. The server enforces the export item cap before streaming starts; requests whose filter scope exceeds the cap are rejected with EXPORT_TOO_LARGE and no body is streamed. CSV columns are the fixed columns followed by the alphabetical union of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM.
+         * Export filtered items as CSV, JSONL, Parquet or a self-contained DuckDB database.
+         * @description The response body is streamed. The server enforces the export item cap before streaming starts; requests whose filter scope exceeds the cap are rejected with EXPORT_TOO_LARGE and no body is streamed. CSV columns are the fixed columns followed by the alphabetical union of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM. Binary formats use fixed lineage columns and extracted_json with fields projection. DuckDB contains observations, latest_entities, latest_accepted_entities and _extrio_manifest. Both row and 256 MiB byte limits apply.
          */
         get: operations["exportItems"];
         put?: never;
@@ -1030,7 +1030,7 @@ export interface paths {
         /** List the output sinks configured for one collector. */
         get: operations["listSinks"];
         put?: never;
-        /** Register a webhook output sink for the collector. */
+        /** Register a webhook or administrator-managed storage sink for the collector. */
         post: operations["createSink"];
         delete?: never;
         options?: never;
@@ -2574,16 +2574,13 @@ export interface components {
             id: string;
             collectorId: string;
             /** @enum {string} */
-            type: "webhook";
-            /**
-             * Format: uri
-             * @description HTTP or HTTPS webhook endpoint without embedded credentials.
-             */
+            type: "webhook" | "postgres_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
+            /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
             url: string;
             enabled: boolean;
             /** @description Bumped on every successful update. */
             version: number;
-            /** @description True when the server holds a signing secret for this sink; the secret itself never leaves the API. */
+            /** @description True when the server holds an encrypted credential for this sink. */
             credentialConfigured: boolean;
             createdAt: string;
             updatedAt: string;
@@ -2597,19 +2594,16 @@ export interface components {
              * @default webhook
              * @enum {string}
              */
-            type: "webhook";
-            /**
-             * Format: uri
-             * @description HTTP or HTTPS endpoint; embedded user/password credentials are rejected with INVALID_URL.
-             */
+            type: "webhook" | "postgres_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
+            /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
             url: string;
-            /** @description Write-only signing secret; encrypted at rest and never returned by any response. */
+            /** @description Write-only webhook key, PostgreSQL URI or S3 accessKey:secretKey. Required for remote storage. */
             secret?: string;
             /** @default true */
             enabled: boolean;
         };
         SinkUpdateInput: {
-            /** Format: uri */
+            /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
             url?: string;
             /** @description Non-empty value replaces the stored credential; omitting the field keeps it. */
             secret?: string;
@@ -5346,7 +5340,9 @@ export interface operations {
                 /** @description Exact site host filter, shared by list and export. */
                 sourceHost?: components["parameters"]["ItemSourceHost"];
                 /** @description Export wire format. */
-                format: "csv" | "jsonl";
+                format: "csv" | "jsonl" | "duckdb" | "parquet";
+                /** @description Collection recorded at run creation. */
+                collectionId?: string;
                 collectorId?: string;
                 runId?: string;
                 decision?: components["schemas"]["ItemDecision"];
@@ -5365,6 +5361,8 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/vnd.apache.parquet": string;
+                    "application/octet-stream": string;
                     "text/csv": string;
                     "application/x-ndjson": string;
                 };

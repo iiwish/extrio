@@ -180,7 +180,9 @@ export async function exportItemsDownload(query: ItemsExportQuery): Promise<Blob
   try {
     response = await fetch(`${API_BASE_URL}/items/export?${params.toString()}`, {
       credentials: 'include',
-      headers: { Accept: query.format === 'csv' ? 'text/csv' : 'application/x-ndjson' },
+      headers: { Accept: {
+        csv: 'text/csv', jsonl: 'application/x-ndjson', duckdb: 'application/octet-stream', parquet: 'application/vnd.apache.parquet',
+      }[query.format] },
     })
   } catch {
     throw new ApiRequestError({

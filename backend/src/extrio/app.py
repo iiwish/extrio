@@ -12,10 +12,12 @@ import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, TextIO
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import psycopg
 import uvicorn
 from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -24,7 +26,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import AfterValidator
 from starlette.background import BackgroundTask
 
-from extrio import agent_tokens, analytics, proposals
+from extrio import agent_tokens, analytics, proposals, snapshots, storage_sinks
 from extrio.auth import (
     ROLE_ADMINISTRATOR,
     ROLE_ENGINEER,
@@ -2757,6 +2759,20 @@ def sink_url_error(value: Any) -> str | None:
     return None
 
 
+def validate_sink_target(request, kind, body, current=None):
+    url = body.get("url", (current or {}).get("url"))
+    if kind == "webhook":
+        if url_error := sink_url_error(url):
+            return platform_error(request, "INVALID_URL", url_error, 400, pointer="/url")
+        return None
+    if request.state.auth_user["role"] != ROLE_ADMINISTRATOR or request.state.auth_user.get("agentTokenId"):
+        raise RoleDenied(ADMIN_ONLY)
+    try:
+        storage_sinks.validate(kind, url, body.get("secret"), existing=current is not None)
+    except (ValueError, OSError, psycopg.Error):
+        return platform_error(request, "VALIDATION_FAILED", "存储目标、授权范围或凭据无效", 422, pointer="/url")
+
+
 def sink_not_found(request: Request) -> JSONResponse:
     return platform_error(request, "SINK_NOT_FOUND", "Sink 不存在", 404)
 
@@ -2874,7 +2890,8 @@ def list_items(
 @app.get("/api/v1/items/export")
 def export_items(
     request: Request,
-    format: str = Query(..., pattern="^(csv|jsonl)$"),
+    format: str = Query(..., pattern="^(csv|jsonl|parquet|duckdb)$"),
+    collection_id: str | None = Query(None, alias="collectionId"),
     collector_id: str | None = Query(None, alias="collectorId"),
     run_id: str | None = Query(None, alias="runId"),
     decision: str | None = Query(None),
@@ -2900,6 +2917,24 @@ def export_items(
     }
     if compact is None:
         compact = bool(request.state.auth_user.get("agentTokenId"))
+    if collection_id is not None and not store.get_collection(collection_id):
+        return platform_error(request, "COLLECTION_NOT_FOUND", "Collection 不存在", 404)
+    filters["collection_id"] = collection_id
+    if format in {"duckdb", "parquet"}:
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / f"extrio-items.{format}"
+            try:
+                snapshots.write_snapshot(store, path, fields=fields, **filters, max_rows=EXPORT_ITEMS_CAP, max_bytes=EXPORT_BYTES_CAP)
+            except snapshots.ExportTooLarge:
+                return platform_error(request, "EXPORT_TOO_LARGE", "导出范围超过单次导出上限，请缩小过滤条件后重试", 400)
+            # Open before unlinking so a disconnected download cannot strand files.
+            stream = path.open("rb")
+        return StreamingResponse(
+            iter(lambda: stream.read(1024 * 1024), b""),
+            media_type="application/vnd.apache.parquet" if format == "parquet" else "application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+            background=BackgroundTask(stream.close),
+        )
     probe = store.iter_items_export(**filters, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
     snapshot = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="\n")
     count = 0
@@ -2982,10 +3017,8 @@ async def create_sink(
     if store.get_collector(collector_id) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     sink_type = str(body.get("type") or "webhook")
-    if sink_type != "webhook":
-        return platform_error(request, "VALIDATION_FAILED", "当前仅支持 webhook Sink", 422, pointer="/type")
-    if url_error := sink_url_error(body.get("url")):
-        return platform_error(request, "INVALID_URL", url_error, 400, pointer="/url")
+    if error := validate_sink_target(request, sink_type, body):
+        return error
     enabled = body.get("enabled", True)
     if not isinstance(enabled, bool):
         return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
@@ -3020,13 +3053,12 @@ async def update_sink(
     scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
     if found := replay(scope, idempotency_key, body, request):
         return found
-    if get_collector_sink(collector_id, sink_id) is None:
+    current = get_collector_sink(collector_id, sink_id)
+    if current is None:
         return sink_not_found(request)
-    url = None
-    if "url" in body:
-        if url_error := sink_url_error(body.get("url")):
-            return platform_error(request, "INVALID_URL", url_error, 400, pointer="/url")
-        url = str(body["url"]).strip()
+    if error := validate_sink_target(request, current["type"], body, current):
+        return error
+    url = body["url"].strip() if "url" in body else None
     enabled = body.get("enabled") if "enabled" in body else None
     if enabled is not None and not isinstance(enabled, bool):
         return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
@@ -3056,8 +3088,11 @@ async def delete_sink(
         return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
     if replayed is not None:
         return Response(status_code=204, headers={"Idempotency-Replayed": "true"})
-    if get_collector_sink(collector_id, sink_id) is None:
+    current = get_collector_sink(collector_id, sink_id)
+    if current is None:
         return sink_not_found(request)
+    if current["type"] != "webhook" and request.state.auth_user["role"] != ROLE_ADMINISTRATOR:
+        raise RoleDenied(ADMIN_ONLY)
     store.delete_sink(sink_id)
     store.remember_idempotency(scope, idempotency_key, body, 204, {})
     return Response(status_code=204)
@@ -3079,8 +3114,11 @@ def test_sink(
         return found
     if store.get_collector(collector_id) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    if get_collector_sink(collector_id, sink_id) is None:
+    current = get_collector_sink(collector_id, sink_id)
+    if current is None:
         return sink_not_found(request)
+    if current["type"] != "webhook" and request.state.auth_user["role"] != ROLE_ADMINISTRATOR:
+        raise RoleDenied(ADMIN_ONLY)
     delivery = store.enqueue_delivery(
         collector_id=collector_id,
         sink_id=sink_id,

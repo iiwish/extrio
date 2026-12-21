@@ -1,4 +1,4 @@
-"""Asynchronous webhook delivery engine.
+"""Asynchronous webhook and storage delivery engine.
 
 Builds flat JSON payloads for claimed deliveries, serializes them once,
 signs the exact bytes with the sink's HMAC-SHA256 secret, POSTs them with
@@ -123,7 +123,7 @@ def backoff_seconds(attempt_no: int) -> int:
 
 
 class WebhookDispatcher:
-    """Executes claimed deliveries against their webhook sinks.
+    """Executes claimed deliveries against their versioned sinks.
 
     The dispatcher never raises for a single delivery: every failure path ends
     in the store state machine (retry with backoff, or dead-letter). HTTP is
@@ -187,12 +187,17 @@ class WebhookDispatcher:
             return self._dead_letter(delivery, error="sink deleted before delivery")
         if not sink["enabled"]:
             return self._dead_letter(delivery, error="sink disabled before delivery")
-        if sink.get("type") != "webhook":
-            return self._dead_letter(delivery, error=f"unsupported sink type: {sink.get('type')}")
         if delivery["sinkVersionId"] != f"{sink_id}#v{sink['version']}":
             return self._dead_letter(delivery, error="sink version changed before delivery")
         if int(delivery["cycleAttempts"]) > MAX_DELIVERY_ATTEMPTS:
             return self._dead_letter(delivery, error=f"exceeded {MAX_DELIVERY_ATTEMPTS} delivery attempts")
+
+        if sink["type"] != "webhook":
+            from extrio.storage_sinks import deliver
+
+            deliver(self.store, sink, delivery["itemEventId"], test=is_test_delivery(delivery))
+            self.store.finalize_delivery(delivery, status="delivered", status_code=None)
+            return OUTCOME_DELIVERED
 
         payload = self._build_payload(delivery)
         if payload is None:

@@ -143,10 +143,24 @@ instance. It is an execution smoke test, not a compatibility or capacity benchma
 | Data quality | Field contracts, type normalization, identity and fingerprint fields, accepted and rejected records with reasons, revisions, and observations. |
 | Incremental collection | Checkpoints and controlled time windows for supported date-ordered sources; arbitrary cursors are not supported. |
 | Governance | Administrator, engineer, reviewer, and viewer roles; human publication; signed rule attestations; audit records. Independent two-person approval is not enforced. |
-| Delivery | CSV and JSONL export, Webhooks with stable delivery IDs and retries, signed evidence bundles, and an MCP server. |
+| Delivery | CSV, JSONL, DuckDB and Parquet exports, Webhooks with stable delivery IDs and retries, signed evidence bundles, and an MCP server. |
 | Operations | Durable jobs, schedules, `/healthz` and `/readyz`, `extrio-doctor` diagnostics, backup and restore, key rotation, and opt-in Prometheus metrics. |
 | Storage | SQLite (WAL) for evaluation, PostgreSQL 16 for deployments, and filesystem artifacts. |
 | Console | Desktop web console in English and Chinese. |
+
+## Analytics and storage delivery
+
+Issue a scoped token in Settings and inject it as `EXTRIO_API_TOKEN`. L1 readers use `data:read` for queries and exports or `analytics:query` for sandbox SQL only. L2 engineers can trigger published rules with `runs:trigger`. L3 changes require a proposal with `proposals:create`, human review of the target revision and digest, and an audited receipt. HTTP MCP exposes `query_analytics_sql`, `create_proposal` and `get_proposal` under the same controls.
+
+The worker publishes immutable Parquet partitions and a read-only DuckDB catalog. Export a self-contained file for offline use.
+
+```bash
+uv run --project backend extrio data sql --collection ID --sql 'SELECT count(*) FROM latest_accepted_entities'
+uv run --project backend extrio data export --collection ID --format duckdb --output snapshot.duckdb
+uv run --project backend extrio data export --collection ID --format parquet --view latest_entities --output latest.parquet
+```
+
+Administrators can configure PostgreSQL, local Parquet directories, DuckDB snapshots and S3-compatible delivery. Failed deliveries retry independently. With the instance stopped, preview cold storage with `extrio-archive --older-than-days 90 --output /private/archives`. Add `--apply` to verify and mark archived rows while retaining the original data. See the [allowlist and archive guide](docs/self-hosted-operations.md#存储交付与冷归档).
 
 ## MCP server
 

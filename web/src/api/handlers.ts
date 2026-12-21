@@ -1230,6 +1230,7 @@ export const handlers = [
   http.get('*/api/v1/items/export', ({ request }) => {
     const url = new URL(request.url)
     const format = url.searchParams.get('format')
+    if (format === 'duckdb' || format === 'parquet') return errorResponse('INTERNAL_ERROR', '快照导出需要连接实际 API', 503)
     if (format !== 'csv' && format !== 'jsonl') {
       return errorResponse('VALIDATION_FAILED', 'format 必须是 csv 或 jsonl', 422)
     }
@@ -1302,7 +1303,7 @@ export const handlers = [
     if (!collector) return errorResponse('COLLECTOR_NOT_FOUND', 'Collector 不存在', 404)
     const input = await request.json() as SinkInput
     if (input.type !== undefined && input.type !== 'webhook') {
-      return errorResponse('VALIDATION_FAILED', '当前仅支持 webhook Sink', 422)
+      return errorResponse('INTERNAL_ERROR', '配置存储目标需要连接实际 API', 503)
     }
     const url = parseWebhookUrl(input.url)
     if (!url) return errorResponse('INVALID_URL', 'Sink URL 仅支持 HTTP 或 HTTPS 且不能嵌入凭据', 400)

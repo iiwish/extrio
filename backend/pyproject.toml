@@ -42,6 +42,7 @@ dev = [
 extrio = "extrio.user_cli:main"
 extrio-api = "extrio.app:run"
 extrio-worker = "extrio.worker:run"
+extrio-archive = "extrio.archive:main"
 extrio-backup = "extrio.cli:run_backup"
 extrio-restore = "extrio.cli:run_restore"
 extrio-migrate = "extrio.cli:run_migrate"

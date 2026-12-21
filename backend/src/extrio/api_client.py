@@ -1,7 +1,9 @@
 """Shared HTTP boundary for Extrio command-line and MCP clients."""
 import os
 import re
+import tempfile
 import uuid
+from pathlib import Path
 
 import httpx
 
@@ -24,7 +26,7 @@ class ApiClient:
         self.session = session
         self.transport = transport
 
-    async def request(self, path, *, method="GET", params=None, body=None, key=None, dry_run=False, raw=False):
+    async def request(self, path, *, method="GET", params=None, body=None, key=None, dry_run=False, raw=False, output=None):
         route = path if path in ("/healthz", "/readyz") else "/api/v1" + path
         headers = {}
         if method != "GET":
@@ -36,7 +38,17 @@ class ApiClient:
         cookies = {"extrio_session": self.session} if self.session and not self.token else {}
         query = {k: v for k, v in (params or {}).items() if v is not None}
         async with httpx.AsyncClient(transport=self.transport, cookies=cookies, timeout=30) as client:
-            response = await client.request(method, self.base + route, headers=headers, params=query, json=body)
+            async with client.stream(method, self.base + route, headers=headers, params=query, json=body) as response:
+                if output is not None and response.is_success:
+                    with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
+                        staged = Path(scratch) / "download"
+                        with staged.open("wb") as stream:
+                            staged.chmod(0o600)
+                            async for chunk in response.aiter_bytes():
+                                stream.write(chunk)
+                        staged.replace(output)
+                    return None
+                await response.aread()
         if path == "/readyz" and response.status_code == 503:
             return {"ready": False}
         if not response.is_success:

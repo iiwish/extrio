@@ -22,6 +22,10 @@ RC3 包含恢复调度拒绝和创建来源幂等重试，保留唯一桌面前�
 
 桌面导航的 `/proposals` 默认筛选待审批，支持按状态分页。详情链接 `/proposals/:proposalId` 展示来源身份、理由、影响、版本、载荷差异和截止时间。真人审核员可批准规则发布，管理员可批准全部动作，两者均可填写理由后拒绝。审批遇到 409 时提示核对提案与目标版本，其他错误展示请求失败原因。失败时保留详情并刷新状态，成功后显示回执和审计编号。
 
+## 投递目标与快照
+
+来源详情的采集配置列出目标类型、公开地址、启用状态、版本和凭据状态。管理员可选 PostgreSQL、Parquet 目录、DuckDB 快照和 S3 Parquet。编辑时类型固定，凭据默认遮罩，留空保留，切换类型清空表单。目录目标不要求凭据。测试入队后在投递记录查看结果。数据页的四种格式复用相同筛选。
+
 ## Agent Token 管理
 
 启用认证时，管理员在 `/settings?tab=tokens` 查看名称、前缀、角色、作用域、过期时间、最后使用、状态和撤销时间。新建弹窗默认选择 viewer 与 `data:read`，只允许工程师和管理员勾选写权限。本地时间转换为 UTC 后提交。一次性明文仅在创建成功弹窗内供复制，关闭即清除。签发人停用或失去管理员权限时，未过期且未撤销的凭据显示“签发人不可用”，仍可撤销。撤销须二次确认。非管理员访问该地址回到系统设置，不读取凭据列表。
@@ -60,7 +64,7 @@ AI 任务详情与采集运行复用 DetailPanel 和运行详情样式，统一�
 
 API 存活与实例可工作分开表达：`/healthz` 只报告存活，`/readyz` 检查同库 Worker 心跳、代码/合同/共享配置一致性及已使用密钥状态；设置的系统页提供真实 Worker、队列和恢复原因，不以读取失败显示健康。运行页按持久化 Operation 轮询，工程师或管理员可取消；运行中先显示取消已请求，只有持久终态才显示停止。失败原因按网络边界、访问、结构、预算和实例问题给出操作提示，不静默绕过授权或发布修复规则。
 
-Run、Items、Checkpoint、Operation、Webhook 入队和 job 完成在有效租约事务内提交；过期 Worker 不得提交结果或错误，取消/超时不推进 Checkpoint。Webhook 使用稳定 Delivery ID、独立租约和有限重试；人工恢复保留历史，不因地址版本变化静默改投。单组织认证保护首次/最后管理员、角色边界与会话撤销，规则证明使用实际发布主体，不宣称四眼审批。
+Run、Items、Checkpoint、Operation、Sink 入队和 job 完成在有效租约事务内提交；过期 Worker 不得提交结果或错误，取消/超时不推进 Checkpoint。Sink 使用稳定 Delivery ID、独立租约和有限重试；人工恢复保留历史，不因地址版本变化静默改投。单组织认证保护首次/最后管理员、角色边界与会话撤销，规则证明使用实际发布主体，不宣称四眼审批。
 
 本地证据按 available/missing/expired/corrupt 等真实状态展示；sampled/metadata_only 不启用等价回放，失败终态不自动显示结果集已冻结。Worker 定期清理到期 raw，保留 manifest 摘要。全量离线备份包括 SQLite/PG、Artifact、当前签名 key 和完整凭据 keyring，恢复只接受空目标；缺失密钥和半恢复不得通过自动生成密钥或清除保护标记变成成功。密钥轮换保留可解密代际和历史公钥。
 
@@ -104,7 +108,7 @@ Run、AI 任务、Operation 和 Item 的历史需求归属来自独立不可变�
 
 ## 数据查询与导出
 
-数据页使用 `GET /items?view=entities&page=N&limit=50`，服务端按 `collectorId + 历史 collectionId + entityKey` 选择最新观测后应用筛选，返回匹配实体总数、全局筛选选项和 `pagination` 页码元数据。页面采用服务端 LIMIT/OFFSET 换页，不累计前页；默认每页 50 行，可选 20/50/100/200 行。固定底栏由通用 ListPagination 展示当前行范围、总行数、每页行数、当前页与总页数、首页/上一页/下一页/末页及页码输入跳转。`page` 和 `pageSize` 写入 URL，详情返回保留页码；筛选或页大小变化回到首页，刷新保留当前页，换页重置列表纵向位置。超界页回落末页，空结果为第 1/1 页、0 行；读取失败显示错误与重试，不把前页内容冒充目标页，缺失元数据不虚构行数与页数。`q` 对标题、正文、来源名称和 entity key 做字面子串搜索，`sourceHost`、`collectorId`、`decision` 为精确筛选。CSV/JSONL 导出复用相同实体视图和全部筛选，覆盖匹配全集而非当前页，超出上限明确拒绝。默认 API 提供观测视图，保留 cursor/limit 兼容；page 与 cursor 互斥，entityKey 为精确匹配。分页为实时视图，不承诺跨请求快照或深 OFFSET 恒定耗时。桌面工具栏可收缩，分页和导出在最小支持视口可达，宽表格仅在自身区域滚动。
+数据页使用 `GET /items?view=entities&page=N&limit=50`，服务端按 `collectorId + 历史 collectionId + entityKey` 选择最新观测后应用筛选，返回匹配实体总数、全局筛选选项和 `pagination` 页码元数据。页面采用服务端 LIMIT/OFFSET 换页，不累计前页；默认每页 50 行，可选 20/50/100/200 行。固定底栏由通用 ListPagination 展示当前行范围、总行数、每页行数、当前页与总页数、首页/上一页/下一页/末页及页码输入跳转。`page` 和 `pageSize` 写入 URL，详情返回保留页码；筛选或页大小变化回到首页，刷新保留当前页，换页重置列表纵向位置。超界页回落末页，空结果为第 1/1 页、0 行；读取失败显示错误与重试，不把前页内容冒充目标页，缺失元数据不虚构行数与页数。`q` 对标题、正文、来源名称和 entity key 做字面子串搜索，`sourceHost`、`collectorId`、`decision` 为精确筛选。CSV、JSONL、DuckDB 和 Parquet 导出复用相同实体视图和全部筛选，覆盖匹配全集而非当前页，超出上限明确拒绝。默认 API 提供观测视图，保留 cursor/limit 兼容；page 与 cursor 互斥，entityKey 为精确匹配。分页为实时视图，不承诺跨请求快照或深 OFFSET 恒定耗时。桌面工具栏可收缩，分页和导出在最小支持视口可达，宽表格仅在自身区域滚动。
 
 字段变更比较保留 JSON 类型，`null`、`0`、`false`、空字符串、空数组和空对象不合并为同一值；对象键顺序和数值等价表示不制造 Revision。有效变化追加 Revision 并进入已配置 Sink 的交付队列，不重写历史结果。
 
@@ -134,7 +138,7 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 
 | 字段 | 内容 |
 | --- | --- |
-| 文档版本 | `v1.38.1` |
+| 文档版本 | `v1.39.0` |
 | 对应产品版本 | `v1.0.0`（未发布） |
 | 状态 | `Confirmed` |
 | 权威来源 | [`SSOT.md`](./SSOT.md)、[`product-contract.md`](./product-contract.md) |
@@ -314,7 +318,7 @@ web/src/
 
 - 本地闭环由 Playwright 按固定导航条件和异步内容沉降时长固化入口、列表和详情样本，当前默认模型在接入期编译受约束 RulePlan，服务端验证 selector、分页、字段、身份与样本命中后生成候选 GatherSpec 并记录模型谱系；已发布规则的生产 Run 使用同一浏览器 snapshot 时点和确定性运行时，不读取模型设置或调用 LLM。开发持久化使用 SQLite 与本地 sampled Artifact。
 - 实现首次本地管理员设置、最少 8 个字符的密码输入约束、登录与退出；多 Tenant 切换、MFA、四眼审批和审计导出不在公开 Alpha 范围。
-- 不实现独立 Schedule 管理页、Kafka Sink、漂移恢复和 Artifact 下载；Collector 详情内提供可执行的定时计划配置、Webhook Sink 配置、投递记录与重新投递（v0.3 交付），Item 列表工具栏提供携带当前筛选的 CSV/JSONL 数据导出。
+- 不实现独立 Schedule 管理页、Kafka Sink、漂移恢复和 Artifact 下载；Collector 详情内提供可执行的定时计划配置、Webhook 和存储目标配置、投递记录与重新投递，Item 列表工具栏提供携带当前筛选的 CSV、JSONL、DuckDB 和 Parquet 数据导出。
 - 不把 mock 状态或演示签名描述为生产证据。
 
 ### 概览看板时间范围

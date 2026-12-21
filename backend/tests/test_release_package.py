@@ -43,6 +43,8 @@ def test_source_distribution_builds_a_self_contained_wheel(tmp_path):
             "extrio/migrations/008_item_entity_index.sqlite.sql",
             "extrio/migrations/013_runtime_backfills.pg.sql",
             "extrio/migrations/013_runtime_backfills.sqlite.sql",
+            "extrio/migrations/017_storage_sinks.pg.sql",
+            "extrio/migrations/017_storage_sinks.sqlite.sql",
             "extrio/migrations/016_agent_proposals.pg.sql",
             "extrio/migrations/016_agent_proposals.sqlite.sql",
             "extrio/migrations/015_agent_tokens.pg.sql",

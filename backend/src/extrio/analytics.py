@@ -360,6 +360,8 @@ def validate_node(node, tables):
         tables = tables | {entry["key"].lower()}
 
     kind = node.get("type")
+    if kind == "SHOW_REF":
+        raise ValueError
     if kind == "BASE_TABLE" or "function_name" in node:
         path = node.get("qualified_name", {}).get("path", [])
         if len(path) != 1:

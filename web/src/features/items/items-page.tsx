@@ -94,6 +94,8 @@ export function ItemsPage() {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => exportMutation.mutate('duckdb')}>{t('export.duckdb')}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => exportMutation.mutate('parquet')}>{t('export.parquet')}</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => exportMutation.mutate('csv')}>{t('export.csv')}</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => exportMutation.mutate('jsonl')}>{t('export.jsonl')}</DropdownMenuItem>
             </DropdownMenuContent>

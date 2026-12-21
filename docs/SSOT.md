@@ -20,7 +20,7 @@ RC3 的 Python/Web 分别为 `1.0.0rc3` / `1.0.0-rc.3`，目标 schema 014，包
 
 ## Agent 身份与分析
 
-控制面使用迁移 `015_agent_tokens`、`016_agent_proposals` 和 OpenAPI 1.17.0。管理员通过已认证的设置页签发、查看和撤销 Agent Token。凭据仅在签发人是已启用的管理员时有效。身份受角色与操作作用域双重限制，写操作保留 Agent 归属。规则发布由人工完成，Agent 无权发布、删除、管理用户或签发凭据。CLI 和 MCP 使用同一 HTTP API。外部采集内容一律视为不可信输入。
+控制面使用迁移 `015_agent_tokens`、`016_agent_proposals`、`017_storage_sinks` 和 OpenAPI 1.18.0。管理员通过已认证的设置页签发、查看和撤销 Agent Token。凭据仅在签发人是已启用的管理员时有效。身份受角色与操作作用域双重限制，写操作保留 Agent 归属。规则发布由人工完成，Agent 无权发布、删除、管理用户或签发凭据。CLI 和 MCP 使用同一 HTTP API。外部采集内容一律视为不可信输入。
 
 原始观测、最新实体和最新接收实体分别用于历史分析、质量处置和有效数据消费。控制台保留最新实体口径。增量比较与有效实体查询以最近接收的观测为准。
 
@@ -58,7 +58,7 @@ AI 任务详情与采集运行复用 DetailPanel 和运行详情样式，统一�
 
 API 存活与实例可工作分开表达：`/healthz` 只报告存活，`/readyz` 检查同库 Worker 心跳、代码/合同/共享配置一致性及已使用密钥状态；设置的系统页提供真实 Worker、队列和恢复原因，不以读取失败显示健康。运行页按持久化 Operation 轮询，工程师或管理员可取消；运行中先显示取消已请求，只有持久终态才显示停止。失败原因按网络边界、访问、结构、预算和实例问题给出操作提示，不静默绕过授权或发布修复规则。
 
-Run、Items、Checkpoint、Operation、Webhook 入队和 job 完成在有效租约事务内提交；过期 Worker 不得提交结果或错误，取消/超时不推进 Checkpoint。Webhook 使用稳定 Delivery ID、独立租约和有限重试；人工恢复保留历史，不因地址版本变化静默改投。单组织认证保护首次/最后管理员、角色边界与会话撤销，规则证明使用实际发布主体，不宣称四眼审批。
+Run、Items、Checkpoint、Operation、Sink 入队和 job 完成在有效租约事务内提交；过期 Worker 不得提交结果或错误，取消/超时不推进 Checkpoint。Sink 使用稳定 Delivery ID、独立租约和有限重试；人工恢复保留历史，不因地址版本变化静默改投。单组织认证保护首次/最后管理员、角色边界与会话撤销，规则证明使用实际发布主体，不宣称四眼审批。
 
 最新有效记录与实体当前状态按观测时间确定；历史分钟精度时间相同时，先按实际入库时间倒序，再以 ID 保持确定性。随机 ID 不得把同一分钟的旧版本选作当前状态或变更比较基准。默认策略要求全部接收后推进检查点；显式版本化策略 `checkpointMode=observed` 将采集覆盖和质量交付分开：已发现记录全部持久化为接收或拒收后，完整窗口可以推进覆盖检查点，拒收不产生有效 Revision/Observation/Delivery，并保留质量待处理数量及显式重新处理入口。范围未遍历完整、日期未知、排序未核验或抓取不完整均不能认证覆盖。
 
@@ -120,9 +120,15 @@ Run、AI 任务、Operation 和 Item 的历史需求归属来自独立不可变�
 
 运行终结后按冻结的采集需求归属生成不可变 Parquet 分区。分析目录可从主库重建，失败不改变采集结果。SQL 默认展示接收记录，覆盖完成与质量积压分别报告。授权工程师 Agent 可以创建来源、编辑字段草稿、发起探索与修复、触发或取消运行。发布、删除、调度变更、目标变更和投递重放通过提案交由真人确认。审批事务核对目标版本、摘要及有效期，回执关联审计事件。
 
+## 存储交付与维护
+
+L1 读取、L2 授权操作与 L3 提案审批共享 HTTP 身份。外部存储目标仅限管理员会话配置。每个启用的存储目标按 Run 与 SinkVersion 生成独立投递，覆盖全部观测。PostgreSQL 按观测 ID 幂等写入并维护最新接收实体，本地受控目录支持不可变 Parquet 分区和原子刷新的 DuckDB 快照，S3 兼容目标使用 SigV4 PUT。失败进入有限重试、死信和重投流程，不撤销主库结果与 Checkpoint。
+
+独立 DuckDB 文件封装三张实体与观测表及清单，可脱离实例读取。离线冷归档仅标记校验成功的历史 Item，保留每个实体最新观测和最新接收记录。配置边界、命令与核验方法见[自托管运维指南](self-hosted-operations.md#存储交付与冷归档)。
+
 ## 数据查询与导出
 
-数据页使用 `GET /items?view=entities&page=N&limit=50`，服务端按 `collectorId + 历史 collectionId + entityKey` 选择最新观测后应用筛选，返回匹配实体总数、全局筛选选项和 `pagination` 页码元数据。页面采用服务端 LIMIT/OFFSET 换页，不累计前页；默认每页 50 行，可选 20/50/100/200 行。固定底栏由通用 ListPagination 展示当前行范围、总行数、每页行数、当前页与总页数、首页/上一页/下一页/末页及页码输入跳转。`page` 和 `pageSize` 写入 URL，详情返回保留页码；筛选或页大小变化回到首页，刷新保留当前页，换页重置列表纵向位置。超界页回落末页，空结果为第 1/1 页、0 行；读取失败显示错误与重试，不把前页内容冒充目标页，缺失元数据不虚构行数与页数。`q` 对标题、正文、来源名称和 entity key 做字面子串搜索，`sourceHost`、`collectorId`、`decision` 为精确筛选。CSV/JSONL 导出复用相同实体视图和全部筛选，覆盖匹配全集而非当前页，超出上限明确拒绝。默认 API 提供观测视图，保留 cursor/limit 兼容；page 与 cursor 互斥，entityKey 为精确匹配。分页为实时视图，不承诺跨请求快照或深 OFFSET 恒定耗时。桌面工具栏可收缩，分页和导出在最小支持视口可达，宽表格仅在自身区域滚动。
+数据页使用 `GET /items?view=entities&page=N&limit=50`，服务端按 `collectorId + 历史 collectionId + entityKey` 选择最新观测后应用筛选，返回匹配实体总数、全局筛选选项和 `pagination` 页码元数据。页面采用服务端 LIMIT/OFFSET 换页，不累计前页；默认每页 50 行，可选 20/50/100/200 行。固定底栏由通用 ListPagination 展示当前行范围、总行数、每页行数、当前页与总页数、首页/上一页/下一页/末页及页码输入跳转。`page` 和 `pageSize` 写入 URL，详情返回保留页码；筛选或页大小变化回到首页，刷新保留当前页，换页重置列表纵向位置。超界页回落末页，空结果为第 1/1 页、0 行；读取失败显示错误与重试，不把前页内容冒充目标页，缺失元数据不虚构行数与页数。`q` 对标题、正文、来源名称和 entity key 做字面子串搜索，`sourceHost`、`collectorId`、`decision` 为精确筛选。CSV、JSONL、DuckDB 和 Parquet 导出复用相同实体视图和全部筛选，覆盖匹配全集而非当前页，超出上限明确拒绝。默认 API 提供观测视图，保留 cursor/limit 兼容；page 与 cursor 互斥，entityKey 为精确匹配。分页为实时视图，不承诺跨请求快照或深 OFFSET 恒定耗时。桌面工具栏可收缩，分页和导出在最小支持视口可达，宽表格仅在自身区域滚动。
 
 字段变更比较保留 JSON 类型，`null`、`0`、`false`、空字符串、空数组和空对象不合并为同一值；对象键顺序和数值等价表示不制造 Revision。有效变化追加 Revision 并进入已配置 Sink 的交付队列，不重写历史结果。
 
@@ -153,7 +159,7 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 | 字段 | 内容 |
 | --- | --- |
 | 文档名称 | Extrio 单一事实来源（SSOT） |
-| 文档版本 | `v0.46.0` |
+| 文档版本 | `v0.47.0` |
 | 对应产品版本 | `v1.0.0`（未发布） |
 | 状态 | `Confirmed` |
 | 最后更新 | `2026-10-22` |
@@ -173,8 +179,8 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 
 | 事实领域 | 权威文档 | 版本 | 状态 | 负责内容 |
 | --- | --- | --- | --- | --- |
-| 权威入口与产品原则 | [`SSOT.md`](./SSOT.md) | `v0.46.0` | `Confirmed` | 产品定位、范围、不变量、版本与治理 |
-| 产品需求 | [`product-contract.md`](./product-contract.md) | `v0.46.0` | `Confirmed` | 用户、旅程、功能需求、非功能需求、成功指标 |
+| 权威入口与产品原则 | [`SSOT.md`](./SSOT.md) | `v0.47.0` | `Confirmed` | 产品定位、范围、不变量、版本与治理 |
+| 产品需求 | [`product-contract.md`](./product-contract.md) | `v0.47.0` | `Confirmed` | 用户、旅程、功能需求、非功能需求、成功指标 |
 | 领域语义 | [`domain-model.md`](./domain-model.md) | `v0.8.1` | `Confirmed` | 聚合、关系、状态机、唯一约束、AI 任务、CollectionPolicyVersion 与 Checkpoint 语义 |
 | RulePlan 语义与语法 | [`contracts/rule-plan.md`](./contracts/rule-plan.md)、[`contracts/rule-plan.schema.json`](./contracts/rule-plan.schema.json) | `v1.0.0` / `extrio.rule-plan.v1` | `Confirmed` | LLM 编译中间表示、字段位置、绑定、分页与支持边界 |
 | GatherSpec 语义 | [`contracts/gather-spec.md`](./contracts/gather-spec.md) | `v1.6.0` | `Confirmed` | 规则字段语义、编译边界、完整性、兼容性、安全约束及与运行策略的边界 |
@@ -186,7 +192,7 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 | Artifact Manifest 语法 | [`contracts/artifact-manifest.schema.json`](./contracts/artifact-manifest.schema.json)、[`contracts/artifact-manifest-chunk.schema.json`](./contracts/artifact-manifest-chunk.schema.json) | `extrio.artifact-manifest.v1` | `Ready_For_User_Review` | Root 与 Chunk JSON Schema |
 | 平台消息协议 | [`contracts/platform-protocol.md`](./contracts/platform-protocol.md) | `v1.2.0` | `Ready_For_User_Review` | JobEnvelope、ResultBatch、PlatformError 与 ItemEvent Envelope |
 | 平台消息语法 | [`contracts/job-envelope.schema.json`](./contracts/job-envelope.schema.json)、[`contracts/result-batch.schema.json`](./contracts/result-batch.schema.json)、[`contracts/platform-error.schema.json`](./contracts/platform-error.schema.json)、[`contracts/item-event-envelope.schema.json`](./contracts/item-event-envelope.schema.json) | `v1` | `Ready_For_User_Review` | 服务间输入、结果、错误和输出机器合同 |
-| 控制面 API 语义 | [`contracts/api-contract.md`](./contracts/api-contract.md) | `v1.17.0` | `Confirmed` | 浏览器 API 边界、管理员认证、异步命令、AI 任务审计、幂等、多供应商与多模型设置、Collector 需求归属、Collector 定义与两阶段候选规则编辑、Source 传输策略、公告 Item 语义、增量策略与 Checkpoint、规则完整性证据、错误和兼容规则 |
+| 控制面 API 语义 | [`contracts/api-contract.md`](./contracts/api-contract.md) | `v1.18.0` | `Confirmed` | 浏览器 API 边界、管理员认证、异步命令、AI 任务审计、幂等、多供应商与多模型设置、Collector 需求归属、Collector 定义与两阶段候选规则编辑、Source 传输策略、公告 Item 语义、增量策略与 Checkpoint、规则完整性证据、错误和兼容规则 |
 | 控制面 API 语法 | [`contracts/openapi.yaml`](./contracts/openapi.yaml) | `extrio.control-plane.v1` | `Confirmed` | `/api/v1` OpenAPI 3.1 机器合同与生成类型来源 |
 | 运行时行为 | [`runtime-contract.md`](./runtime-contract.md) | `v0.6.0` | `Confirmed` | 调度、终结、幂等、重试、时间窗口、Checkpoint、交付、漂移和回放 |
 | 安全与合规 | [`security-compliance.md`](./security-compliance.md) | `v0.7.1` | `Confirmed` | Alpha 管理员认证、租户演进边界、凭据、网络、内容、隐私和审计 |
@@ -195,9 +201,9 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 | 规则完整性 | [`architecture/ADR-003-rule-integrity.md`](./architecture/ADR-003-rule-integrity.md) | `v1.3.0` | `Ready_For_User_Review` | 不可变规则、摘要、证明和运行时固定 |
 | 身份与访问 | [`architecture/ADR-004-identity-access.md`](./architecture/ADR-004-identity-access.md) | `v1.1.0` | `Proposed_Production_Target` | OIDC、会话、服务身份和 Tenant 授权 |
 | Alpha 管理员认证 | [`architecture/ADR-005-local-authentication.md`](./architecture/ADR-005-local-authentication.md) | `v1.1.0` | `Accepted` | 首次设置、Argon2、本地可撤销会话、持久化登录限流与请求来源防护 |
-| 前端原型 | [`frontend-prototype.md`](./frontend-prototype.md) | `v1.38.1` | `Confirmed` | 第一版前端闭环、管理员登录、多供应商与多模型设置、Collector 需求归属与运营列表、采集 Run、AI 任务与 Item 运营列表、Collector 任务工作区、按需证据、设计合同、技术栈和验收 |
+| 前端原型 | [`frontend-prototype.md`](./frontend-prototype.md) | `v1.39.0` | `Confirmed` | 第一版前端闭环、管理员登录、多供应商与多模型设置、Collector 需求归属与运营列表、采集 Run、AI 任务与 Item 运营列表、Collector 任务工作区、按需证据、设计合同、技术栈和验收 |
 | 真实纵向闭环 | [`backend-vertical-slice.md`](./backend-vertical-slice.md) | `v1.15.0` | `Confirmed` | FastAPI、管理员会话、Playwright、可审计 LLM RulePlan 编译、同域嵌入入口解析、确定性运行、本地持久化、可信发布与受控增量运行 |
-| 发布验收 | [`releases/v0.2-acceptance.md`](./releases/v0.2-acceptance.md) | `v0.46.0` | `Confirmed` | 当前范围、退出标准与验收证据 |
+| 发布验收 | [`releases/v0.2-acceptance.md`](./releases/v0.2-acceptance.md) | `v0.47.0` | `Confirmed` | 当前范围、退出标准与验收证据 |
 
 ### 2.1 冲突处理
 
@@ -256,7 +262,7 @@ Extrio 的产品边界是“AI 辅助接入、人工审核发布、确定性持�
 6. `single` 单阶段直接采集与 `list_detail` 两阶段采集；HTML 使用 CSS Selector，JSON 使用 JSONPath，列表阶段支持 `none`、query `page` 与 `next_link` 分页。Source 入口是同域 iframe 外壳且外壳本身不产生记录时，探索解析同域嵌入入口并把有效入口冻结进 GatherSpec。Item 边界、身份字段、指纹字段和业务输出字段由 RulePlan 明确表达，Run 只执行规则并写入采集时间。
 7. HTTP 采集和受限浏览器采集；浏览器规则固定导航完成条件与异步内容沉降时长，运行时按规则生成可重放 DOM snapshot，不允许任意脚本或代码插件。
 8. Cron Schedule、确定性采集 Run、AiRun、各自的 Attempt、取消、失败重试和可查询运行历史，以及站点改版后的 AI 规则修复（保留数据契约，经人工审核重新发布）。
-9. HarvestItem、Revision 与 Observation、稳定事件键、Webhook 交付（Kafka 于后续版本提供）和受控 redelivery。
+9. HarvestItem、Revision 与 Observation、稳定事件键、Webhook 与按运行交付的存储目标（Kafka 于后续版本提供）和受控 redelivery。
 10. ArtifactManifest、原始响应采样、失败证据、证据等价回放、受控重新处理，以及 Ed25519 签名的证据包导出（规则、attestation、运行与条目谱系的可验证 ZIP）。
 11. 本地多用户与角色（administrator、engineer、reviewer、viewer；RBAC）、不可变审计、基础 SLO、告警和 Source 漂移检测。
 12. 面向 `1024px` 及以上视口的桌面端 Web 控制台，以任务优先的运营工作台作为 `/` 主页。概览以实际运行成功率、已发布规则覆盖和最新实体质量通过率建立聚合视角，并用最近运行数据量与终态趋势说明变化；只保留最多三项异常入口，不重复展示 Run 或 Item 列表、技术 ID、推断式质量分或继续工作入口。待处理判断基于 Collector 生命周期和最近 Run 的真实异常终态，健康且成功运行的已发布 Collector 不进入队列。控制台以固定列运营列表呈现 Collector、Run 与 Item，并以详情证据卡组承载对象深度信息。顶部栏在一级列表和首页只显示当前一级页面；新建、详情等二级工作流统一显示图标返回按钮与“一级页面 / 当前页面”层级导航，正文不重复页面级标题或返回链接。侧栏只保留品牌、一级导航和底部设置入口，不常驻显示 API 或 Mock 环境提示。Collector 使用稳定 `collectionId` 与 `collectionName` 归属一个业务采集需求，列表首行集中放置状态筛选、可按需求名称或合同版本输入搜索的需求筛选器和新建操作，不显示需求标签、布局切换、页面标题或概览指标卡，不使用任意文件夹作为领域归属。Collector 列表固定对齐 Source 身份、所属需求、状态、活动规则、最近运行与下一动作；需求筛选写入 URL，完整采集说明和策略进入详情。从全部需求上下文新建 Collector 时默认定义新需求，从具体需求筛选上下文新建时默认选中并复用该需求。Run 列表首行集中状态筛选、按 Collector 名称或 Run ID 搜索、开始时间排序提示和刷新操作，不重复展示页面标题或概览指标卡；列表固定对齐 Run 身份、终态、接收与拒绝数量、执行范围与停止原因、开始时间与耗时。Item 列表首行把 Source、Collector、质量决定筛选置于左侧，把标题、正文、Collector 或 entity key 搜索置于右侧，不重复展示页面标题或概览指标卡；列表固定对齐实体身份、质量决定、变化与 Revision、发布时间、最近采集和 entity key，Collector 展示名与 Source host 相同时只显示一次。Run 与 Item 的搜索和筛选写入 URL。Collector 详情首屏明确区分只读需求归属、可编辑来源定义和规则工作区，区分重新生成候选规则、两阶段候选规则工作台与不可变活动规则。规则工作台以可视流程明确 Stage 01、`detailUrl` 交接、Stage 02 和公告级输出合同，并按需提供完整 GatherSpec 只读视图；内部版本 ID 与 digest 不作为产品主信息展示。控制台通过符合 `/api/v1` OpenAPI 的 FastAPI 控制面跑通一个需求批量导入多个采集入口、逐项创建 Collector、`single` 或 `list_detail` 探索、审核、规则发布、Collector 级 Cron 定时计划、版本化采集范围、异步增量运行、Checkpoint、最新 Item 实体与谱系查看的真实纵向闭环；MSW 只承担前端隔离测试与合同模拟，移动端和低于 1024px 的窄屏适配不在当前产品范围。

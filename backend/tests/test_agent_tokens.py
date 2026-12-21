@@ -255,6 +255,17 @@ def test_scoped_window_reuse_and_post_rank_filters(admin, monkeypatch):
 
     monkeypatch.setattr(DialectConnection, "execute", trace)
 
+    if store.dialect.name == "postgresql":
+        # Server-side cursors execute through psycopg directly to avoid buffering the result.
+        export_cursor = DialectConnection.export_cursor
+
+        def trace_export(conn, sql, params=()):
+            if "ROW_NUMBER()" in sql.upper():
+                windows.append((sql, params))
+            return export_cursor(conn, sql, params)
+
+        monkeypatch.setattr(DialectConnection, "export_cursor", trace_export)
+
     def check_window(column, first_param):
         assert len(windows) == 1
         sql, values = windows.pop()

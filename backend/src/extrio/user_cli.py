@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 import httpx
 
@@ -22,7 +23,7 @@ def parse(argv):
     groups = parser.add_subparsers(dest="group", required=True)
     groups.add_parser("status").set_defaults(action="status")
     for group, actions in {
-        "analytics": "status rebuild", "data": "sql", "proposals": "create list get approve reject",
+        "analytics": "status rebuild", "data": "sql export", "proposals": "create list get approve reject",
         "collections": "list get create schema", "collectors": "list get create",
         "runs": "list get trigger cancel evidence", "items": "query get export",
         "ai-runs": "list", "deliveries": "list", "tokens": "list create revoke",
@@ -34,6 +35,13 @@ def parse(argv):
                 cmd.add_argument("id", metavar="collector_id" if action == "trigger" else "id")
             if action == "rebuild":
                 cmd.add_argument("--collection")
+            if group == "data" and action == "export":
+                cmd.add_argument("--collection", dest="collection_id", required=True)
+                cmd.add_argument("--output", type=Path, required=True)
+                cmd.add_argument("--format", choices=["duckdb", "parquet", "csv", "jsonl"], required=True)
+                cmd.add_argument("--decision", choices=["accepted", "rejected"])
+                cmd.add_argument("--fields", action="append")
+                cmd.add_argument("--view", choices=["observations", "latest_entities", "latest_accepted_entities"])
             if action == "sql":
                 cmd.add_argument("--collection", required=True)
                 cmd.add_argument("--sql", required=True)
@@ -106,7 +114,9 @@ async def execute(args, *, transport=None):
         if action == "status":
             return await client.request("/analytics/status")
         return await client.request("/analytics/rebuild", method="POST", body={"collectionId": args.collection}, dry_run=args.dry_run)
-    if group == "data":
+    if group == "data" and action == "export":
+        path = "/items"
+    elif group == "data":
         return await client.request("/analytics/query", method="POST", body={"collectionId": args.collection, "sql": args.sql,
                                     "limit": args.limit, "includeRejected": args.include_rejected}, dry_run=args.dry_run)
     if group == "proposals":
@@ -155,14 +165,16 @@ async def execute(args, *, transport=None):
                       ("include_raw", "includeRaw"), ("include_lineage", "includeLineage")):
         if group != "deliveries":
             params[name] = getattr(args, key, None)
-    return await client.request(path, params=params, raw=action == "export")
+    return await client.request(path, params=params, raw=action == "export", output=getattr(args, "output", None))
 
 
 def main(argv=None):
     args = parse(argv)
     try:
         result = asyncio.run(execute(args))
-    except (ClientError, httpx.HTTPError, ValueError) as exc:
+        if hasattr(args, "output"):
+            return 0
+    except (ClientError, httpx.HTTPError, ValueError, OSError) as exc:
         message = str(exc) if isinstance(exc, ClientError) else "API request failed"
         print(json.dumps({"error": message}, ensure_ascii=False) if args.json else message, file=sys.stderr)
         return 1

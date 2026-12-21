@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.17.0
+  version: 1.18.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -1651,12 +1651,15 @@ paths:
       operationId: exportItems
       security: [{sessionCookie: []}, {agentBearer: []}]
       x-agent-scopes-any: ['read:all', 'data:read']
-      summary: Stream items as CSV or JSONL in the same deterministic order as listItems.
+      summary: Export filtered items as CSV, JSONL, Parquet or a self-contained DuckDB database.
       description: >-
         The response body is streamed. The server enforces the export item cap before streaming
         starts; requests whose filter scope exceeds the cap are rejected with EXPORT_TOO_LARGE and
         no body is streamed. CSV columns are the fixed columns followed by the alphabetical union
         of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM.
+        Binary formats use fixed lineage columns and extracted_json with fields projection.
+        DuckDB contains observations, latest_entities, latest_accepted_entities and _extrio_manifest.
+        Both row and 256 MiB byte limits apply.
       parameters:
         - $ref: '#/components/parameters/ItemView'
         - $ref: '#/components/parameters/ItemFields'
@@ -1671,7 +1674,11 @@ paths:
           description: Export wire format.
           schema:
             type: string
-            enum: [csv, jsonl]
+            enum: [csv, jsonl, duckdb, parquet]
+        - name: collectionId
+          in: query
+          description: Collection recorded at run creation.
+          schema: {type: string}
         - name: collectorId
           in: query
           required: false
@@ -1699,6 +1706,10 @@ paths:
             X-Request-ID:
               $ref: '#/components/headers/RequestId'
           content:
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            application/octet-stream:
+              schema: {type: string, format: binary}
             text/csv:
               schema:
                 type: string
@@ -1769,7 +1780,7 @@ paths:
           $ref: '#/components/responses/PlatformError'
     post:
       operationId: createSink
-      summary: Register a webhook output sink for the collector.
+      summary: Register a webhook or administrator-managed storage sink for the collector.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -5184,11 +5195,10 @@ components:
           type: string
         type:
           type: string
-          enum: [webhook]
+          enum: [webhook, postgres_sink, parquet_directory_sink, duckdb_snapshot_sink, s3_parquet_sink]
         url:
           type: string
-          format: uri
-          description: HTTP or HTTPS webhook endpoint without embedded credentials.
+          description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
         enabled:
           type: boolean
         version:
@@ -5197,7 +5207,7 @@ components:
           description: Bumped on every successful update.
         credentialConfigured:
           type: boolean
-          description: True when the server holds a signing secret for this sink; the secret itself never leaves the API.
+          description: True when the server holds an encrypted credential for this sink.
         createdAt:
           type: string
         updatedAt:
@@ -5220,15 +5230,15 @@ components:
       properties:
         type:
           type: string
-          enum: [webhook]
+          enum: [webhook, postgres_sink, parquet_directory_sink, duckdb_snapshot_sink, s3_parquet_sink]
           default: webhook
         url:
           type: string
-          format: uri
-          description: HTTP or HTTPS endpoint; embedded user/password credentials are rejected with INVALID_URL.
+          description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
         secret:
           type: string
-          description: Write-only signing secret; encrypted at rest and never returned by any response.
+          description: Write-only webhook key, PostgreSQL URI or S3 accessKey:secretKey. Required for remote storage.
+          writeOnly: true
         enabled:
           type: boolean
           default: true
@@ -5238,10 +5248,11 @@ components:
       properties:
         url:
           type: string
-          format: uri
+          description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
         secret:
           type: string
           description: Non-empty value replaces the stored credential; omitting the field keeps it.
+          writeOnly: true
         enabled:
           type: boolean
     DeliveryStatus:

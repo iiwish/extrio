@@ -115,10 +115,24 @@ uv run --project backend python scripts/benchmark.py --collectors 1 --pages 1
 | 数据质量 | 字段合同、类型规范化、身份与指纹字段、带原因的接收/拒绝记录、修订和观测历史。 |
 | 增量采集 | 针对受支持的按日期排序来源，提供检查点和受控时间窗口；不支持任意游标。 |
 | 治理 | 管理员、工程师、审核员、只读用户四种角色；人工发布、签名规则证明和审计记录。暂不强制独立双人审批。 |
-| 数据交付 | CSV 和 JSONL 导出、带稳定投递 ID 和重试的 Webhook、签名证据包，以及 MCP 服务。 |
+| 数据交付 | CSV、JSONL、DuckDB 和 Parquet 导出、带稳定投递 ID 和重试的 Webhook、签名证据包，以及 MCP 服务。 |
 | 运维 | 持久化任务、定时计划、`/healthz` 与 `/readyz`、`extrio-doctor` 诊断、备份恢复、密钥轮换，以及可选开启的 Prometheus 指标。 |
 | 存储 | SQLite（WAL）用于评估，PostgreSQL 16 用于部署，证据文件存放在文件系统中。 |
 | 控制台 | 中英文双语的桌面 Web 控制台。 |
+
+## 分析与存储交付
+
+管理员在设置中签发 Scoped Agent Token。L1 使用 `data:read` 查询和导出，或仅用 `analytics:query` 查询沙箱。L2 由工程师凭 `runs:trigger` 等作用域执行授权操作。L3 通过 `proposals:create` 提交提案，真人核对摘要和版本后审批，回执关联审计事件。HTTP MCP 的 `query_analytics_sql`、`create_proposal` 与 `get_proposal` 使用同一控制面。
+
+Worker 自动发布只读 Parquet 分区和 DuckDB 目录。独立快照可离线读取。以下命令使用已注入的 `EXTRIO_API_TOKEN`。
+
+```bash
+uv run --project backend extrio data sql --collection ID --sql 'SELECT count(*) FROM latest_accepted_entities'
+uv run --project backend extrio data export --collection ID --format duckdb --output snapshot.duckdb
+uv run --project backend extrio data export --collection ID --format parquet --view latest_entities --output latest.parquet
+```
+
+管理员可配置 PostgreSQL、受控 Parquet 目录、DuckDB 快照和 S3 兼容目标。投递失败独立重试。停机运行 `extrio-archive --older-than-days 90 --output /private/archives` 默认预览。加 `--apply` 后回读校验并标记，不删除主库正文。详见[允许列表与冷归档指南](docs/self-hosted-operations.md#存储交付与冷归档)。
 
 ## MCP 服务
 
