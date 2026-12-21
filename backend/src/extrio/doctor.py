@@ -19,8 +19,7 @@ def diagnose(settings):
     try:
         with store.connect() as connection:
             applied = {row["id"] for row in connection.execute("SELECT id FROM schema_migrations").fetchall()}
-        suffix = ".sqlite.sql" if store.dialect.name == "sqlite" else ".pg.sql"
-        expected = {path.name.removesuffix(suffix) for path in store._migration_dir().glob(f"*{suffix}")}
+        expected = set(store._migration_paths())
         report["pendingMigrations"] = sorted(expected - applied)
         if expected - applied:
             return {**report, "reason": "migrations_pending"}

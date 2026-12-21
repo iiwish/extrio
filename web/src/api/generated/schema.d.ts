@@ -4,6 +4,86 @@
  */
 
 export interface paths {
+    "/agent-identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAgentIdentity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAgentTokens"];
+        put?: never;
+        post: operations["createAgentToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-tokens/{tokenId}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["revokeAgentToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/collections/{collectionId}/schema": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getCollectionSchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/collections/{collectionId}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["datasetSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runtime": {
         parameters: {
             query?: never;
@@ -1189,6 +1269,73 @@ export interface components {
             username: string;
             password: string;
         };
+        /** @enum {string} */
+        AgentScope: "read:all" | "data:read" | "collections:write" | "collectors:write" | "runs:trigger" | "runs:cancel" | "proposals:create";
+        AgentIdentity: {
+            id: string;
+            agentTokenId: string;
+            /** @constant */
+            actorType: "agent";
+            role: components["schemas"]["UserRole"];
+            scopes: components["schemas"]["AgentScope"][];
+        };
+        AgentTokenInput: {
+            name: string;
+            role: components["schemas"]["UserRole"];
+            scopes: components["schemas"]["AgentScope"][];
+            /** Format: date-time */
+            expiresAt?: string | null;
+        };
+        AgentToken: {
+            id: string;
+            name: string;
+            tokenPrefix: string;
+            role: components["schemas"]["UserRole"];
+            scopes: components["schemas"]["AgentScope"][];
+            createdByUserId: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt: string | null;
+            /** Format: date-time */
+            revokedAt: string | null;
+            /** Format: date-time */
+            lastUsedAt: string | null;
+            /** @enum {unknown} */
+            status: "active" | "expired" | "revoked";
+        };
+        AgentTokenList: {
+            items: components["schemas"]["AgentToken"][];
+        };
+        IssuedAgentToken: components["schemas"]["AgentToken"] & {
+            readonly token: string;
+        };
+        DatasetSchema: {
+            collectionId: string;
+            name: string;
+            versionId: string | null;
+            /** @description Per-source definitions when published source fields differ and no collection version is active. */
+            sourceFields?: {
+                collectorId?: string;
+                fields?: components["schemas"]["CollectionField"][];
+            }[];
+            fields: components["schemas"]["CollectionField"][];
+            identityFields: string[];
+        };
+        DatasetSummary: components["schemas"]["DatasetSchema"] & {
+            observationCount: number;
+            latestAcceptedEntityCount: number;
+            pendingQualityCount: number;
+            latestRun: {
+                id?: string;
+                collectorId?: string;
+                status?: string;
+                startedAtIso?: string;
+                acceptedCount?: number | null;
+                rejectedCount?: number | null;
+                coverageComplete?: boolean;
+            } | null;
+        };
         /**
          * @description Team account role. administrator manages users and settings; engineer operates collectors; reviewer publishes rules; viewer is read-only.
          * @enum {string}
@@ -1369,6 +1516,10 @@ export interface components {
             metrics: components["schemas"]["OperationMetrics"];
         };
         Operation: {
+            /** @constant */
+            actorType?: "agent";
+            agentTokenId?: string;
+            initiatedBy?: string;
             collectionAttribution?: components["schemas"]["CollectionAttribution"];
             /** @description The source was deleted; this historical record remains available. */
             collectorDeleted?: boolean;
@@ -1504,6 +1655,9 @@ export interface components {
             }[];
         };
         AiRun: {
+            /** @constant */
+            actorType?: "agent";
+            agentTokenId?: string;
             /** @description The source was deleted; this historical record remains available. */
             collectorDeleted?: boolean;
             evidence?: components["schemas"]["AdaptiveEvidenceSummary"];
@@ -1702,6 +1856,7 @@ export interface components {
             updatedAt: string;
         };
         CollectorDetail: components["schemas"]["Collector"] & {
+            activeRule?: Record<string, never>;
             /** @description Fields frozen in the pending migration target, or the source binding when no migration is pending. Never the mutable requirement draft. */
             collectionFields?: components["schemas"]["CollectionField"][];
             candidate: components["schemas"]["CandidateRule"] | null;
@@ -2019,6 +2174,10 @@ export interface components {
             resumePage: number;
         };
         Run: {
+            /** @constant */
+            actorType?: "agent";
+            agentTokenId?: string;
+            initiatedBy?: string;
             recoveryBatchId?: string;
             sourceRequestLimit?: number;
             sourceRequests?: number;
@@ -2144,7 +2303,22 @@ export interface components {
             totalPages: number;
             total: number;
         };
+        /** @description Item after compact, raw, lineage or field projection. */
+        ProjectedItem: {
+            id: string;
+            collectorId: string;
+            entityKey: string;
+            decision: components["schemas"]["ItemDecision"];
+            observedAt: string;
+            extractedData?: {
+                [key: string]: unknown;
+            };
+        };
         ItemPage: {
+            /** @enum {unknown} */
+            viewSemantics?: "observations" | "latest_entities" | "latest_accepted_entities";
+            pendingQualityCount?: number;
+            coverageComplete?: boolean;
             /** @description Total matching rows before pagination; present for view=entities or numbered requests. */
             total?: number;
             /** @description Present for numbered requests only. */
@@ -2162,7 +2336,7 @@ export interface components {
                     name: string;
                 }[];
             };
-            items: components["schemas"]["HarvestResult"][];
+            items: (components["schemas"]["HarvestResult"] | components["schemas"]["ProjectedItem"])[];
             page: components["schemas"]["PageMeta"];
             /** @description Opaque continuation token for the next page in deterministic output-loop order; null on the last page. */
             nextCursor: string | null;
@@ -2846,8 +3020,14 @@ export interface components {
         NumberedPage: number;
         /** @description Literal case-insensitive text search for numbered lists. */
         ListSearch: string;
-        /** @description Observations retain history. Entities select the latest observation per collectorId and entityKey before applying all filters. */
-        ItemView: "observations" | "entities";
+        /** @description Repeated or comma-separated extractedData keys. */
+        ItemFields: string[];
+        /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
+        ItemCompact: boolean;
+        ItemRaw: boolean;
+        ItemLineage: boolean;
+        /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
+        ItemView: "observations" | "entities" | "latest_entities" | "latest_accepted_entities";
         /** @description Trimmed, case-insensitive literal substring search across title, content, collectorName and entityKey. Percent and underscore are literal characters. */
         ItemSearch: string;
         /** @description Exact site host filter, shared by list and export. */
@@ -2873,6 +3053,145 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAgentIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Validate the current scoped bearer principal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentIdentity"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    listAgentTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Administrator session only. Lists metadata without secrets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentTokenList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createAgentToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Reuse returns 409. Secrets cannot be replayed. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentTokenInput"];
+            };
+        };
+        responses: {
+            /** @description Administrator session only. The plaintext token is returned once. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedAgentToken"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    revokeAgentToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Administrator session only. Revocation is idempotent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentToken"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getCollectionSchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Published collection fields. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetSchema"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    datasetSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Counts use frozen collection attribution. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasetSummary"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
     getRuntimeDiagnostics: {
         parameters: {
             query?: never;
@@ -4344,6 +4663,7 @@ export interface operations {
     listRuns: {
         parameters: {
             query?: {
+                collectorId?: string;
                 /** @description Opt into numbered pagination and full-dataset filtering. Out-of-range pages clamp to the last page; empty results use page 1 of 1. Counts describe the lifecycle or collector scope before search/status filtering. Omit page for legacy reads. */
                 page?: components["parameters"]["NumberedPage"];
                 /** @description Literal case-insensitive text search for numbered lists. */
@@ -4531,8 +4851,14 @@ export interface operations {
                 limit?: components["parameters"]["Limit"];
                 /** @description One-based page number, mutually exclusive with cursor. Out-of-range pages clamp to the last page. Numbered requests include pagination metadata; empty results use page 1 of 1. Separate requests do not share a snapshot. */
                 page?: number;
-                /** @description Observations retain history. Entities select the latest observation per collectorId and entityKey before applying all filters. */
+                /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
                 view?: components["parameters"]["ItemView"];
+                /** @description Repeated or comma-separated extractedData keys. */
+                fields?: components["parameters"]["ItemFields"];
+                /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
+                compact?: components["parameters"]["ItemCompact"];
+                includeRaw?: components["parameters"]["ItemRaw"];
+                includeLineage?: components["parameters"]["ItemLineage"];
                 /** @description Trimmed, case-insensitive literal substring search across title, content, collectorName and entityKey. Percent and underscore are literal characters. */
                 q?: components["parameters"]["ItemSearch"];
                 /** @description Exact site host filter, shared by list and export. */
@@ -4573,8 +4899,14 @@ export interface operations {
     exportItems: {
         parameters: {
             query: {
-                /** @description Observations retain history. Entities select the latest observation per collectorId and entityKey before applying all filters. */
+                /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
                 view?: components["parameters"]["ItemView"];
+                /** @description Repeated or comma-separated extractedData keys. */
+                fields?: components["parameters"]["ItemFields"];
+                /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
+                compact?: components["parameters"]["ItemCompact"];
+                includeRaw?: components["parameters"]["ItemRaw"];
+                includeLineage?: components["parameters"]["ItemLineage"];
                 /** @description Trimmed, case-insensitive literal substring search across title, content, collectorName and entityKey. Percent and underscore are literal characters. */
                 q?: components["parameters"]["ItemSearch"];
                 /** @description Exact site host filter, shared by list and export. */
@@ -4617,7 +4949,16 @@ export interface operations {
     };
     getItem: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only. */
+                view?: components["parameters"]["ItemView"];
+                /** @description Repeated or comma-separated extractedData keys. */
+                fields?: components["parameters"]["ItemFields"];
+                /** @description Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets. */
+                compact?: components["parameters"]["ItemCompact"];
+                includeRaw?: components["parameters"]["ItemRaw"];
+                includeLineage?: components["parameters"]["ItemLineage"];
+            };
             header?: never;
             path: {
                 itemId: components["parameters"]["ItemId"];
@@ -4633,7 +4974,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HarvestResult"];
+                    "application/json": components["schemas"]["HarvestResult"] | components["schemas"]["ProjectedItem"];
                 };
             };
             default: components["responses"]["PlatformError"];

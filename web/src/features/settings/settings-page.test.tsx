@@ -116,3 +116,50 @@ describe('settings tabs', () => {
     expect(update).not.toHaveBeenCalled()
   })
 })
+
+describe('agent tokens', () => {
+  it('keeps the token panel inaccessible to non-admin deep links', async () => {
+    vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+      user: { id: 'reader', username: 'reader', displayName: 'Reader', role: 'viewer' } })
+    const list = vi.spyOn(api, 'agentTokens').mockResolvedValue([])
+    mount('/settings?tab=tokens', true)
+    expect(await screen.findByRole('tab', { name: '系统设置' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tab', { name: 'Agent Token' })).toBeNull()
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('shows a secret only on issue, copies it and confirms revocation', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+      user: { id: 'admin', username: 'admin', displayName: 'Admin', role: 'administrator' } })
+    const row: import('@/api/types').AgentToken = {
+      id: 'agent_test', name: 'Feed', tokenPrefix: 'ext_prefix', role: 'engineer', scopes: ['data:read', 'runs:trigger'],
+      status: 'active', expiresAt: null, revokedAt: null, lastUsedAt: null, createdByUserId: 'admin', createdAt: '2026-12-21T00:00:00Z',
+    }
+    const revoked = { ...row, revokedAt: row.createdAt, status: 'revoked' as const }
+    vi.spyOn(api, 'agentTokens').mockResolvedValueOnce([]).mockResolvedValueOnce([row]).mockResolvedValue([revoked])
+    const create = vi.spyOn(api, 'createAgentToken').mockResolvedValue({ ...row, token: 'ext_prefix_fixture' })
+    const revoke = vi.spyOn(api, 'revokeAgentToken').mockResolvedValue(revoked)
+    mount('/settings?tab=tokens', true)
+    await user.click(await screen.findByRole('button', { name: '新建 Token' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await user.type(dialog.getByLabelText('名称'), 'Feed')
+    expect(dialog.getByRole('checkbox', { name: /runs:trigger/ })).toBeDisabled()
+    await user.selectOptions(dialog.getByRole('combobox'), 'engineer')
+    await user.click(dialog.getByRole('checkbox', { name: /runs:trigger/ }))
+    await user.click(dialog.getByRole('button', { name: '新建 Token' }))
+    expect(create).toHaveBeenCalledWith({ name: 'Feed', role: 'engineer', scopes: row.scopes, expiresAt: null })
+    expect(await dialog.findByDisplayValue('ext_prefix_fixture')).toBeInTheDocument()
+    await user.click(dialog.getByRole('button', { name: '复制 Token' }))
+    expect(await navigator.clipboard.readText()).toEqual('ext_prefix_fixture')
+    await user.click(dialog.getByRole('button', { name: '完成' }))
+    expect(screen.queryByDisplayValue('ext_prefix_fixture')).toBeNull()
+    expect(await screen.findByText('ext_prefix…')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '撤销' }))
+    expect(revoke).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: '撤销 Token' }))
+    expect(revoke).toHaveBeenCalledWith(row.id)
+    expect(await screen.findByText('已撤销')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
+  })
+})

@@ -1,0 +1,18 @@
+.agent-tokens { margin-top: 16px; padding: 0 18px 14px; overflow: auto; }
+.agent-tokens .settings-users-toolbar { padding: 16px 0; background: transparent; }
+.agent-tokens .settings-users-toolbar h2 { font-size: 14px; }
+.agent-tokens .settings-users-toolbar p, .agent-tokens table { font-size: 12px; }
+.agent-tokens table { width: 100%; table-layout: fixed; text-align: left; }
+.agent-tokens th, .agent-tokens td { padding: 12px 4px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.agent-tokens th { font-weight: 500; color: var(--muted-foreground); }
+.agent-tokens th:first-child { width: 19%; }
+.agent-tokens th:nth-child(3) { width: 21%; }
+.agent-tokens th:nth-child(2) { width: 96px; }
+.agent-tokens th:last-child { width: 76px; }
+.agent-tokens code, .agent-dialog code, .agent-tokens small { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+.agent-dialog select { height: 34px; padding-inline: 8px; border: 1px solid var(--border); border-radius: 5px; font-size: 13px; }
+.agent-dialog .field-group { display: grid; }
+.agent-dialog legend { font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+.agent-dialog .settings-checkbox { font-size: 12px; font-weight: 500; }
+.agent-dialog .settings-checkbox[aria-disabled=true] { opacity: .55; }
+.agent-dialog .settings-checkbox input { height: 16px; width: 16px; }

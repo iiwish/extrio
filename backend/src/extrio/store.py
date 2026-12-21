@@ -187,6 +187,35 @@ class InvalidCursor(Exception):
     code = "INVALID_CURSOR"
 
 
+COMPACT_KEYS = {"id", "collectorId", "collectorName", "collectorDeleted", "entityKey", "observedAt", "publishedAt", "revision",
+                "sourceHost", "sourceUrl", "title", "decision", "changeType", "extractedData", "collectionAttribution", "rejectionReason"}
+RAW_KEYS = {"content", "raw", "rawData", "rawHtml"}
+LINEAGE_KEYS = {"lineage", "observationHistory"}
+
+
+def project_item(item, *, fields=None, compact=False, include_raw=None, include_lineage=None):
+    if fields is None and not compact and include_raw is None and include_lineage is None:
+        return item
+    keys = COMPACT_KEYS if compact else item.keys() - RAW_KEYS - LINEAGE_KEYS
+    if include_raw or (include_raw is None and not compact):
+        keys = keys | RAW_KEYS
+    if include_lineage or (include_lineage is None and not compact):
+        keys = keys | LINEAGE_KEYS
+    result = {key: value for key, value in item.items() if key in keys}
+    if fields is not None:
+        if isinstance(fields, str):
+            fields = [fields]
+        selected = {key.strip() for group in fields for key in group.split(",")}
+        result["extractedData"] = {k: v for k, v in (item.get("extractedData") or {}).items() if k in selected}
+    return result
+
+
+def coverage_metadata(run):
+    if run.get("coverageMode") == "observed" and run.get("runPurpose") != "retry_rejected":
+        return {"coverageComplete": not run.get("coverageProgressAfter") and (run.get("checkpointAfter") or {}).get("kind") == "coverage"}
+    return {}
+
+
 class Store:
     def __init__(self, path: Path, *, database_url: str | None = None):
         self._init_lock = threading.Lock()
@@ -255,9 +284,19 @@ class Store:
             return repository
         raise RuntimeError("extrio database migrations directory was not found")
 
+    def _migration_paths(self) -> dict[str, Path]:
+        suffixes = (".sqlite.sql",) if self.dialect.name == "sqlite" else (".pg.sql", ".postgres.sql")
+        paths = {}
+        for suffix in suffixes:
+            for path in self._migration_dir().glob(f"*{suffix}"):
+                key = path.name.removesuffix(suffix)
+                if key in paths:
+                    raise RuntimeError(f"duplicate migration {key}")
+                paths[key] = path
+        return paths
+
     def _check_migrations(self, connection: DialectConnection) -> None:
-        suffix = ".sqlite.sql" if self.dialect.name == "sqlite" else ".pg.sql"
-        expected = {path.name.removesuffix(suffix) for path in self._migration_dir().glob(f"*{suffix}")}
+        expected = set(self._migration_paths())
         try:
             applied = {str(row["id"]) for row in connection.execute("SELECT id FROM schema_migrations").fetchall()}
         except Exception:
@@ -266,11 +305,9 @@ class Store:
             raise RuntimeError("Database schema does not match this release; run a compatible migration job before startup")
 
     def _run_migrations(self, connection: DialectConnection) -> None:
-        suffix = ".sqlite.sql" if self.dialect.name == "sqlite" else ".pg.sql"
         connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations(id TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
         applied = {str(row["id"]) for row in connection.execute("SELECT id FROM schema_migrations").fetchall()}
-        for file_path in sorted(self._migration_dir().glob(f"*{suffix}")):
-            migration_id = file_path.name.removesuffix(suffix)
+        for migration_id, file_path in sorted(self._migration_paths().items()):
             if not MIGRATION_ID_PATTERN.fullmatch(migration_id):
                 raise RuntimeError(f"migration id {migration_id!r} is invalid")
             if migration_id in applied:
@@ -962,6 +999,8 @@ class Store:
         self, method: str, collection_id: str | None, body: dict[str, Any], key: str, audit: dict[str, Any] | None = None
     ) -> tuple[int, dict, bool]:
         scope = f"{method}:/collections/{collection_id or ''}"
+        if audit and audit["actorId"].startswith("agent_"):
+            scope = audit["actorId"] + ":" + scope
         with self.transaction() as connection:
             # Serialize equal idempotency keys across API processes, and commit receipt with the mutation.
             if self.dialect.name == "postgresql":
@@ -1105,6 +1144,7 @@ class Store:
         collection_name: str = DEFAULT_COLLECTION_NAME,
         collection_version: str = "tender_notice_v4",
         require_existing_collection: bool = False,
+        audit: dict | None = None,
     ) -> dict[str, Any]:
         collector = {
             "id": stable_id("collector", f"{source_host}_{uuid.uuid4().hex[:8]}", 40),
@@ -1152,6 +1192,9 @@ class Store:
                 collector["collectionVersion"] = requirement["activeVersionId"]
             self.save_collector(collector, connection)
             self.create_collection_policy(collector["id"], DEFAULT_COLLECTION_POLICY, connection)
+            if audit and audit["actorId"].startswith("agent_"):
+                self._append_audit_event(connection, tenant_id=audit["tenantId"], target_type="collector", target_id=collector["id"],
+                                         audit={**audit, "action": "collector.created"}, before_digest=None, after_digest=None)
             return self.ensure_schedule(collector["id"], connection)
 
     @staticmethod
@@ -1828,6 +1871,7 @@ class Store:
         ai_run: dict[str, Any] | None = None,
         activate_collector: bool = True,
         expected_source_digest: str | None = None,
+        audit: dict | None = None,
         connection: DialectConnection | None = None,
     ) -> dict[str, Any]:
         operation_id = stable_id("op", uuid.uuid4().hex)
@@ -1889,6 +1933,15 @@ class Store:
                 if activate_collector:
                     collector["activeOperationId"] = operation_id
                 self.save_collector(collector, connection)
+            if audit and audit["actorId"].startswith("agent_"):
+                principal = {"initiatedBy": audit["actorId"], "actorType": "agent", "agentTokenId": audit["actorId"]}
+                operation.update(principal)
+                if ai_run is not None:
+                    ai_run.update(principal)
+                self._append_audit_event(connection, tenant_id=audit["tenantId"], target_type=resource_type, target_id=resource_id,
+                                         audit={**audit, "action": f"{kind}.queued"}, before_digest=None, after_digest=None)
+                if run is not None:
+                    run.update(principal)
             if run is not None:
                 run["operationId"] = operation_id
                 self.save_run(run, connection)
@@ -2176,15 +2229,22 @@ class Store:
             rows = target.execute('SELECT data, collection_attribution ' + query + ' ORDER BY id LIMIT ?', (*params, limit)).fetchall()
             return count, [self._decode(row) for row in rows]
 
-    def get_item(self, item_id: str) -> dict[str, Any] | None:
-        from extrio.collector_history import item_source
-
+    def get_item(
+        self, item_id: str, view: str = "observations", *,
+        fields: str | list[str] | None = None,
+        compact: bool = False,
+        include_raw: bool | None = None,
+        include_lineage: bool | None = None,
+    ) -> dict[str, Any] | None:
         with self.connect() as connection:
-            return self._decode(
+            item = self._decode(
                 connection.execute(
-                    f"SELECT data, collection_attribution, collector_deleted_at FROM {item_source()} WHERE id=?", (item_id,)
+                    f"SELECT data, collection_attribution, collector_deleted_at FROM {self._item_query_source(view)} WHERE id=?", (item_id,)
                 ).fetchone()
             )
+        if not item:
+            return None
+        return project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
 
     def _item_filter_clauses(
         self,
@@ -2229,9 +2289,10 @@ class Store:
 
         if view == "observations":
             return item_source()
-        if view != "entities":
+        if view not in {"entities", "latest_entities", "latest_accepted_entities"}:
             raise ValueError("unsupported item view")
         field = self.dialect.json_extract_text
+        accepted = f" WHERE {field('data', 'decision')}='accepted'" if view == "latest_accepted_entities" else ""
         # Legacy observedAt values have minute precision; persistence time breaks ties before random IDs.
         # Rank before filtering so an older matching observation cannot replace current state.
         return (
@@ -2239,8 +2300,34 @@ class Store:
             f"FROM (SELECT * FROM {item_source()}) current JOIN (SELECT id, ROW_NUMBER() OVER ("
             f"PARTITION BY {field('data', 'collectorId')}, {field('collection_attribution', 'collectionId')}, {field('data', 'entityKey')} "
             f"ORDER BY {field('data', 'observedAt')} DESC, created_at DESC, id DESC) AS entity_rank "
-            f"FROM {item_source()}) ranked ON current.id=ranked.id WHERE entity_rank=1) current_items"
+            f"FROM {item_source()}{accepted}) ranked ON current.id=ranked.id WHERE entity_rank=1) current_items"
         )
+
+    def latest_run(self, connection, *, collector_id=None, collection_id=None):
+        from extrio.collector_history import history_source
+
+        column = "collector_id" if collector_id else self.dialect.json_extract_text("collection_attribution", "collectionId")
+        return self._decode_run(connection.execute(
+            f"SELECT data, created_at, collection_attribution, collector_deleted_at FROM {history_source('runs', 'run')} "
+            f"WHERE {column}=? ORDER BY created_at DESC, id DESC LIMIT 1", (collector_id or collection_id,),
+        ).fetchone())
+
+    def dataset_summary(self, collection_id):
+        field = self.dialect.json_extract_text
+        with self.connect() as conn:
+            result = {}
+            for view, key in (("observations", "observationCount"), ("latest_accepted_entities", "latestAcceptedEntityCount"),
+                              ("latest_entities", "pendingQualityCount")):
+                rejected = f" AND {field('data', 'decision')}='rejected'" if view == "latest_entities" else ""
+                result[key] = int(conn.execute(
+                    f"SELECT COUNT(*) AS n FROM {self._item_query_source(view)} "
+                    f"WHERE {field('collection_attribution', 'collectionId')}=?{rejected}", (collection_id,),
+                ).fetchone()["n"])
+            run = self.latest_run(conn, collection_id=collection_id)
+            result["latestRun"] = None if not run else {
+                key: run.get(key) for key in ("id", "collectorId", "status", "startedAtIso", "acceptedCount", "rejectedCount")
+            } | coverage_metadata(run)
+            return result
 
     def _item_facets(self, connection: DialectConnection, source: str) -> dict[str, Any]:
         field = self.dialect.json_extract_text
@@ -2258,6 +2345,10 @@ class Store:
     def list_items_cursor(
         self,
         *,
+        fields: str | list[str] | None = None,
+        compact: bool = False,
+        include_raw: bool | None = None,
+        include_lineage: bool | None = None,
         collector_id: str | None = None,
         run_id: str | None = None,
         decision: str | None = None,
@@ -2311,9 +2402,18 @@ class Store:
             params.extend((cursor_observed_at, cursor_entity_key, cursor_item_id))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self.connect() as connection:
-            metadata = {}
+            quality, args = self._item_filter_clauses(
+                collector_id=collector_id, run_id=run_id, decision="rejected", entity_key=entity_key, source_host=source_host, q=q)
+            pending = connection.execute(
+                f"SELECT COUNT(*) AS total FROM {self._item_query_source('latest_entities')} WHERE {' AND '.join(quality)}", tuple(args)
+            ).fetchone()["total"]
+            metadata = {"viewSemantics": "latest_entities" if view == "entities" else view, "pendingQualityCount": int(pending)}
+            if run_id or collector_id:
+                run = self.get_run(run_id, connection) if run_id else self.latest_run(connection, collector_id=collector_id)
+                if run and (not collector_id or run["collectorId"] == collector_id):
+                    metadata.update(coverage_metadata(run))
             offset = 0
-            if view == "entities" or page_number is not None:
+            if view != "observations" or page_number is not None:
                 metadata["total"] = int(
                     connection.execute(
                         f"SELECT COUNT(*) AS total FROM {source} {filter_where}",
@@ -2335,7 +2435,7 @@ class Store:
                 f"ORDER BY {observed_at} DESC, {entity_key_expression} DESC, id DESC LIMIT ? OFFSET ?",
                 (*params, limit + 1, offset),
             ).fetchall()
-            if view == "entities":
+            if not compact and view != "observations":
                 metadata["facets"] = self._item_facets(connection, source)
         has_more = len(rows) > limit
         items = [self._decode(row) for row in rows[:limit]]
@@ -2343,11 +2443,19 @@ class Store:
         if has_more and items:
             last = items[-1]
             next_cursor = encode_item_cursor(str(last["observedAt"]), str(last["entityKey"]), str(last["id"]))
+        items = [
+            project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
+            for item in items
+        ]
         return {"items": items, "nextCursor": next_cursor, **metadata}
 
     def iter_items_export(
         self,
         *,
+        fields: str | list[str] | None = None,
+        compact: bool = False,
+        include_raw: bool | None = None,
+        include_lineage: bool | None = None,
         collector_id: str | None = None,
         run_id: str | None = None,
         decision: str | None = None,
@@ -2384,7 +2492,8 @@ class Store:
             )
             while batch := cursor.fetchmany(500):
                 for row in batch:
-                    yield self._decode(row)
+                    item = self._decode(row)
+                    yield project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
         finally:
             connection.close()
 
@@ -2536,6 +2645,8 @@ class Store:
             "previousEventId": str(previous_row["id"]) if previous_row else None,
             "details": audit.get("details", {}),
         }
+        if audit["actorId"].startswith("agent_"):
+            event.update(actorType="agent", agentTokenId=audit["actorId"])
         event_hash = f"sha256:{payload_hash({'event': event, 'previousEventHash': previous_row['event_hash'] if previous_row else None})}"
         event["eventHash"] = event_hash
         connection.execute(

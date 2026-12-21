@@ -9,11 +9,13 @@ repository convention of swapping ``extrio.app.store`` for a temporary store.
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
 import extrio.mcp_server as mcp_server
 from extrio import app as control_plane
+from extrio.agent_tokens import SCOPES, TokenRequest, issue
 from extrio.harvest import build_candidate
 from extrio.mcp_server import BearerTokenMiddleware
 from extrio.store import Store
@@ -26,10 +28,15 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-def store(tmp_path: Path):
+def store(tmp_path: Path, monkeypatch):
     original = control_plane.store
     store = Store(tmp_path / "mcp.db")
     store.initialize()
+    admin = store.create_first_auth_user(username="admin", display_name="Admin", password_hash="fixture")
+    audit = {"actorId": admin["id"], "tenantId": "default", "requestId": "test_mcp"}
+    token = issue(store, TokenRequest(name="MCP", role="engineer", scopes=sorted(SCOPES)), audit)
+    monkeypatch.setenv("EXTRIO_API_TOKEN", token["token"])
+    monkeypatch.setattr(control_plane.settings, "auth_enabled", True)
     control_plane.store = store
     try:
         yield store
@@ -138,16 +145,20 @@ async def test_mcp_surfaces_lifecycle_and_frozen_history_attribution(store):
     plan = lifecycle_plan(store, source["id"])
     lifecycle_command(store, source["id"], {"action": "archive", "planDigest": plan["planDigest"]}, "archive-mcp",
                       {"tenantId": "default", "actorId": "tester", "requestId": "mcp-lifecycle"})
-    summary = mcp_server.list_collectors_summary(store)["collectors"][0]
-    assert summary["lifecycle"] == "archived"
-    assert summary["lastRun"]["collectionAttribution"]["collectionId"] == original_collection
-    detail = mcp_server.get_collector_detail(store, source["id"])
-    assert detail["lifecycle"] == "archived"
-    assert detail["recentRuns"][0]["collectionAttribution"]["collectionId"] == original_collection
-    item = mcp_server.query_items_page(store, source["id"], None, 20, None)["items"][0]
-    assert item["collectionAttribution"]["collectionId"] == original_collection
-    with pytest.raises(Exception, match="COLLECTOR_ARCHIVED"):
-        mcp_server.trigger_collector_run(source["id"])
+    async with create_connected_server_and_client_session(server()) as session:
+        summary = result_payload(await call_tool(session, "list_collectors"))["collectors"][0]
+        assert summary["lifecycle"] == "archived"
+        assert summary["lastRun"]["collectionAttribution"]["collectionId"] == original_collection
+        detail = result_payload(await call_tool(session, "get_collector", {"collector_id": source["id"]}))
+        assert detail["lifecycle"] == "archived"
+        assert detail["recentRuns"][0]["collectionAttribution"]["collectionId"] == original_collection
+        item = result_payload(await call_tool(session, "query_items", {"collector_id": source["id"]}))["items"][0]
+        assert item["collectionAttribution"]["collectionId"] == original_collection
+        assert "COLLECTOR_ARCHIVED" in error_text(await call_tool(session, "trigger_run", {"collector_id": source["id"]}))
+
+
+def server(**kwargs):
+    return mcp_server.build_server(transport=httpx.ASGITransport(app=control_plane.app), **kwargs)
 
 
 def result_payload(result) -> dict[str, Any]:
@@ -160,8 +171,8 @@ def error_text(result) -> str:
     return str(result.content[0].text)
 
 
-async def test_tool_catalog_lists_seven_governed_tools(store: Store) -> None:
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
+async def test_tool_catalog_lists_thirteen_governed_tools(store: Store) -> None:
+    async with create_connected_server_and_client_session(server()) as session:
         tools = await session.list_tools()
         assert {tool.name for tool in tools.tools} == {
             "list_collectors",
@@ -170,7 +181,8 @@ async def test_tool_catalog_lists_seven_governed_tools(store: Store) -> None:
             "get_item",
             "trigger_run",
             "create_collection",
-            "get_run",
+            "get_run", "list_collections", "get_collection_schema", "dataset_summary", "get_run_evidence",
+            "list_ai_runs", "list_deliveries",
         }
         by_name = {tool.name: tool for tool in tools.tools}
         assert "human review" in by_name["create_collection"].description
@@ -181,7 +193,7 @@ async def test_list_collectors_summaries(store: Store) -> None:
     collector = store.create_collector("Tender Source", "Collect tender notices", "https://example.com/list", "example.com")
     seed_run_with_items(store, collector)
 
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
+    async with create_connected_server_and_client_session(server()) as session:
         result = await call_tool(session, "list_collectors")
     payload = result_payload(result)
     assert payload["count"] == 1
@@ -201,7 +213,7 @@ async def test_query_items_pagination_and_filters(store: Store) -> None:
     collector = store.create_collector("Tender Source", "Collect tender notices", "https://example.com/list", "example.com")
     seed_run_with_items(store, collector)
 
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
+    async with create_connected_server_and_client_session(server()) as session:
         page_one = result_payload(await call_tool(session, "query_items", {"collector_id": collector["id"], "limit": 2}))
         assert [item["entityKey"] for item in page_one["items"]] == ["entity_b", "entity_a"]
         assert page_one["items"][0]["extractedData"] == {"title": "Notice", "buyer": "Buyer"}
@@ -236,8 +248,8 @@ async def test_get_item_returns_full_record_and_errors_for_unknown(store: Store)
     collector = store.create_collector("Tender Source", "Collect tender notices", "https://example.com/list", "example.com")
     seed_run_with_items(store, collector)
 
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
-        item = result_payload(await call_tool(session, "get_item", {"item_id": "item_run_seed_0001_entity_b"}))
+    async with create_connected_server_and_client_session(server()) as session:
+        item = result_payload(await call_tool(session, "get_item", {"item_id": "item_run_seed_0001_entity_b", "include_lineage": True}))
         assert item["id"] == "item_run_seed_0001_entity_b"
         assert item["extractedData"] == {"title": "Notice", "buyer": "Buyer"}
         assert item["lineage"]["runId"] == "run_seed_0001"
@@ -251,7 +263,7 @@ async def test_create_collection_enqueues_governed_exploration(store: Store, mon
     # v0.6 allows anonymous HTTP sources by default; pin the deny profile so the
     # HTTPS_REQUIRED rejection path of MCP creation stays covered.
     monkeypatch.setattr(control_plane.settings, "allow_http_public", False)
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
+    async with create_connected_server_and_client_session(server()) as session:
         created = result_payload(
             await call_tool(
                 session,
@@ -290,14 +302,14 @@ async def test_create_collection_enqueues_governed_exploration(store: Store, mon
     assert len(ai_runs) == 1
     assert ai_runs[0]["status"] == "queued"
     assert ai_runs[0]["reviewStatus"] == "not_ready"
-    assert ai_runs[0]["initiatedBy"] == "mcp_agent"
+    assert ai_runs[0]["initiatedBy"] == ai_runs[0]["agentTokenId"]
     job = store.claim_job(60)
     assert job and job["kind"] == "explore" and job["payload"]["aiRunId"] == created["aiRunId"]
 
 
 async def test_trigger_run_uses_published_rule_path_and_respects_active_run(store: Store) -> None:
     draft = store.create_collector("Draft Source", "Collect", "https://draft.example.com/list", "draft.example.com")
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
+    async with create_connected_server_and_client_session(server()) as session:
         not_published = await call_tool(session, "trigger_run", {"collector_id": draft["id"]})
         assert "RULE_NOT_PUBLISHED" in error_text(not_published)
 
@@ -332,6 +344,10 @@ async def test_trigger_run_uses_published_rule_path_and_respects_active_run(stor
         assert "COLLECTOR_NOT_FOUND" in error_text(missing_collector)
 
     run = store.get_run(started["runId"])
+    operation = store.get_operation(started["operationId"])
+    assert operation["agentTokenId"] == run["agentTokenId"] == run["initiatedBy"]
+    assert operation["actorType"] == "agent"
+    assert store.list_audit_events()[0]["agentTokenId"] == run["agentTokenId"]
     assert run["ruleAttestationId"]
     attestation = store.latest_rule_attestation(collector["activeRuleVersion"])
     assert attestation and run["ruleAttestationId"] == attestation["attestationId"]
@@ -342,7 +358,7 @@ async def test_trigger_run_uses_published_rule_path_and_respects_active_run(stor
 
 async def test_list_collectors_reports_active_rule_version(store: Store) -> None:
     seed_published_collector(store)
-    async with create_connected_server_and_client_session(mcp_server.build_server()) as session:
+    async with create_connected_server_and_client_session(server()) as session:
         payload = result_payload(await call_tool(session, "list_collectors"))
     assert payload["count"] == 1
     summary = payload["collectors"][0]
@@ -373,7 +389,8 @@ async def _drive_asgi(app: BearerTokenMiddleware, scope: dict[str, Any]) -> list
 
 async def test_bearer_token_middleware_rejects_missing_or_wrong_token(store: Store) -> None:
     inner = RecordingApp()
-    middleware = BearerTokenMiddleware(inner, "secret-token")
+    import os
+    middleware = BearerTokenMiddleware(inner, transport=httpx.ASGITransport(app=control_plane.app))
     base_headers = [(b"host", b"127.0.0.1:8818")]
 
     messages = await _drive_asgi(middleware, {"type": "http", "method": "POST", "path": "/mcp", "headers": base_headers})
@@ -383,17 +400,66 @@ async def test_bearer_token_middleware_rejects_missing_or_wrong_token(store: Sto
     assert b"missing or invalid bearer token" in messages[1]["body"]
 
     wrong = await _drive_asgi(
-        middleware, {"type": "http", "method": "POST", "path": "/mcp", "headers": [*base_headers, (b"authorization", b"Bearer wrong")]}
+        middleware, {"type": "http", "method": "POST", "path": "/mcp", "headers": [*base_headers, (b"authorization", b"Bearer ext_wrong")]}
     )
     assert wrong[0]["status"] == 401
     assert inner.scopes == []
 
     allowed = await _drive_asgi(
         middleware,
-        {"type": "http", "method": "POST", "path": "/mcp", "headers": [*base_headers, (b"authorization", b"Bearer secret-token")]},
+        {"type": "http", "method": "POST", "path": "/mcp",
+         "headers": [*base_headers, (b"authorization", b"Bearer " + os.environ["EXTRIO_API_TOKEN"].encode())]},
     )
     assert allowed == []
     assert len(inner.scopes) == 1
 
     await middleware({"type": "lifespan", "asgi.receive": None, "asgi.send": None}, None, None)
     assert len(inner.scopes) == 2
+
+
+async def test_new_observation_tools_and_scoped_caller(store):
+    collector = seed_published_collector(store)
+    run = seed_run_with_items(store, collector)
+    collection = {"collection_id": collector["collectionId"]}
+    source = {"collector_id": collector["id"]}
+    async with create_connected_server_and_client_session(server()) as session:
+        assert result_payload(await call_tool(session, "list_collections"))["items"]
+        assert result_payload(await call_tool(session, "get_collection_schema", collection))["fields"]
+        summary = result_payload(await call_tool(session, "dataset_summary", collection))
+        assert summary["observationCount"] == 3
+        assert summary["latestAcceptedEntityCount"] == 2
+        assert summary["pendingQualityCount"] == 1
+        assert summary["latestRun"]["id"] == run
+        assert result_payload(await call_tool(session, "get_run_evidence", {"run_id": run}))["untrustedContentNotice"]
+        assert "items" in result_payload(await call_tool(session, "list_ai_runs", source))
+        assert "items" in result_payload(await call_tool(session, "list_deliveries", source))
+        page = result_payload(await call_tool(session, "query_items", {"fields": ["buyer"], "view": "latest_accepted_entities"}))
+        assert page["items"][0]["extractedData"] == {"buyer": "Buyer"}
+        assert "lineage" not in page["items"][0] and page["untrustedContentNotice"]
+    async with create_connected_server_and_client_session(server(token="ext_invalid")) as session:
+        assert "401" in error_text(await call_tool(session, "list_collections"))
+
+
+async def test_streamable_http_isolates_callers_and_checks_role_and_scope(store):
+    import os
+
+    admin = store.list_users()[0]
+    audit = {"actorId": admin["id"], "tenantId": "default", "requestId": "test_mcp"}
+    read = issue(store, TokenRequest(name="read", role="engineer", scopes=["data:read"]), audit)
+    viewer = issue(store, TokenRequest(name="viewer", role="viewer", scopes=["runs:trigger"]), audit)
+    mcp = server().streamable_http_app()
+    middleware = BearerTokenMiddleware(mcp, transport=httpx.ASGITransport(app=control_plane.app))
+    async with mcp.router.lifespan_context(mcp), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=middleware), base_url="http://127.0.0.1:8818"
+    ) as remote:
+        async def invoke(token):
+            result = await remote.post("/mcp",
+                                       headers={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"},
+                                       json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                             "params": {"name": "trigger_run", "arguments": {"collector_id": "missing"}}})
+            assert result.status_code == 200
+            return result.json()["result"]["content"][0]["text"]
+
+        assert "403" in await invoke(read["token"])
+        assert "403" in await invoke(viewer["token"])
+        assert "COLLECTOR_NOT_FOUND" in await invoke(os.environ["EXTRIO_API_TOKEN"])

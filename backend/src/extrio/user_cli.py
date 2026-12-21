@@ -1,0 +1,132 @@
+"""Human and agent CLI over the public Extrio API."""
+import argparse
+import asyncio
+import json
+import os
+import sys
+
+import httpx
+
+from extrio.api_client import ApiClient, ClientError, segment
+
+
+def parse(argv):
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--base-url", help="defaults to EXTRIO_API_BASE_URL or http://127.0.0.1:8000")
+    common.add_argument("--token", help="agent bearer token (prefer EXTRIO_API_TOKEN)")
+    common.add_argument("--json", action="store_true", help="single-line JSON output except for exports")
+    common.add_argument("--idempotency-key")
+    common.add_argument("--dry-run", action="store_true", help="preview writes without contacting the API")
+    options, rest = common.parse_known_args(argv)
+    parser = argparse.ArgumentParser(prog="extrio", parents=[common])
+    groups = parser.add_subparsers(dest="group", required=True)
+    groups.add_parser("status").set_defaults(action="status")
+    for group, actions in {
+        "collections": "list get create schema", "collectors": "list get create",
+        "runs": "list get trigger cancel evidence", "items": "query get export",
+        "ai-runs": "list", "deliveries": "list", "tokens": "list create revoke",
+    }.items():
+        commands = groups.add_parser(group).add_subparsers(dest="action", required=True)
+        for action in actions.split():
+            cmd = commands.add_parser(action)
+            if action in {"get", "schema", "trigger", "cancel", "evidence", "revoke"}:
+                cmd.add_argument("id", metavar="collector_id" if action == "trigger" else "id")
+            if action == "create":
+                cmd.add_argument("--name", required=True)
+                if group == "tokens":
+                    cmd.add_argument("--role", required=True)
+                    cmd.add_argument("--scopes", "--scope", action="append", required=True)
+                    cmd.add_argument("--expires-at")
+                else:
+                    cmd.add_argument("--intent", required=True)
+                    if group == "collectors":
+                        cmd.add_argument("--source-url", required=True)
+            if action == "list" and group not in {"tokens", "deliveries"}:
+                cmd.add_argument("--page", type=int, default=1)
+                cmd.add_argument("--limit", type=int, default=20)
+                cmd.add_argument("--q")
+            if group == "items":
+                cmd.add_argument("--view", choices=["observations", "entities", "latest_entities", "latest_accepted_entities"])
+                cmd.add_argument("--fields", action="append")
+                cmd.add_argument("--include-raw", action="store_true", default=None)
+                cmd.add_argument("--include-lineage", action="store_true", default=None)
+                cmd.add_argument("--compact", action=argparse.BooleanOptionalAction, default=None)
+                if action != "get":
+                    cmd.add_argument("--q")
+                    cmd.add_argument("--decision", choices=["accepted", "rejected"])
+                    cmd.add_argument("--run-id")
+                    cmd.add_argument("--entity-key")
+                    cmd.add_argument("--collector-id")
+                if action == "query":
+                    cmd.add_argument("--limit", type=int, default=20)
+                    cmd.add_argument("--cursor")
+                if action == "export":
+                    cmd.add_argument("--format", choices=["csv", "jsonl"], required=True)
+            if action == "list" and group in {"deliveries", "ai-runs", "runs", "collectors"}:
+                if group == "collectors":
+                    cmd.add_argument("--collection-id")
+                else:
+                    cmd.add_argument("--collector-id", required=group == "deliveries")
+    return parser.parse_args(rest, namespace=options)
+
+
+async def execute(args, *, transport=None):
+    client = ApiClient(args.base_url, args.token, session=os.getenv("EXTRIO_SESSION"), transport=transport)
+    group, action = args.group, args.action
+    if group == "status":
+        return {"health": await client.request("/healthz"), "ready": await client.request("/readyz")}
+    root = "/agent-tokens" if group == "tokens" else "/" + group
+    path = root + ("/" + segment(args.id) if hasattr(args, "id") else "")
+    if group == "deliveries":
+        path = f"/collectors/{segment(args.collector_id)}/deliveries"
+    if action in {"schema", "evidence", "revoke", "export"}:
+        path += "/" + action
+    body = None
+    if action == "create":
+        body = {"name": args.name}
+        if group == "tokens":
+            body.update(role=args.role, scopes=[s.strip() for part in args.scopes for s in part.split(",")], expiresAt=args.expires_at)
+        else:
+            body.update(intent=args.intent)
+            if group == "collectors":
+                body.update(sourceUrl=args.source_url)
+    if action == "trigger":
+        path = f"/collectors/{segment(args.id)}/runs"
+    if action == "cancel":
+        operation = args.id
+        if not operation.startswith("op_"):
+            if args.dry_run:
+                operation = "{operationId}"
+            else:
+                operation = (await client.request(path)).get("operationId")
+                if not operation:
+                    raise ClientError("RUN_HAS_NO_OPERATION")
+                segment(operation)
+        path = f"/operations/{operation}/cancel"
+    if action in {"create", "trigger", "cancel", "revoke"}:
+        return await client.request(path, method="POST", key=args.idempotency_key, body=body, dry_run=args.dry_run)
+    params = {key: getattr(args, key, None) for key in ("page", "limit", "cursor", "q", "fields", "format", "view", "decision", "compact")}
+    for key, name in (("collector_id", "collectorId"), ("run_id", "runId"), ("entity_key", "entityKey"), ("collection_id", "collectionId"),
+                      ("include_raw", "includeRaw"), ("include_lineage", "includeLineage")):
+        if group != "deliveries":
+            params[name] = getattr(args, key, None)
+    return await client.request(path, params=params, raw=action == "export")
+
+
+def main(argv=None):
+    args = parse(argv)
+    try:
+        result = asyncio.run(execute(args))
+    except (ClientError, httpx.HTTPError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, ClientError) else "API request failed"
+        print(json.dumps({"error": message}, ensure_ascii=False) if args.json else message, file=sys.stderr)
+        return 1
+    if isinstance(result, bytes):
+        sys.stdout.buffer.write(result)
+    else:
+        print(json.dumps(result, ensure_ascii=False, indent=None if args.json else 2))
+    return int(args.group == "status" and not result["ready"]["ready"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

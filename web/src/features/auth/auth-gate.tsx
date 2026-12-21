@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
 interface AuthContextValue {
+  authEnabled: boolean
   user: AuthUser
   logout: () => Promise<void>
 }
@@ -18,7 +19,7 @@ const developmentUser: AuthUser = {
   role: 'administrator',
 }
 
-const AuthContext = createContext<AuthContextValue>({ user: developmentUser, logout: async () => {} })
+const AuthContext = createContext<AuthContextValue>({ authEnabled: false, user: developmentUser, logout: async () => {} })
 
 export function useAuth() {
   return useContext(AuthContext)
@@ -110,5 +111,5 @@ export function AuthGate({ children }: { children: ReactNode }) {
     await loadState()
   }
 
-  return <AuthContext.Provider value={{ user: state.user, logout }}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider value={{ authEnabled: state.authEnabled, user: state.user, logout }}>{children}</AuthContext.Provider>
 }

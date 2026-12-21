@@ -3,7 +3,7 @@
   "docsetVersion": "v0.46.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-10-31T10:34:03.653Z",
+  "generatedAt": "2026-12-21T11:01:41.403Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -12,12 +12,12 @@
     {
       "path": "docs/SSOT.md",
       "version": "v0.46.0",
-      "sha256": "8239af8da47a303dffc6228b526de550b7bbffa4575d8327dd29b18572fe5bf1"
+      "sha256": "1c31c0b8cad0641313c9f3d205f10d3da26692d47fa3d8631241b7eda45bd977"
     },
     {
       "path": "docs/product-contract.md",
       "version": "v0.46.0",
-      "sha256": "8f7013d6402b9deede812639750d1136e70f70e46d2e22ef47a22bf2de8d714a"
+      "sha256": "f2ea4cd74a21ad99d6798ccc8f7c5b5b1c11d2ed1f3ed7f61ff747f4c8c46a21"
     },
     {
       "path": "docs/domain-model.md",
@@ -92,12 +92,12 @@
     {
       "path": "docs/contracts/openapi.yaml",
       "version": "extrio.control-plane.v1",
-      "sha256": "9566e0c4680a514d43d6ed7dcc489281d3380a5072005db7976c53ad0c0deb42"
+      "sha256": "344af00fda677714784041e1c2de1d2722dcd5a08cbc10d9037f9f40ab3cc4e7"
     },
     {
       "path": "docs/contracts/api-contract.md",
       "version": "v1.16.0",
-      "sha256": "bad8e57bc4353302c37f639cb98e29ad7381d81e43d6a814b9c57635f8905154"
+      "sha256": "84fdaa2a950de6ebe60072f3eabdbc264f6131cfd937f257de3af3314434b11b"
     },
     {
       "path": "docs/runtime-contract.md",
@@ -107,7 +107,7 @@
     {
       "path": "docs/security-compliance.md",
       "version": "v0.7.1",
-      "sha256": "b4752eefddc967ed9c9e719d5aef40184237bb363e9b073fcf4245e4a6a85215"
+      "sha256": "7acc4427d71c0ff3861d0ecac5ac4411ea59deae695f2ecfd7df4af038bf7531"
     },
     {
       "path": "docs/architecture/ADR-001-platform-boundaries.md",
@@ -132,7 +132,7 @@
     {
       "path": "docs/frontend-prototype.md",
       "version": "v1.38.1",
-      "sha256": "11363172b62fdfb68075ffd40722d1166e89de8536bc0254b85be87974e9d1d1"
+      "sha256": "ae0ff8b5e08a2bf039923f88902358cf6b2080d66a82e5e1d214f4519cd0640e"
     },
     {
       "path": "docs/backend-vertical-slice.md",
@@ -152,7 +152,7 @@
     {
       "path": "docs/releases/v0.2-acceptance.md",
       "version": "v0.46.0",
-      "sha256": "75499c1a93bdf753dc2c04f1e4e08735a1c44a4930cd98b39561f744058ad587"
+      "sha256": "51b26a8d75fb46e1f47f88b9c39b78499ee3ab160da806b2124cb4b7e761ebdc"
     },
     {
       "path": "docs/planning/v1.0-scope-matrix.md",

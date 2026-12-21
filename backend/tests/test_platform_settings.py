@@ -106,6 +106,7 @@ def test_migration_002_applies_to_v05_database_without_the_row(tmp_path: Path) -
         "012_auth_login_attempts",
         "013_runtime_backfills",
         "014_bounded_recovery",
+        "015_agent_tokens",
     ]
     assert store.get_platform_setting_value("allowAnonymousHttp") == "true"
 

@@ -16,9 +16,11 @@
 
 ## Item 查询
 
-`GET /items` 与 `GET /items/export` 共享 `view=observations|entities`、`collectorId`、`runId`、`decision`、精确 `entityKey`、精确 `sourceHost` 与最多 500 字的 `q`。`q` 按标题、正文、来源名称和 entity key 做字面子串搜索，`%`、`_` 不作为通配符。
+`GET /items` 与 `GET /items/export` 共享 `view=observations|latest_entities|latest_accepted_entities|entities`、`collectorId`、`runId`、`decision`、精确 `entityKey`、精确 `sourceHost` 与最多 500 字的 `q`。`q` 按标题、正文、来源名称和 entity key 做字面子串搜索，`%`、`_` 不作为通配符。
 
-默认 `observations` 保持历史观测语义。`entities` 先按 `collectorId + 历史 collectionId + entityKey` 取 observedAt 最新、id 降序打破同时间并列的观测，然后应用全部筛选；不同来源或不同历史需求下相同 entity key 不合并。列表使用 observedAt/entityKey/id 降序游标，并返回筛选后、不含 cursor 限制的 `total` 和未筛选实体集的 `facets.sourceHosts`、`facets.collectors`。导出使用相同选择与排序，保留 CSV/JSONL 和导出上限合同。分页不提供跨请求快照隔离，持续写入时刷新以获得最新实体状态。
+默认 `observations` 返回原始观测。`latest_entities`（别名 `entities`）按 `collectorId + 历史 collectionId + entityKey` 分组，按 observedAt、入库时间和 id 降序取首行。`latest_accepted_entities` 先限定 accepted 再执行相同排名。两种实体视图均在排名后应用用户筛选。单条详情只返回属于指定视图的 ID。列表按 observedAt/entityKey/id 降序分页，实体列表含筛选后总数，非紧凑实体列表含全局 facets。不同请求不共享快照。导出复用筛选、排序和投影。
+
+`fields` 支持重复传参及逗号分隔，只裁剪 `extractedData`。Agent 默认 `compact=true`，可通过 `includeRaw` 和 `includeLineage` 单独取正文与谱系。列表返回规范化 `viewSemantics` 和按其他筛选条件统计的最新拒收实体数 `pendingQualityCount`。指定运行或来源时，已知观测覆盖模式的普通运行返回 `coverageComplete`。需求的 `/schema` 与 `/summary` 提供字段及基于冻结归属的观测数、最新接收实体数、待处理数和最近运行。
 
 ## 需求字段草稿与预览
 
@@ -66,7 +68,13 @@ Web 只访问 `/api/v1`。FastAPI 控制面是领域状态的唯一在线写入�
 
 所有响应均返回 `X-Request-ID`。错误使用稳定的 `PlatformError`，至少包含 `code`、`message`、`requestId` 和 `retryable`；字段错误使用 JSON Pointer `pointer`，不得要求前端解析自然语言判断行为。
 
-控制面默认启用身份认证。`/auth/state` 提供首次设置和当前会话状态；`/auth/setup` 只允许原子创建首个管理员，密码长度为 8 至 256 个字符；`/auth/login` 创建不透明服务端会话；`/auth/logout` 立即吊销当前会话。除这些引导端点外，`/api/v1` 全部继承 `extrio_session` Cookie 安全要求。密码、密码哈希和会话 token 不进入响应合同。
+控制面默认启用身份认证。`/auth/state` 提供首次设置和当前会话状态；`/auth/setup` 只允许原子创建首个管理员，密码长度为 8 至 256 个字符；`/auth/login` 创建不透明服务端会话；`/auth/logout` 立即吊销当前会话。浏览器使用 `extrio_session` Cookie。标注 `agentBearer` 的操作接受 Scoped Agent Token。密码、密码哈希和会话 token 不进入响应合同。
+
+### Agent 身份
+
+`POST /agent-tokens`、`GET /agent-tokens` 与 `POST /agent-tokens/{id}/revoke` 仅限管理员会话。签发响应带 `Cache-Control: no-store`，凭据由 32 个随机字节生成，数据库仅存前缀和 SHA-256 摘要。可选幂等键重用时返回 409，回执只记录 ID。最后使用时间按分钟限写。签发人停用或失去管理员权限期间，对应凭据不可用。
+
+携带 Authorization 时以 Bearer 身份为准，无效凭据返回 401。接口需同时满足原有角色与 OpenAPI 的 `x-agent-scopes-any` 中至少一项。未列入白名单的操作返回 403。`GET /agent-identity` 校验当前 Agent 身份。Agent 写入携带审计主体，运行、操作和 AI 任务通过 `actorType`、`agentTokenId`、`initiatedBy` 标注归属。
 
 ## 3. 异步命令
 

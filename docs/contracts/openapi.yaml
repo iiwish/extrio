@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.15.0
+  version: 1.16.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -9,6 +9,92 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /agent-identity:
+    get:
+      operationId: getAgentIdentity
+      security: [{agentBearer: []}]
+      responses:
+        '200':
+          description: Validate the current scoped bearer principal.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentIdentity'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /agent-tokens:
+    get:
+      operationId: listAgentTokens
+      responses:
+        '200':
+          description: Administrator session only. Lists metadata without secrets.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentTokenList'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+    post:
+      operationId: createAgentToken
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Reuse returns 409. Secrets cannot be replayed.
+          schema: {type: string, minLength: 16, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AgentTokenInput'}
+      responses:
+        '201':
+          description: Administrator session only. The plaintext token is returned once.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedAgentToken'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /agent-tokens/{tokenId}/revoke:
+    post:
+      operationId: revokeAgentToken
+      parameters:
+        - {name: tokenId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Administrator session only. Revocation is idempotent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AgentToken'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /collections/{collectionId}/schema:
+    get:
+      operationId: getCollectionSchema
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'data:read']
+      parameters:
+        - {name: collectionId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Published collection fields.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DatasetSchema'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /collections/{collectionId}/summary:
+    get:
+      operationId: datasetSummary
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'data:read']
+      parameters:
+        - {name: collectionId, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Counts use frozen collection attribution.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DatasetSummary'}
+        default:
+          $ref: '#/components/responses/PlatformError'
   /runtime:
     get:
       operationId: getRuntimeDiagnostics
@@ -24,6 +110,8 @@ paths:
   /collections:
     get:
       operationId: listCollections
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'data:read']
       parameters:
         - $ref: '#/components/parameters/NumberedPage'
         - $ref: '#/components/parameters/ListSearch'
@@ -45,6 +133,8 @@ paths:
           $ref: '#/components/responses/PlatformError'
     post:
       operationId: createCollection
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['collections:write']
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -71,6 +161,8 @@ paths:
           type: string
     get:
       operationId: getCollection
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       responses:
         '200':
           description: Requirement and all linked sources, without the collectors list limit.
@@ -642,6 +734,8 @@ paths:
   /collectors:
     get:
       operationId: listCollectors
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/NumberedPage'
         - $ref: '#/components/parameters/ListSearch'
@@ -673,6 +767,8 @@ paths:
           $ref: '#/components/responses/PlatformError'
     post:
       operationId: createCollector
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['collectors:write']
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -722,6 +818,8 @@ paths:
   /collectors/{collectorId}:
     get:
       operationId: getCollector
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/CollectorId'
       responses:
@@ -848,6 +946,8 @@ paths:
   /collectors/{collectorId}/explorations:
     post:
       operationId: startCollectorExploration
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['proposals:create']
       description: >-
         Starts a governed AI rule-generation task. Optional operator guidance is treated as untrusted intent,
         is recorded on the AiRun, and may influence rule discovery and compilation without relaxing the
@@ -1066,6 +1166,8 @@ paths:
   /collectors/{collectorId}/runs:
     post:
       operationId: startCollectorRun
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['runs:trigger']
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1103,6 +1205,8 @@ paths:
   /operations/{operationId}:
     get:
       operationId: getOperation
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/OperationId'
       responses:
@@ -1124,6 +1228,8 @@ paths:
   /operations/{operationId}/cancel:
     post:
       operationId: cancelOperation
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['runs:cancel']
       description: Engineer or administrator requests cancellation. Active work stops before terminal cancellation; completed operations are unchanged.
       parameters:
         - $ref: '#/components/parameters/OperationId'
@@ -1140,6 +1246,8 @@ paths:
   /ai-runs:
     get:
       operationId: listAiRuns
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/NumberedPage'
         - $ref: '#/components/parameters/ListSearch'
@@ -1169,6 +1277,8 @@ paths:
   /ai-runs/{aiRunId}:
     get:
       operationId: getAiRun
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/AiRunId'
       responses:
@@ -1207,7 +1317,10 @@ paths:
   /runs:
     get:
       operationId: listRuns
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
+        - {name: collectorId, in: query, schema: {type: string}}
         - $ref: '#/components/parameters/NumberedPage'
         - $ref: '#/components/parameters/ListSearch'
         - name: status
@@ -1299,6 +1412,8 @@ paths:
   /runs/{runId}/evidence:
     get:
       operationId: getRunEvidence
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/RunId'
       responses:
@@ -1313,6 +1428,8 @@ paths:
   /runs/{runId}:
     get:
       operationId: getRun
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       parameters:
         - $ref: '#/components/parameters/RunId'
       responses:
@@ -1330,6 +1447,8 @@ paths:
   /items:
     get:
       operationId: listItems
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'data:read']
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
@@ -1340,6 +1459,10 @@ paths:
             type: integer
             minimum: 1
         - $ref: '#/components/parameters/ItemView'
+        - $ref: '#/components/parameters/ItemFields'
+        - $ref: '#/components/parameters/ItemCompact'
+        - $ref: '#/components/parameters/ItemRaw'
+        - $ref: '#/components/parameters/ItemLineage'
         - $ref: '#/components/parameters/ItemSearch'
         - $ref: '#/components/parameters/ItemSourceHost'
         - name: collectorId
@@ -1379,6 +1502,8 @@ paths:
   /items/export:
     get:
       operationId: exportItems
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'data:read']
       summary: Stream items as CSV or JSONL in the same deterministic order as listItems.
       description: >-
         The response body is streamed. The server enforces the export item cap before streaming
@@ -1387,6 +1512,10 @@ paths:
         of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM.
       parameters:
         - $ref: '#/components/parameters/ItemView'
+        - $ref: '#/components/parameters/ItemFields'
+        - $ref: '#/components/parameters/ItemCompact'
+        - $ref: '#/components/parameters/ItemRaw'
+        - $ref: '#/components/parameters/ItemLineage'
         - $ref: '#/components/parameters/ItemSearch'
         - $ref: '#/components/parameters/ItemSourceHost'
         - name: format
@@ -1440,8 +1569,15 @@ paths:
   /items/{itemId}:
     get:
       operationId: getItem
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'data:read']
       parameters:
         - $ref: '#/components/parameters/ItemId'
+        - $ref: '#/components/parameters/ItemView'
+        - $ref: '#/components/parameters/ItemFields'
+        - $ref: '#/components/parameters/ItemCompact'
+        - $ref: '#/components/parameters/ItemRaw'
+        - $ref: '#/components/parameters/ItemLineage'
       responses:
         '200':
           description: Accepted item or rejected candidate result.
@@ -1451,12 +1587,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HarvestResult'
+                anyOf:
+                  - $ref: '#/components/schemas/HarvestResult'
+                  - $ref: '#/components/schemas/ProjectedItem'
         default:
           $ref: '#/components/responses/PlatformError'
   /collectors/{collectorId}/sinks:
     get:
       operationId: listSinks
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       summary: List the output sinks configured for one collector.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
@@ -1598,6 +1738,8 @@ paths:
   /collectors/{collectorId}/deliveries:
     get:
       operationId: listCollectorDeliveries
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       summary: List the deliveries of one collector with their latest attempt summary.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
@@ -1616,6 +1758,8 @@ paths:
   /deliveries/{deliveryId}:
     get:
       operationId: getDelivery
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
       summary: Fetch one delivery with its full attempt history.
       parameters:
         - $ref: '#/components/parameters/DeliveryId'
@@ -1676,6 +1820,11 @@ components:
       schema:
         type: string
   securitySchemes:
+    agentBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: ext_
+      description: Scoped Agent Token. Only explicitly listed operations accept it. Role and scope must both permit each action.
     sessionCookie:
       type: apiKey
       in: cookie
@@ -1691,13 +1840,31 @@ components:
       in: query
       description: Literal case-insensitive text search for numbered lists.
       schema: {type: string, maxLength: 500}
+    ItemFields:
+      name: fields
+      in: query
+      description: Repeated or comma-separated extractedData keys.
+      schema: {type: array, items: {type: string}}
+    ItemCompact:
+      name: compact
+      in: query
+      description: Defaults to true for agents. Omits raw content, lineage, redundant display fields and facets.
+      schema: {type: boolean}
+    ItemRaw:
+      name: includeRaw
+      in: query
+      schema: {type: boolean}
+    ItemLineage:
+      name: includeLineage
+      in: query
+      schema: {type: boolean}
     ItemView:
       name: view
       in: query
-      description: Observations retain history. Entities select the latest observation per collectorId and entityKey before applying all filters.
+      description: Observations retain history. latest_entities (alias entities) ranks all observations by collector, frozen collection and entity before filters. latest_accepted_entities ranks accepted rows only.
       schema:
         type: string
-        enum: [observations, entities]
+        enum: [observations, entities, latest_entities, latest_accepted_entities]
         default: observations
     ItemSearch:
       name: q
@@ -2477,6 +2644,90 @@ components:
           type: string
         password:
           type: string
+    AgentScope:
+      type: string
+      enum: ['read:all', 'data:read', 'collections:write', 'collectors:write', 'runs:trigger', 'runs:cancel', 'proposals:create']
+    AgentIdentity:
+      type: object
+      required: [id, agentTokenId, actorType, role, scopes]
+      properties:
+        id: {type: string}
+        agentTokenId: {type: string}
+        actorType: {const: agent}
+        role: {$ref: '#/components/schemas/UserRole'}
+        scopes: {type: array, items: {$ref: '#/components/schemas/AgentScope'}}
+    AgentTokenInput:
+      type: object
+      additionalProperties: false
+      required: [name, role, scopes]
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        role: {$ref: '#/components/schemas/UserRole'}
+        scopes: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/AgentScope'}}
+        expiresAt: {type: [string, 'null'], format: date-time}
+    AgentToken:
+      type: object
+      required: [id, name, tokenPrefix, role, scopes, createdByUserId, createdAt, expiresAt, revokedAt, lastUsedAt, status]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        tokenPrefix: {type: string}
+        role: {$ref: '#/components/schemas/UserRole'}
+        scopes: {type: array, items: {$ref: '#/components/schemas/AgentScope'}}
+        createdByUserId: {type: string}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: [string, 'null'], format: date-time}
+        revokedAt: {type: [string, 'null'], format: date-time}
+        lastUsedAt: {type: [string, 'null'], format: date-time}
+        status: {enum: [active, expired, revoked]}
+    AgentTokenList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AgentToken'}}
+    IssuedAgentToken:
+      allOf:
+        - $ref: '#/components/schemas/AgentToken'
+        - type: object
+          required: [token]
+          properties:
+            token: {type: string, readOnly: true, pattern: '^ext_'}
+    DatasetSchema:
+      type: object
+      required: [collectionId, name, versionId, fields, identityFields]
+      properties:
+        collectionId: {type: string}
+        name: {type: string}
+        versionId: {type: [string, 'null']}
+        sourceFields:
+          type: array
+          description: Per-source definitions when published source fields differ and no collection version is active.
+          items:
+            type: object
+            properties:
+              collectorId: {type: string}
+              fields: {type: array, items: {$ref: '#/components/schemas/CollectionField'}}
+        fields: {type: array, items: {$ref: '#/components/schemas/CollectionField'}}
+        identityFields: {type: array, items: {type: string}}
+    DatasetSummary:
+      allOf:
+        - $ref: '#/components/schemas/DatasetSchema'
+        - type: object
+          required: [observationCount, latestAcceptedEntityCount, pendingQualityCount, latestRun]
+          properties:
+            observationCount: {type: integer}
+            latestAcceptedEntityCount: {type: integer}
+            pendingQualityCount: {type: integer}
+            latestRun:
+              type: [object, 'null']
+              properties:
+                id: {type: string}
+                collectorId: {type: string}
+                status: {type: string}
+                startedAtIso: {type: string}
+                acceptedCount: {type: [integer, 'null']}
+                rejectedCount: {type: [integer, 'null']}
+                coverageComplete: {type: boolean}
     UserRole:
       type: string
       description: Team account role. administrator manages users and settings; engineer operates collectors; reviewer publishes rules; viewer is read-only.
@@ -2914,6 +3165,9 @@ components:
       additionalProperties: false
       required: [id, kind, status, phase, progress, resourceType, resourceId, statusUrl, pollAfterMs, metrics, error]
       properties:
+        actorType: {const: agent}
+        agentTokenId: {type: string}
+        initiatedBy: {type: string}
         collectionAttribution:
           $ref: '#/components/schemas/CollectionAttribution'
         collectorDeleted:
@@ -3210,6 +3464,8 @@ components:
       additionalProperties: false
       required: [id, operationId, collectorId, collectorName, sourceUrl, kind, trigger, initiatedBy, status, phase, progress, resultStatus, reviewStatus, attemptCount, modelSummary, validationSummary, candidateRuleDigest, publishedRuleVersionId, createdAt, startedAt, finishedAt, durationMs, error]
       properties:
+        actorType: {const: agent}
+        agentTokenId: {type: string}
         collectorDeleted:
           type: boolean
           description: The source was deleted; this historical record remains available.
@@ -3659,6 +3915,7 @@ components:
         - type: object
           required: [candidate, previewItems, reviewDecisions, collectionPolicy, checkpoint, schedule]
           properties:
+            activeRule: {type: object}
             collectionFields:
               type: array
               description: Fields frozen in the pending migration target, or the source binding when no migration is pending. Never the mutable requirement draft.
@@ -4297,6 +4554,9 @@ components:
       additionalProperties: false
       required: [id, operationId, collectorId, collectorName, collectionMode, status, startedAt, startedAtIso, duration, acceptedCount, rejectedCount, pagesFetched, listPagesFetched, detailUrlsDiscovered, detailPagesFetched, recordsOutsideWindow, duplicateDetailUrls, newItems, updatedItems, unchangedItems, paginationStopReason, ruleVersion, ruleDigest, ruleAttestationId, signingKeyId, trustRevision, integrityStatus, policyContextStatus, policyVersion, policyDigest, executionMode, windowStart, checkpointBefore, checkpointAfter, artifactMode, summary, recoveryAction, items]
       properties:
+        actorType: {const: agent}
+        agentTokenId: {type: string}
+        initiatedBy: {type: string}
         recoveryBatchId:
           type: string
         sourceRequestLimit:
@@ -4551,11 +4811,25 @@ components:
         pageSize: {type: integer, minimum: 1, maximum: 200}
         totalPages: {type: integer, minimum: 1}
         total: {type: integer, minimum: 0}
+    ProjectedItem:
+      type: object
+      description: Item after compact, raw, lineage or field projection.
+      required: [id, collectorId, entityKey, decision, observedAt]
+      properties:
+        id: {type: string}
+        collectorId: {type: string}
+        entityKey: {type: string}
+        decision: {$ref: '#/components/schemas/ItemDecision'}
+        observedAt: {type: string}
+        extractedData: {type: object, additionalProperties: true}
     ItemPage:
       type: object
       additionalProperties: false
       required: [items, page, nextCursor]
       properties:
+        viewSemantics: {enum: [observations, latest_entities, latest_accepted_entities]}
+        pendingQualityCount: {type: integer, minimum: 0}
+        coverageComplete: {type: boolean}
         total:
           type: integer
           minimum: 0
@@ -4603,7 +4877,9 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/HarvestResult'
+            anyOf:
+              - $ref: '#/components/schemas/HarvestResult'
+              - $ref: '#/components/schemas/ProjectedItem'
         page:
           $ref: '#/components/schemas/PageMeta'
         nextCursor:

@@ -37,6 +37,7 @@ dev = [
 ]
 
 [project.scripts]
+extrio = "extrio.user_cli:main"
 extrio-api = "extrio.app:run"
 extrio-worker = "extrio.worker:run"
 extrio-backup = "extrio.cli:run_backup"

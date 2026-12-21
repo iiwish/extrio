@@ -87,7 +87,11 @@ export type RunPage = Schemas['RunPage']
 export type CollectionPage = Schemas['CollectionPage']
 export type NumberedPagination = Schemas['NumberedPagination']
 export type AiRunPage = Schemas['AiRunPage']
-export type ItemPage = Schemas['ItemPage']
+// The console requests full session records without projection.
+export type ItemPage = Omit<Schemas['ItemPage'], 'items'> & { items: HarvestItem[] }
+export type AgentToken = Schemas['AgentToken']
+export type AgentTokenInput = Schemas['AgentTokenInput']
+export type IssuedAgentToken = Schemas['IssuedAgentToken']
 export type ModelSetting = Schemas['ModelSetting']
 export type ModelSettingInput = Schemas['ModelSettingInput']
 export type PlatformSettings = Schemas['PlatformSettings']

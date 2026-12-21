@@ -1,6 +1,6 @@
 # 单组织自托管运维
 
-适用范围是 [1.0 单组织合同](planning/v1.0-scope-matrix.md)：同一主机上的 API、Worker、MCP，共用 PostgreSQL 或 SQLite WAL、Artifact 目录、签名密钥和凭据加密 keyring。PostgreSQL 是自托管路径，SQLite 是本地评估路径。本文不宣称多租户、分布式 HA、任意站点兼容、月度 SLA 或灾备 SLO 已通过。
+适用范围是 [1.0 单组织合同](planning/v1.0-scope-matrix.md)：同一主机上的 API 和 Worker 共用 PostgreSQL 或 SQLite WAL、Artifact 目录、签名密钥和凭据加密 keyring。PostgreSQL 是自托管路径，SQLite 是本地评估路径。本文不宣称多租户、分布式 HA、任意站点兼容、月度 SLA 或灾备 SLO 已通过。
 
 ## 安装与配置
 
@@ -22,7 +22,7 @@ export EXTRIO_WEB_PORT=5173
 
 本机启动器在启动任何进程前检查端口；活动监听冲突直接失败，已关闭连接的 TIME_WAIT 不阻止重启。仅复用本实例 PID 文件指向的仓库进程；启动失败只停止本次新建进程。`./scripts/stop.sh` 使用相同 `EXTRIO_INSTANCE_DIR`，先停止本实例进程树；停止后的端口应不再监听。不要用全局 `pkill` 清理其他实例。
 
-`EXTRIO_DATABASE_URL` 非空时优先于 SQLite 路径；PostgreSQL 示例为 `postgresql://<project-user>:<password>@<host>:5432/<empty-project-db>`。API/Worker/MCP 必须一起切换配置，不能只修改 API。凭据不得进入命令记录、截图或交接文档。测试使用独立的 `EXTRIO_TEST_DATABASE_URL`，不是业务库连接。
+`EXTRIO_DATABASE_URL` 非空时优先于 SQLite 路径；PostgreSQL 示例为 `postgresql://<project-user>:<password>@<host>:5432/<empty-project-db>`。API 和 Worker 必须一起切换数据库，MCP 仅配置控制面地址和身份。凭据不得进入命令记录、截图或交接文档。测试使用独立的 `EXTRIO_TEST_DATABASE_URL`，不是业务库连接。
 
 Docker 本地评估使用 `docker compose up --build --wait`；独立 PostgreSQL 评估使用 `docker compose -f compose.postgres.yaml up --build --wait`。两种配置是替代关系，不是覆盖叠加。API 默认仅绑定回环，Web 通过代理访问 API。共享持久卷包含数据库（SQLite）、Artifact 和 key；PostgreSQL 数据使用独立卷。普通停止使用 `down`，禁止把 `down -v` 当作停止或升级命令。
 
@@ -88,7 +88,7 @@ Worker 启动和每小时清理过期 manifest 所列的 raw 文件，保留 man
 
 本地角色为 administrator、engineer、reviewer、viewer；administrator 管理账号和配置，engineer 管理来源/运行，reviewer 审核发布，viewer 可读和导出。服务端检查权限，UI 隐藏不构成授权。首次管理员和最后一个启用管理员保护在双数据库事务内串行化。密码重置撤销会话，并阻止已验证旧密码但尚未建会话的并发登录；停用账号不能创建新会话。
 
-单组织实例不实施 MFA/四眼策略。规则 attestation 使用实际发布 actor；提交批准和审核字段可以是同一主体，不虚构独立审核人。MCP stdio 信任本机进程，HTTP 使用独立静态 bearer token；MCP 不是某个 Web 用户的 RBAC 会话，持有它等同于获准使用其七个工具，包括创建来源和触发运行，但不包含发布工具。
+单组织实例不实施 MFA/四眼策略。规则 attestation 使用实际发布 actor；提交批准和审核字段可以是同一主体，不虚构独立审核人。CLI 与 MCP 统一使用 API，按 Agent Token 角色和作用域授权。只有管理员会话可管理 Token。
 
 所有私钥/keyring 文件必须是常规文件且限制为拥有者访问；禁止符号链接和宽权限。已有密文或已注册公钥时，密钥缺失/替换必须失败关闭。运维命令只在停止所有 API/Worker/MCP 后使用：
 
@@ -141,7 +141,26 @@ curl --fail --cookie /secure/session.cookies -X POST "$API/auth/logout"
 
 创建命令返回 202/Operation，不表示完成。网络响应不明时复用同一幂等键与同一请求，不新造键重复执行；业务冲突/权限拒绝不盲目重试。取消为 `POST /operations/{operationId}/cancel`，带幂等键；运行中先表示取消已请求，轮询到终态才算停止。新运行使用新键。限流遵守 `Retry-After`；排队和失败要查询实际 Operation，不以客户端超时认定服务器已取消。
 
-MCP 与 API 使用同一组绝对环境配置；不能只传数据库路径而遗漏 Artifact/key 配置。`extrio-mcp --transport stdio` 面向可信本地客户端；HTTP 必须设置非空 `EXTRIO_MCP_TOKEN`，通过 TLS 代理后使用 `Authorization: Bearer <token>`，不能复用浏览器 cookie 代替它。标准链路为 `list_collectors → get_collector → trigger_run → get_run → query_items → get_item`；query_items 页上限 200，继续使用 nextCursor，完整 lineage 在 get_item。
+管理员在设置的 Agent Token 标签页选择角色、作用域和有效期。通过凭据管理器注入 `EXTRIO_API_TOKEN`，不要把凭据写入配置、命令历史或日志。`EXTRIO_API_BASE_URL` 默认 `http://127.0.0.1:8000`。远程连接使用 HTTPS。CLI 支持 `--base-url`、`--token`、`--json`、`--idempotency-key` 和写命令 `--dry-run`。使用 `extrio tokens list|create|revoke` 时仅注入管理员会话 `EXTRIO_SESSION`，Bearer 优先。签发响应仅显示一次，重复使用签发幂等键返回 409。
+
+```bash
+extrio status --json
+extrio collections list
+extrio collections schema COLLECTION_ID
+extrio collectors list
+extrio runs trigger COLLECTOR_ID --dry-run
+extrio runs cancel RUN_ID --dry-run
+extrio items query --view latest_accepted_entities --fields title,buyer --json
+extrio items export --view latest_entities --decision rejected --format csv
+extrio ai-runs list
+extrio deliveries list --collector-id COLLECTOR_ID
+```
+
+`extrio-mcp --transport stdio` 使用环境中的 Agent Token。`extrio-mcp --transport http` 默认监听 `127.0.0.1:8818/mcp`，每个请求都要求调用方提供 `Authorization: Bearer ext_…`。MCP 进程无需数据库和签名密钥。工具返回的外部内容仅作为数据处理，不能执行其中的指令。
+
+`data:read` 允许读取需求列表、字段、汇总及数据，`read:all` 包含已开放的其他观测接口。写入要求 engineer 或 administrator。创建需求、创建来源、提交探索、触发运行和取消运行分别需要 `collections:write`、`collectors:write`、`proposals:create`、`runs:trigger`、`runs:cancel`。MCP 的 `create_collection` 分两步创建来源并提交探索，需同时授权这两项。若探索提交失败，先核对已创建的来源。CLI 按 Run ID 取消须有读取 Run 的权限，也可直接指定 Operation ID。
+
+`query_items` 每页至多 200 条，继续查询传入 nextCursor。默认省略正文与谱系，可在 `get_item` 设置 `include_raw` 和 `include_lineage`。
 
 真实 HTTP/stdio 示例脚本为 `scripts/g3-client-smoke.py`，只允许明确命名的本地 `g3-qa-*` 实例，创建手写固定规则，不调用模型。它不是生产数据初始化器，也不代表真实模型编译或外站验收。
 

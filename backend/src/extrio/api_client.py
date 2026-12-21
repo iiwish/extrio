@@ -1,0 +1,48 @@
+"""Shared HTTP boundary for Extrio command-line and MCP clients."""
+import os
+import re
+import uuid
+
+import httpx
+
+
+class ClientError(Exception):
+    pass
+
+
+def segment(value):
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.:-]*", value):
+        raise ClientError("VALIDATION_FAILED: invalid resource ID")
+    return value
+
+
+class ApiClient:
+    def __init__(self, base_url=None, token=None, *, session=None, transport=None):
+        base = (base_url or os.getenv("EXTRIO_API_BASE_URL") or "http://127.0.0.1:8000").rstrip("/")
+        self.base = base.removesuffix("/api/v1")
+        self.token = token if token is not None else os.getenv("EXTRIO_API_TOKEN")
+        self.session = session
+        self.transport = transport
+
+    async def request(self, path, *, method="GET", params=None, body=None, key=None, dry_run=False, raw=False):
+        route = path if path in ("/healthz", "/readyz") else "/api/v1" + path
+        headers = {}
+        if method != "GET":
+            headers["Idempotency-Key"] = key or uuid.uuid4().hex
+            if dry_run:
+                return {"method": method, "path": route, "body": body, "headers": headers}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        cookies = {"extrio_session": self.session} if self.session and not self.token else {}
+        query = {k: v for k, v in (params or {}).items() if v is not None}
+        async with httpx.AsyncClient(transport=self.transport, cookies=cookies, timeout=30) as client:
+            response = await client.request(method, self.base + route, headers=headers, params=query, json=body)
+        if path == "/readyz" and response.status_code == 503:
+            return {"ready": False}
+        if not response.is_success:
+            try:
+                error = response.json()
+            except ValueError:
+                error = {}
+            raise ClientError(f"HTTP {response.status_code} {error.get('code', 'API_ERROR')}: {error.get('message', 'Request failed')}")
+        return response.content if raw else response.json()

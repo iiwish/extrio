@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
-from typing import Any, TextIO
+from typing import Annotated, Any, TextIO
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
+from extrio import agent_tokens
 from extrio.auth import (
     ROLE_ADMINISTRATOR,
     ROLE_ENGINEER,
@@ -586,7 +587,21 @@ async def lifespan(_app: FastAPI):
             yield
 
 
+class ScopeDenied(Exception):
+    pass
+
+
+async def enforce_agent_scope(request: Request):
+    actor = request.state.auth_user
+    if actor and actor.get("agentTokenId"):
+        if not agent_tokens.permitted(request.method, request.scope["route"].path, actor["scopes"]):
+            raise ScopeDenied
+    elif not settings.auth_enabled and request.url.path.startswith("/api/v1/agent-tokens"):
+        raise AuthRequired
+
+
 app = FastAPI(
+    dependencies=[Depends(enforce_agent_scope)],
     title="Extrio Control Plane API",
     version=str(contracts.openapi["info"]["version"]),
     lifespan=lifespan,
@@ -596,7 +611,7 @@ app.add_middleware(
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
-    allow_headers=["Content-Type", "Idempotency-Key", "X-Request-ID"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
     expose_headers=["Location", "Retry-After", "X-Request-ID", "Idempotency-Replayed"],
 )
 app.include_router(demo_router)
@@ -608,7 +623,13 @@ async def request_id_middleware(request: Request, call_next):
     request.state.request_id = incoming if re.fullmatch(r"[A-Za-z0-9_.:-]{8,128}", incoming) else f"req_{uuid.uuid4().hex[:20]}"
 
     request.state.auth_user = None
-    if not settings.auth_enabled:
+    if "authorization" in request.headers and request.method != "OPTIONS":
+        scheme, _, token = request.headers["authorization"].partition(" ")
+        if scheme.lower() == "bearer" and token.startswith("ext_"):
+            request.state.auth_user = await asyncio.to_thread(agent_tokens.authenticate, store, token)
+        if request.state.auth_user is None:
+            return platform_error(request, "AUTH_REQUIRED", "Agent Token 无效、已过期或已撤销", 401)
+    elif not settings.auth_enabled:
         request.state.auth_user = {
             "id": "user_local_development",
             "username": "local",
@@ -640,6 +661,7 @@ async def request_id_middleware(request: Request, call_next):
         if request.method != "OPTIONS" and not public_path and request.state.auth_user is None:
             return platform_error(request, "AUTH_REQUIRED", "请先登录", 401)
 
+    if settings.auth_enabled:
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             fetch_site = request.headers.get("Sec-Fetch-Site")
             if fetch_site not in {None, "same-origin", "none"}:
@@ -697,15 +719,11 @@ async def role_denied_handler(request: Request, exc: RoleDenied):
 def require_roles(*roles: str):
     """Dependency factory enforcing that the authenticated user holds one of ``roles``.
 
-    Resolves the same ``request.state.auth_user`` the auth middleware populates from the
-    session cookie, so it stays consistent with that resolution path. When authentication
-    is disabled (``EXTRIO_AUTH_ENABLED=false``) the guard is bypassed exactly like the
-    middleware, keeping auth-disabled deployments and existing tests working.
+    The local development profile resolves a synthetic administrator. Explicit
+    bearer credentials always retain their assigned role.
     """
 
     def dependency(request: Request) -> None:
-        if not settings.auth_enabled:
-            return
         user = request.state.auth_user
         if user is None:
             raise AuthRequired
@@ -713,6 +731,41 @@ def require_roles(*roles: str):
             raise RoleDenied(roles)
 
     return Depends(dependency)
+
+
+@app.exception_handler(ScopeDenied)
+async def scope_denied(request: Request, exc: ScopeDenied):
+    return platform_error(request, "FORBIDDEN", "Agent Token 未获此操作的作用域授权", 403)
+
+
+@app.get("/api/v1/agent-identity")
+def agent_identity(request: Request):
+    if not request.state.auth_user.get("agentTokenId"):
+        raise AuthRequired
+    return request.state.auth_user
+
+
+@app.get("/api/v1/agent-tokens", dependencies=[require_roles(*ADMIN_ONLY)])
+def list_agent_tokens():
+    return {"items": agent_tokens.list_tokens(store)}
+
+
+@app.post("/api/v1/agent-tokens", status_code=201, dependencies=[require_roles(*ADMIN_ONLY)])
+def issue_agent_token(request: Request, response: Response, spec: agent_tokens.TokenRequest,
+                      idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+    response.headers["Cache-Control"] = "no-store"
+    if idempotency_key is not None and (error := require_idempotency(request, idempotency_key)):
+        return error
+    try:
+        return agent_tokens.issue(store, spec, request_audit(request), idempotency_key)
+    except IdempotencyConflict:
+        return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "此请求已签发 Token，无法再次显示明文", 409)
+
+
+@app.post("/api/v1/agent-tokens/{token_id}/revoke", dependencies=[require_roles(*ADMIN_ONLY)])
+def revoke_agent_token(token_id: str, request: Request):
+    result = agent_tokens.revoke(store, token_id, request_audit(request))
+    return result or platform_error(request, "AGENT_TOKEN_NOT_FOUND", "Agent Token 不存在", 404)
 
 
 @app.get("/robots.txt", include_in_schema=False, response_class=PlainTextResponse)
@@ -992,6 +1045,11 @@ def collection_workflow_error(request, exc):
     return platform_error(request, code if code in COLLECTION_ERRORS else "VALIDATION_FAILED", message, status)
 
 
+def principal_scope(request, scope):
+    agent = request.state.auth_user.get("agentTokenId")
+    return f"{agent}:{scope}" if agent else scope
+
+
 def request_audit(request):
     return {"tenantId": settings.tenant_id, "actorId": request.state.auth_user["id"], "requestId": request.state.request_id}
 
@@ -1140,6 +1198,29 @@ def list_collections(
         return collection_page(store, page_number, limit, status, q, sort)
     values = store.list_collections()
     return {"items": values, "total": len(values)}
+
+
+@app.get("/api/v1/collections/{collection_id}/schema")
+@app.get("/api/v1/collections/{collection_id}/summary")
+def collection_schema(collection_id: str, request: Request):
+    value = store.get_collection(collection_id)
+    if value is None:
+        return platform_error(request, "COLLECTION_NOT_FOUND", COLLECTION_ERRORS["COLLECTION_NOT_FOUND"][1], 404)
+    version = value.get("activeVersion") or {}
+    result = {"collectionId": collection_id, "name": value["name"], "versionId": value.get("activeVersionId"),
+              "fields": version.get("fields", []), "identityFields": version.get("identityFields", [])}
+    if not version:
+        # Legacy datasets can have different published schemas per source.
+        sources = [source for source in store.collection_sources(collection_id) if source.get("activeRuleVersion")]
+        contracts = store.collection_source_contracts(sources, value)
+        if contracts and all(row["fields"] == contracts[0]["fields"] for row in contracts):
+            result["fields"] = contracts[0]["fields"]
+            result["identityFields"] = [item["key"] for item in result["fields"] if item["identity"]]
+        elif contracts:
+            result["sourceFields"] = [{"collectorId": row["sourceId"], "fields": row["fields"]} for row in contracts]
+    if request.url.path.endswith("/summary"):
+        result.update(store.dataset_summary(collection_id))
+    return result
 
 
 @app.get("/api/v1/collections/{collection_id}")
@@ -1507,6 +1588,13 @@ def get_collector(collector_id: str, request: Request):
     version_id = collector.get("pendingCollectionVersion") or collector.get("collectionVersion")
     version = store.get_collection_version(version_id)
     enriched["collectionFields"] = version["fields"] if version and version["collectionId"] == collector["collectionId"] else []
+    if request.state.auth_user.get("agentTokenId") and collector.get("activeRuleVersion"):
+        rule = store.get_rule_version(collector["activeRuleVersion"]) or {}
+        spec = rule.get("gatherSpec", {})
+        collect = spec.get("collect", {})
+        fields = (collect.get("detail") or collect.get("list") or {}).get("fields", {})
+        enriched["activeRule"] = {"ruleVersion": collector["activeRuleVersion"], "ruleDigest": spec.get("integrity", {}).get("ruleDigest"),
+                                  "fields": [{"key": k, "required": bool(v.get("required"))} for k, v in fields.items()]}
     return enriched
 
 
@@ -1920,7 +2008,7 @@ async def create_collector(request: Request, response: Response, idempotency_key
     body, body_error = await read_contract_body(request, required={"name", "intent", "sourceUrl"})
     if body_error:
         return body_error
-    scope = "POST:/collectors"
+    scope = principal_scope(request, "POST:/collectors")
     if found := replay(scope, idempotency_key, body, request):
         return found
     try:
@@ -1944,6 +2032,7 @@ async def create_collector(request: Request, response: Response, idempotency_key
         source_host,
         collection_id=stable_id("collection", uuid.uuid4().hex, 40),
         collection_name=collection_name,
+        audit=request_audit(request),
     )
     response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
     remember(scope, idempotency_key, body, 201, collector)
@@ -2099,7 +2188,7 @@ def _start_exploration(
     replay_body = {"collectorId": collector_id}
     if guidance is not None:
         replay_body["guidance"] = guidance
-    scope = f"POST:/collectors/{collector_id}/explorations"
+    scope = principal_scope(request, f"POST:/collectors/{collector_id}/explorations")
     if found := replay(scope, idempotency_key, replay_body, request):
         return found
     collector = store.get_collector(collector_id)
@@ -2114,6 +2203,7 @@ def _start_exploration(
     trigger = "regeneration" if collector.get("activeRuleVersion") or collector.get("candidate") else "initial_generation"
     operation = store.create_async_command(
         kind="explore",
+        audit=request_audit(request),
         collector_id=collector_id,
         expected_source_digest=source_execution_digest(collector),
         resource_type="collector",
@@ -2267,7 +2357,9 @@ def cancel_operation(operation_id: str, request: Request, idempotency_key: str |
 
     if error := require_idempotency(request, idempotency_key):
         return error
-    scope = f"POST:/operations/{operation_id}/cancel"
+    if request.state.auth_user.get("agentTokenId") and (store.get_operation(operation_id) or {}).get("kind") != "run":
+        raise ScopeDenied
+    scope = principal_scope(request, f"POST:/operations/{operation_id}/cancel")
     body = {"operationId": operation_id}
     if found := replay(scope, idempotency_key, body, request):
         return found
@@ -2357,7 +2449,8 @@ class RunStartError(RuntimeError):
         self.status_code = status_code
 
 
-def create_run_operation(collector_id: str, connection: DialectConnection | None = None, *, retry_rejected: bool = False,
+def create_run_operation(collector_id: str, connection: DialectConnection | None = None, *, audit: dict | None = None,
+                         retry_rejected: bool = False,
                          recovery_batch_id: str | None = None, request_limit: int | None = None) -> dict[str, Any]:
     collector = store.get_collector(collector_id, connection)
     if not collector:
@@ -2451,6 +2544,7 @@ def create_run_operation(collector_id: str, connection: DialectConnection | None
     }
     operation = store.create_async_command(
         kind="run",
+        audit=audit,
         collector_id=collector_id,
         expected_source_digest=source_execution_digest(collector),
         resource_type="run",
@@ -2524,11 +2618,11 @@ def _start_run(collector_id: str, request: Request, response: Response, idempote
     if error := require_idempotency(request, idempotency_key):
         return error
     body = {"collectorId": collector_id}
-    scope = f"POST:/collectors/{collector_id}/runs"
+    scope = principal_scope(request, f"POST:/collectors/{collector_id}/runs")
     if found := replay(scope, idempotency_key, body, request):
         return found
     try:
-        operation = create_run_operation(collector_id)
+        operation = create_run_operation(collector_id, audit=request_audit(request))
     except RunStartError as exc:
         return platform_error(request, exc.code, str(exc), exc.status_code)
     except ValueError as exc:
@@ -2569,12 +2663,15 @@ def get_overview(request: Request, timezone: str = Query(default="UTC", max_leng
 
 @app.get("/api/v1/runs")
 def list_runs(
+    collector_id: str | None = Query(None, alias="collectorId"),
     limit: int = Query(50, ge=1, le=200), page_number: int | None = Query(None, alias="page", ge=1),
     q: str | None = Query(None, max_length=500), status: str = Query("all", pattern="^(all|attention|succeeded)$"),
 ):
     if page_number is not None:
         from extrio.workspace_pagination import history_page
-        return history_page(store, "runs", page_number, limit, status, q)
+        return history_page(store, "runs", page_number, limit, status, q, collector_id)
+    if collector_id:
+        return page(store.list_runs_for_collector(collector_id)[::-1], limit)
     return page(store.list_runs(), limit)
 
 
@@ -2696,13 +2793,20 @@ def iter_export_jsonl(snapshot: TextIO) -> Iterator[str]:
 EXPORT_BYTES_CAP = 256 * 1024 * 1024
 
 
+ITEM_VIEWS = "^(observations|entities|latest_entities|latest_accepted_entities)$"
+
+
 @app.get("/api/v1/items")
 def list_items(
     request: Request,
     limit: int = Query(50, ge=1, le=200),
     cursor: str | None = Query(None),
     page_number: int | None = Query(None, alias="page", ge=1),
-    view: str = Query("observations", pattern="^(observations|entities)$"),
+    view: str = Query("observations", pattern=ITEM_VIEWS),
+    fields: Annotated[list[str] | None, Query()] = None,
+    compact: bool | None = Query(None),
+    include_raw: bool | None = Query(None, alias="includeRaw"),
+    include_lineage: bool | None = Query(None, alias="includeLineage"),
     collector_id: str | None = Query(None, alias="collectorId"),
     run_id: str | None = Query(None, alias="runId"),
     decision: str | None = Query(None),
@@ -2710,10 +2814,14 @@ def list_items(
     source_host: str | None = Query(None, alias="sourceHost"),
     q: str | None = Query(None, max_length=500),
 ):
+    if collector_id and request.state.auth_user.get("agentTokenId") and store.get_collector(collector_id, include_deleted=True) is None:
+        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     if page_number is not None and cursor is not None:
         return platform_error(request, "INVALID_CURSOR", "page 与 cursor 不能同时使用", 400)
     try:
         result = store.list_items_cursor(
+            fields=fields, compact=compact if compact is not None else bool(request.state.auth_user.get("agentTokenId")),
+            include_raw=include_raw, include_lineage=include_lineage,
             limit=limit,
             cursor=cursor,
             page_number=page_number,
@@ -2739,7 +2847,11 @@ def export_items(
     run_id: str | None = Query(None, alias="runId"),
     decision: str | None = Query(None),
     entity_key: str | None = Query(None, alias="entityKey"),
-    view: str = Query("observations", pattern="^(observations|entities)$"),
+    view: str = Query("observations", pattern=ITEM_VIEWS),
+    fields: Annotated[list[str] | None, Query()] = None,
+    compact: bool | None = Query(None),
+    include_raw: bool | None = Query(None, alias="includeRaw"),
+    include_lineage: bool | None = Query(None, alias="includeLineage"),
     source_host: str | None = Query(None, alias="sourceHost"),
     q: str | None = Query(None, max_length=500),
 ):
@@ -2752,7 +2864,9 @@ def export_items(
         "source_host": source_host,
         "q": q,
     }
-    probe = store.iter_items_export(**filters)
+    if compact is None:
+        compact = bool(request.state.auth_user.get("agentTokenId"))
+    probe = store.iter_items_export(**filters, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
     snapshot = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="\n")
     count = 0
     byte_count = 0
@@ -2793,9 +2907,20 @@ def export_items(
 
 
 @app.get("/api/v1/items/{item_id}")
-def get_item(item_id: str, request: Request):
-    item = store.get_item(item_id)
-    return item if item else platform_error(request, "ITEM_NOT_FOUND", "Item 或拒绝候选不存在", 404)
+def get_item(
+    item_id: str, request: Request,
+    view: str = Query("observations", pattern=ITEM_VIEWS),
+    fields: Annotated[list[str] | None, Query()] = None,
+    compact: bool | None = Query(None),
+    include_raw: bool | None = Query(None, alias="includeRaw"),
+    include_lineage: bool | None = Query(None, alias="includeLineage"),
+):
+    if compact is None:
+        compact = bool(request.state.auth_user.get("agentTokenId"))
+    item = store.get_item(item_id, view, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
+    if not item:
+        return platform_error(request, "ITEM_NOT_FOUND", "Item 或拒绝候选不存在", 404)
+    return item
 
 
 @app.get("/api/v1/collectors/{collector_id}/sinks")

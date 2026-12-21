@@ -161,26 +161,26 @@ Extrio gives AI clients governed access through `extrio-mcp`:
 | `get_run` | Inspect status, counts, stop reason, integrity checks, and checkpoint. |
 | `query_items` | Read filtered, cursor-paginated records. |
 | `get_item` | Inspect a record's data, decision evidence, observations, and lineage. |
+| `list_collections`, `get_collection_schema`, `dataset_summary` | Inspect datasets, fields and accepted entity counts. |
+| `get_run_evidence`, `list_ai_runs`, `list_deliveries` | Check run evidence, AI tasks and delivery outcomes. |
 
 **There is no publication tool.** An agent can request exploration, but a person must publish the
 rule before any run can use it.
 
-For trusted local clients, launch from the repository root:
+Create an agent token in Settings. Supply `EXTRIO_API_TOKEN` for the CLI and stdio. Set `EXTRIO_API_BASE_URL` to the control plane URL (default `http://127.0.0.1:8000`). Run these commands from the repository root.
 
 ```bash
+uv run --project backend extrio items query --view latest_accepted_entities --fields title,buyer --json
 uv run --project backend extrio-mcp
 ```
 
-For Streamable HTTP, set a strong secret in `EXTRIO_MCP_TOKEN`, then launch:
+For Streamable HTTP, supply the caller’s agent token on each request.
 
 ```bash
 uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 8818
 ```
 
-The endpoint is `http://127.0.0.1:8818/mcp` and requires `Authorization: Bearer <token>`. MCP must
-share the **same database, artifact directory, and signing and encryption keys** as the API and
-worker. The HTTP token grants access to all seven tools; it is not a browser user's role-scoped
-session, so use TLS for remote access. See the
+The endpoint `http://127.0.0.1:8818/mcp` requires `Authorization: Bearer ext_…`. The API checks both role and scope. Use TLS for remote connections. See the
 [API and MCP client guidance](docs/self-hosted-operations.md#api-与-mcp-客户端).
 
 ## Project status

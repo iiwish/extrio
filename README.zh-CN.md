@@ -133,22 +133,25 @@ Extrio 通过 `extrio-mcp` 为 AI 客户端提供受治理的访问：
 | `get_run` | 查看状态、数量、停止原因、完整性检查和检查点。 |
 | `query_items` | 按条件筛选，以游标分页读取数据。 |
 | `get_item` | 查看记录内容、判定证据、观测历史和完整谱系。 |
+| `list_collections`, `get_collection_schema`, `dataset_summary` | 查看需求、字段与最新有效实体统计。 |
+| `get_run_evidence`, `list_ai_runs`, `list_deliveries` | 查看运行证据、AI 任务与投递状态。 |
 
 **MCP 不提供发布工具。** Agent 可以请求探索，但规则必须由人发布后才能用于运行。
 
-面向可信的本地客户端，在仓库根目录启动：
+管理员在设置中创建 Agent Token。为 CLI 和 stdio 注入 `EXTRIO_API_TOKEN`，通过 `EXTRIO_API_BASE_URL` 指定控制面地址（默认 `http://127.0.0.1:8000`）。在仓库根目录运行以下命令。
 
 ```bash
+uv run --project backend extrio items query --view latest_accepted_entities --fields title,buyer --json
 uv run --project backend extrio-mcp
 ```
 
-使用 Streamable HTTP 时，先在 `EXTRIO_MCP_TOKEN` 中设置高强度密钥，再启动：
+使用 Streamable HTTP 时，每次调用都需提供调用方的 Agent Token。
 
 ```bash
 uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 8818
 ```
 
-端点为 `http://127.0.0.1:8818/mcp`，请求须携带 `Authorization: Bearer <token>`。MCP 必须与 API、Worker 使用**同一数据库、证据目录、签名密钥和凭据加密密钥**。HTTP token 可以访问全部七个工具，并不受浏览器用户角色约束，因此远程访问必须使用 TLS。详见 [API 与 MCP 客户端指南](docs/self-hosted-operations.md#api-与-mcp-客户端)。
+端点为 `http://127.0.0.1:8818/mcp`，请求须携带 `Authorization: Bearer ext_…`。控制面按角色和作用域鉴权。远程访问使用 TLS。详见 [API 与 MCP 客户端指南](docs/self-hosted-operations.md#api-与-mcp-客户端)。
 
 ## 项目状态
 

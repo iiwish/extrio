@@ -1,6 +1,9 @@
 import i18next from 'i18next'
 
 import type {
+  AgentToken,
+  AgentTokenInput,
+  IssuedAgentToken,
   Overview,
   Collection,
   CollectionDetail,
@@ -144,7 +147,7 @@ function requestError(response: Response): ApiRequestError {
 }
 
 export interface ItemsQuery {
-  view?: 'observations' | 'entities'
+  view?: 'observations' | 'entities' | 'latest_entities' | 'latest_accepted_entities'
   collectorId?: string
   runId?: string
   decision?: string
@@ -317,6 +320,11 @@ export const api = {
   setupAuth: (input: AuthSetupInput) => request<AuthState>('/auth/setup', { method: 'POST', body: JSON.stringify(input) }),
   login: (input: AuthLoginInput) => request<AuthState>('/auth/login', { method: 'POST', body: JSON.stringify(input) }),
   logout: () => request<{ authenticated: false }>('/auth/logout', { method: 'POST' }),
+  agentTokens: () => request<{ items: AgentToken[] }>('/agent-tokens').then((result) => result.items),
+  createAgentToken: (input: AgentTokenInput) => command<IssuedAgentToken>('/agent-tokens', {
+    body: JSON.stringify(input),
+  }),
+  revokeAgentToken: (id: string) => request<AgentToken>(`/agent-tokens/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
   users: () => request<UserPage>('/users').then((result) => result.items),
   createUser: (input: CreateUserInput) => command<User>('/users', { body: JSON.stringify(input) }),
   updateUser: (userId: string, input: UpdateUserInput) =>
