@@ -2,6 +2,7 @@ import asyncio
 import copy
 import logging
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -99,6 +100,20 @@ def final_run_status(*, accepted: int, rejected: int, stop_reason: str) -> str:
 
 
 class Worker:
+    _publisher: ThreadPoolExecutor | None = None
+
+    def publish_analytics(self, run_id: str) -> None:
+        try:
+            from extrio.analytics import after_run
+
+            # The worker uses a serial publisher. One-shot invocations flush before returning.
+            if self._publisher:
+                self._publisher.submit(after_run, self.store, run_id)
+            else:
+                after_run(self.store, run_id)
+        except Exception:
+            logger.warning("Failed to schedule analytics for %s; retry analytics rebuild", run_id, exc_info=True)
+
     def __init__(self) -> None:
         self.settings = get_settings()
         self.store = Store(self.settings.database_path, database_url=self.settings.database_url or "")
@@ -443,6 +458,7 @@ class Worker:
                 self.store.save_operation(operation, collector_id, connection)
                 enqueued = self.enqueue_run_deliveries(collector_id, result.items, connection)
                 self.store.finish_job(job["id"], connection)
+            self.publish_analytics(run_id)
             if enqueued:
                 logger.info("Enqueued %s webhook deliveries run=%s collector=%s", enqueued, run_id, collector_id)
             if final_status == "failed":
@@ -594,6 +610,8 @@ class Worker:
         except JobLeaseLost:
             logger.info("Ignoring stale failure operation=%s", operation_id)
             return
+        if job["payload"].get("runId"):
+            self.publish_analytics(job["payload"]["runId"])
         if status == "failed" and job["payload"].get("runId"):
             self.maybe_pause_schedule_after_failures(job["payload"]["collectorId"])
 
@@ -607,8 +625,10 @@ class Worker:
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         retention_task = asyncio.create_task(self._retention_loop())
         try:
-            await self._serve_jobs()
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analytics") as self._publisher:
+                await self._serve_jobs()
         finally:
+            self._publisher = None
             heartbeat_task.cancel()
             retention_task.cancel()
             await asyncio.gather(heartbeat_task, retention_task, return_exceptions=True)

@@ -22,6 +22,7 @@ def parse(argv):
     groups = parser.add_subparsers(dest="group", required=True)
     groups.add_parser("status").set_defaults(action="status")
     for group, actions in {
+        "analytics": "status rebuild", "data": "sql", "proposals": "create list get approve reject",
         "collections": "list get create schema", "collectors": "list get create",
         "runs": "list get trigger cancel evidence", "items": "query get export",
         "ai-runs": "list", "deliveries": "list", "tokens": "list create revoke",
@@ -31,6 +32,30 @@ def parse(argv):
             cmd = commands.add_parser(action)
             if action in {"get", "schema", "trigger", "cancel", "evidence", "revoke"}:
                 cmd.add_argument("id", metavar="collector_id" if action == "trigger" else "id")
+            if action == "rebuild":
+                cmd.add_argument("--collection")
+            if action == "sql":
+                cmd.add_argument("--collection", required=True)
+                cmd.add_argument("--sql", required=True)
+                cmd.add_argument("--limit", type=int, default=100)
+                cmd.add_argument("--include-rejected", action="store_true")
+            if group == "proposals":
+                if action == "create":
+                    cmd.add_argument("--action", dest="proposal_action", required=True)
+                    cmd.add_argument("--target-type", required=True)
+                    cmd.add_argument("--target-id", required=True)
+                    cmd.add_argument("--expected-revision", type=int, required=True)
+                    cmd.add_argument("--payload", type=json.loads, default={})
+                    cmd.add_argument("--impact-summary", type=json.loads, default={})
+                    cmd.add_argument("--rationale", required=True)
+                if action in ("approve", "reject"):
+                    cmd.add_argument("id")
+                    cmd.add_argument("--note", required=action == "reject", default="")
+                if action == "list":
+                    cmd.add_argument("--status")
+                    cmd.add_argument("--page", type=int, default=1)
+                    cmd.add_argument("--limit", type=int, default=50)
+                continue
             if action == "create":
                 cmd.add_argument("--name", required=True)
                 if group == "tokens":
@@ -77,6 +102,26 @@ async def execute(args, *, transport=None):
         return {"health": await client.request("/healthz"), "ready": await client.request("/readyz")}
     root = "/agent-tokens" if group == "tokens" else "/" + group
     path = root + ("/" + segment(args.id) if hasattr(args, "id") else "")
+    if group == "analytics":
+        if action == "status":
+            return await client.request("/analytics/status")
+        return await client.request("/analytics/rebuild", method="POST", body={"collectionId": args.collection}, dry_run=args.dry_run)
+    if group == "data":
+        return await client.request("/analytics/query", method="POST", body={"collectionId": args.collection, "sql": args.sql,
+                                    "limit": args.limit, "includeRejected": args.include_rejected}, dry_run=args.dry_run)
+    if group == "proposals":
+        if action == "list":
+            return await client.request(path, params={"status": args.status, "page": args.page, "limit": args.limit})
+        if action == "get":
+            return await client.request(path)
+        if action == "create":
+            body = {"targetType": args.target_type, "targetId": args.target_id, "action": args.proposal_action,
+                    "expectedRevision": args.expected_revision, "payload": args.payload,
+                    "impactSummary": args.impact_summary, "rationale": args.rationale}
+        else:
+            path += "/" + action
+            body = {"note": args.note}
+        return await client.request(path, method="POST", body=body, key=args.idempotency_key, dry_run=args.dry_run)
     if group == "deliveries":
         path = f"/collectors/{segment(args.collector_id)}/deliveries"
     if action in {"schema", "evidence", "revoke", "export"}:

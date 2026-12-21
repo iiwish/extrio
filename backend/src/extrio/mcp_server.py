@@ -128,15 +128,68 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
                                 "includeLineage": include_lineage, "compact": compact, "view": view}))
 
     @server.tool()
+    async def query_analytics_sql(collection_id: str, sql: str, limit: int = 100, include_rejected: bool = False) -> dict[str, Any]:
+        """Read observations, latest_entities or latest_accepted_entities. Accepted rows only by default."""
+        return await api("/analytics/query", method="POST", body={"collectionId": collection_id, "sql": sql,
+                                                                  "limit": limit, "includeRejected": include_rejected})
+
+    @server.tool()
+    async def create_collector(name: str, intent: str, source_url: str) -> dict[str, Any]:
+        """Create a source without exploring or publishing it."""
+        row = await api("/collectors", method="POST", body={"name": name, "intent": intent, "sourceUrl": source_url})
+        return marked(pick(row, "id collectionId name sourceUrl managementRevision status receipt"))
+
+    @server.tool()
+    async def update_collection_draft(collection_id: str, revision: int, field_draft: dict[str, Any]) -> dict[str, Any]:
+        """Replace the unpublished field draft at the given revision."""
+        return marked(await api(f"/collections/{segment(collection_id)}", method="PATCH",
+                                body={"revision": revision, "fieldDraft": field_draft}))
+
+    @server.tool()
+    async def trigger_explore(collector_id: str, guidance: str = "") -> dict[str, Any]:
+        """Queue candidate exploration for human review."""
+        return marked(await api(f"/collectors/{segment(collector_id)}/explorations", method="POST", body={"guidance": guidance}))
+
+    @server.tool()
+    async def trigger_repair(collector_id: str, note: str = "") -> dict[str, Any]:
+        """Queue repair of a candidate. Publication still requires a reviewer."""
+        return marked(await api(f"/collectors/{segment(collector_id)}/repairs", method="POST", body={"note": note}))
+
+    @server.tool()
+    async def cancel_run(operation_id: str) -> dict[str, Any]:
+        """Request cancellation using the operationId returned by trigger_run."""
+        return marked(await api(f"/operations/{segment(operation_id)}/cancel", method="POST"))
+
+    @server.tool()
+    async def create_proposal(target_type: str, target_id: str, action: str, expected_revision: int,
+                              rationale: str, payload: dict[str, Any], impact_summary: dict[str, Any]) -> dict[str, Any]:
+        """Propose publish_rule, delete_collector, delete_collection, update_collector_intent, toggle_schedule or replay_delivery."""
+        return marked(await api("/proposals", method="POST", body={"targetType": target_type, "targetId": target_id,
+                      "action": action, "expectedRevision": expected_revision, "rationale": rationale,
+                      "payload": payload, "impactSummary": impact_summary}))
+
+    @server.tool()
+    async def list_proposals(status: str | None = None, page: int = 1, limit: int = 20) -> dict[str, Any]:
+        """List proposals and human decisions."""
+        return marked(await api("/proposals", params={"status": status, "page": page, "limit": limit}))
+
+    @server.tool()
+    async def get_proposal(proposal_id: str) -> dict[str, Any]:
+        """Read a proposal, its review link and receipt."""
+        return marked(await api(f"/proposals/{segment(proposal_id)}"))
+
+    @server.tool()
     async def trigger_run(collector_id: str) -> dict[str, Any]:
         """Run a published, verified rule with no LLM at runtime."""
         op = await api(f"/collectors/{segment(collector_id)}/runs", method="POST")
-        return {"runId": op["resourceId"], "operationId": op["id"], **pick(op, "status statusUrl"),
+        return {"runId": op["resourceId"], "operationId": op["id"], **pick(op, "status statusUrl receipt"),
                 "message": "Queued deterministic run. Poll get_run for progress."}
 
     @server.tool()
-    async def create_collection(name: str, intent: str, entry_url: str) -> dict[str, Any]:
-        """Register a source and queue a proposal for human review. Publication requires a reviewer."""
+    async def create_collection(name: str, intent: str, entry_url: str | None = None) -> dict[str, Any]:
+        """Create a requirement. Supplying an entry URL also registers a source and queues exploration for human review."""
+        if entry_url is None:
+            return marked(await api("/collections", method="POST", body={"name": name, "intent": intent}))
         identity = await api("/agent-identity")
         if not {"collectors:write", "proposals:create"} <= set(identity["scopes"]):
             raise ToolError("FORBIDDEN: requires collectors:write and proposals:create")
@@ -147,6 +200,7 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
             raise ToolError(f"Collector {row['id']} created, exploration unconfirmed: {exc}") from None
         return marked({**pick(row, "collectionId name sourceUrl sourceHost"), "collectorId": row["id"], "status": "exploring",
                        "operationId": op["id"], "aiRunId": op["aiRunId"],
+                       "receipt": row["receipt"], "exploreReceipt": op["receipt"],
                        "message": "Exploration queued. The rule requires human review before any data is collected."})
 
     @server.tool()

@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, Database, FileText, Layers3, LayoutDashboard, PlayCircle, Settings2 } from 'lucide-react'
+import { ArrowLeft, ChevronRight, ClipboardCheck, Database, FileText, Layers3, LayoutDashboard, PlayCircle, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
@@ -11,6 +11,7 @@ const primaryNavItems = [
   { to: '/collectors', key: 'nav.collectors', icon: Layers3 },
   { to: '/runs', key: 'nav.runs', icon: PlayCircle },
   { to: '/items', key: 'nav.items', icon: Database },
+  { to: '/proposals', key: 'nav.proposals', icon: ClipboardCheck },
 ]
 const settingsNavItem = { to: '/settings', key: 'nav.settings', icon: Settings2 }
 const navItems = [...primaryNavItems, settingsNavItem]

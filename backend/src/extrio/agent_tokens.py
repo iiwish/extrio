@@ -23,13 +23,15 @@ READ_PATHS = DATA_PATHS | {
     "/ai-runs", "/ai-runs/{ai_run_id}", "/operations/{operation_id}", "/deliveries/{delivery_id}",
 }
 WRITE_SCOPES = {
+    "/proposals": "proposals:create",
+    "/collectors/{collector_id}/repairs": "proposals:create",
     "/collections": "collections:write",
     "/collectors": "collectors:write",
     "/collectors/{collector_id}/runs": "runs:trigger",
     "/operations/{operation_id}/cancel": "runs:cancel",
     "/collectors/{collector_id}/explorations": "proposals:create",
 }
-SCOPES = {"read:all", "data:read", *WRITE_SCOPES.values()}
+SCOPES = {"analytics:query", "read:all", "data:read", *WRITE_SCOPES.values()}
 
 
 def permitted(method, path, scopes):
@@ -38,6 +40,12 @@ def permitted(method, path, scopes):
     if not path.startswith("/api/v1/"):
         return False
     route = path.removeprefix("/api/v1")
+    if method == "POST" and route == "/analytics/query":
+        return bool({"analytics:query", "data:read"}.intersection(scopes))
+    if method == "PATCH" and route == "/collections/{collection_id}":
+        return "collections:write" in scopes
+    if method == "GET" and route in {"/proposals", "/proposals/{proposal_id}"}:
+        return bool({"read:all", "proposals:create"}.intersection(scopes))
     if method == "GET":
         return (route in DATA_PATHS and "data:read" in scopes) or (route in READ_PATHS and "read:all" in scopes)
     return method == "POST" and WRITE_SCOPES.get(route) in scopes
@@ -161,5 +169,5 @@ def authenticate(store: Store, token: str):
                              (utc_now(), row["id"], threshold.isoformat().replace("+00:00", "Z")))
         except (sqlite3.DatabaseError, psycopg.DatabaseError) as exc:
             logger.warning("Agent last_used_at update failed for %s (%s)", row["id"], type(exc).__name__)
-    return {"id": row["id"], "agentTokenId": row["id"], "actorType": "agent", "role": row["role"],
+    return {"id": row["id"], "displayName": row["name"], "agentTokenId": row["id"], "actorType": "agent", "role": row["role"],
             "scopes": store.dialect.decode_json(row["scopes_json"])}

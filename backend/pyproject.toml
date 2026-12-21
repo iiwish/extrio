@@ -27,6 +27,8 @@ dependencies = [
   "pypdf>=6.21.4,<7",
   "playwright>=1.62,<1.63",
   "pillow>=13,<14",
+  "duckdb>=2.0.1",
+  "pyarrow>=27.0.0",
 ]
 
 [dependency-groups]

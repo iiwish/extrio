@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
+from extrio.receipts import receipt
 from extrio.store import TERMINAL_OPERATION_STATUSES, utc_now
 
 
@@ -99,6 +100,12 @@ def request_cancel(store, operation_id, audit):
         if not row or not operation:
             raise KeyError(operation_id)
         if operation["status"] in TERMINAL_OPERATION_STATUSES or operation.get("cancelRequested"):
+            if audit["actorId"].startswith("agent_"):
+                event = store._append_audit_event(
+                    connection, tenant_id=audit["tenantId"], target_type="Operation", target_id=operation_id,
+                    audit={**audit, "action": "operation.cancel_noop"}, before_digest=None, after_digest=None,
+                )
+                operation["receipt"] = receipt("cancel_run", "operation", operation_id, operation, operation, event)
             return operation
         operation["cancelRequested"] = True
         store.save_operation(operation, store.operation_collector_id(operation_id, connection), connection)
@@ -118,7 +125,7 @@ def request_cancel(store, operation_id, audit):
                 },
                 status="cancelled",
             )
-        store._append_audit_event(
+        event = store._append_audit_event(
             connection,
             tenant_id=audit["tenantId"],
             target_type="Operation",
@@ -127,4 +134,7 @@ def request_cancel(store, operation_id, audit):
             before_digest=None,
             after_digest=None,
         )
-        return store.get_operation(operation_id, connection)
+        result = store.get_operation(operation_id, connection)
+        if audit["actorId"].startswith("agent_"):
+            result["receipt"] = receipt("cancel_run", "operation", operation_id, {"status": operation["status"]}, result, event)
+        return result

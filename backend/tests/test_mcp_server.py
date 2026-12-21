@@ -171,7 +171,7 @@ def error_text(result) -> str:
     return str(result.content[0].text)
 
 
-async def test_tool_catalog_lists_thirteen_governed_tools(store: Store) -> None:
+async def test_governed_tool_catalog(store: Store) -> None:
     async with create_connected_server_and_client_session(server()) as session:
         tools = await session.list_tools()
         assert {tool.name for tool in tools.tools} == {
@@ -182,7 +182,8 @@ async def test_tool_catalog_lists_thirteen_governed_tools(store: Store) -> None:
             "trigger_run",
             "create_collection",
             "get_run", "list_collections", "get_collection_schema", "dataset_summary", "get_run_evidence",
-            "list_ai_runs", "list_deliveries",
+            "list_ai_runs", "list_deliveries", "query_analytics_sql", "create_collector", "update_collection_draft",
+            "trigger_explore", "trigger_repair", "cancel_run", "create_proposal", "list_proposals", "get_proposal",
         }
         by_name = {tool.name: tool for tool in tools.tools}
         assert "human review" in by_name["create_collection"].description
@@ -489,3 +490,32 @@ async def test_invalid_resource_id_is_tool_error(store):
     async with create_connected_server_and_client_session(server()) as s:
         result = await s.call_tool("get_item", {"item_id": "a/b"})
         assert result.isError and "VALIDATION_FAILED" in result.content[0].text
+
+
+async def test_analytics_and_governed_commands(store):
+    from extrio.analytics import rebuild
+    from extrio.collection_fields import DEFAULT_COLLECTION_FIELDS
+
+    async with create_connected_server_and_client_session(server()) as session:
+        async def invoke(tool, **kwargs):
+            return result_payload(await call_tool(session, tool, kwargs))
+
+        requirement = await invoke("create_collection", name="Public notices", intent="Collect")
+        assert requirement["receipt"]["action"] == "create_collection"
+        source = await invoke("create_collector", name="Web", intent="Collect", source_url="https://news.example.com/list")
+        assert source["receipt"]["auditEventId"]
+        cid = source["collectionId"]
+        draft = await invoke("update_collection_draft", collection_id=cid, revision=1, field_draft={"fields": DEFAULT_COLLECTION_FIELDS})
+        assert draft["receipt"]["action"] == "update_collection_draft"
+        rebuild(store, cid)
+        assert (await invoke("query_analytics_sql", collection_id=cid, sql="select count(*) as n from observations"))["rows"] == [{"n": 0}]
+        proposal = await invoke("create_proposal", target_type="collector", target_id=source["id"], expected_revision=0,
+                                action="toggle_schedule", rationale="Review", payload={"enabled": True}, impact_summary={})
+        assert (await invoke("get_proposal", proposal_id=proposal["id"]))["status"] == "pending"
+        assert (await invoke("list_proposals"))["total"] == 1
+        assert (await invoke("trigger_explore", collector_id=source["id"]))["receipt"]["auditEventId"]
+        published = seed_published_collector(store)
+        op = await invoke("trigger_run", collector_id=published["id"])
+        assert op["receipt"]["auditEventId"]
+        assert (await invoke("cancel_run", operation_id=op["operationId"]))["receipt"]["action"] == "cancel_run"
+        assert (await invoke("trigger_repair", collector_id=published["id"]))["receipt"]["action"] == "trigger_repair"

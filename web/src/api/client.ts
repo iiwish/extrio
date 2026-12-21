@@ -1,6 +1,8 @@
 import i18next from 'i18next'
 
 import type {
+  Proposal,
+  ProposalList,
   AgentToken,
   AgentTokenInput,
   IssuedAgentToken,
@@ -320,6 +322,14 @@ export const api = {
   setupAuth: (input: AuthSetupInput) => request<AuthState>('/auth/setup', { method: 'POST', body: JSON.stringify(input) }),
   login: (input: AuthLoginInput) => request<AuthState>('/auth/login', { method: 'POST', body: JSON.stringify(input) }),
   logout: () => request<{ authenticated: false }>('/auth/logout', { method: 'POST' }),
+  proposals: (status: string, page: number) => {
+    const params = new URLSearchParams({ page: String(page), limit: '20' })
+    if (status) params.set('status', status)
+    return request<ProposalList>(`/proposals?${params}`)
+  },
+  proposal: (id: string) => request<Proposal>(`/proposals/${encodeURIComponent(id)}`),
+  decideProposal: (id: string, action: 'approve' | 'reject', note: string) =>
+    command<Proposal>(`/proposals/${encodeURIComponent(id)}/${action}`, { body: JSON.stringify({ note }) }),
   agentTokens: () => request<{ items: AgentToken[] }>('/agent-tokens').then((result) => result.items),
   createAgentToken: (input: AgentTokenInput) => command<IssuedAgentToken>('/agent-tokens', {
     body: JSON.stringify(input),

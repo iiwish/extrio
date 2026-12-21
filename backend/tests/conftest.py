@@ -4,6 +4,8 @@ from pathlib import Path
 
 _instance = tempfile.TemporaryDirectory(prefix="extrio-pytest-")
 _root = Path(_instance.name)
+# Derive the analytics directory from each temporary store even when launched inside an instance.
+os.environ.pop("EXTRIO_INSTANCE_DIR", None)
 for variable, relative in {
     "EXTRIO_DATABASE_PATH": "extrio.db",
     "EXTRIO_ARTIFACT_PATH": "artifacts",

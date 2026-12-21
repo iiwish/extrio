@@ -1,0 +1,302 @@
+"""One locked transaction for proposal validation, domain command, audit and decision."""
+
+import uuid
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from extrio.collection_workflows import lock_collector
+from extrio.collection_workflows import receipt as replay
+from extrio.collector_lifecycle import definition_command, lifecycle_command, lifecycle_plan
+from extrio.integrity import IntegrityError
+from extrio.receipts import receipt, summary
+from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store, payload_hash, utc_now
+
+Action = Literal["publish_rule", "delete_collector", "delete_collection", "toggle_schedule", "update_collector_intent", "replay_delivery"]
+Status = Literal["pending", "approved", "rejected", "expired", "executed", "failed"]
+
+
+class Proposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+    action: Action
+    targetType: Literal["collector", "collection", "delivery"]
+    targetId: str = Field(min_length=1, max_length=200)
+    expectedRevision: int = Field(ge=0, le=2147483647)
+    payload: dict = Field(default_factory=dict)
+    payloadDigest: str | None = None
+    impactSummary: dict = Field(default_factory=dict)
+    rationale: str = Field(min_length=1, max_length=2000)
+    expiresInSeconds: int = Field(default=86400, ge=1, le=604800)
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    note: str = Field(default="", max_length=2000)
+
+
+class Error(Exception):
+    def __init__(self, code, status=409):
+        self.code, self.status = code, status
+
+
+class CommandStore(Store):
+    """Borrow the proposal transaction for existing Store commands, including signing."""
+
+    def __init__(self, store, conn):
+        self.dialect, self.path, self.database_url = store.dialect, store.path, store.database_url
+        self.conn = conn
+
+    def connect(self):
+        return nullcontext(self.conn)
+
+    def transaction(self):
+        return nullcontext(self.conn)
+
+
+def locked_target(store, kind, key):
+    conn = store.conn
+    if kind == "collection":
+        store._lock_collection(conn, key)
+        value = store.get_collection(key, conn)
+        revision = value["revision"]
+    elif kind == "delivery":
+        suffix = " FOR UPDATE" if store.dialect.name == "postgresql" else ""
+        row = conn.execute("SELECT * FROM deliveries WHERE id=?" + suffix, (key,)).fetchone()
+        if not row:
+            raise Error("TARGET_NOT_FOUND", 404)
+        value = store._delivery_view(row)
+        revision = value["redeliveryCount"]
+    else:
+        lock_collector(store, conn, key)
+        value = store.get_collector(key, conn)
+        revision = value.get("managementRevision", 0)
+    return value, revision
+
+
+def validate(spec):
+    kind = {"delete_collection": "collection", "replay_delivery": "delivery"}.get(spec.action, "collector")
+    p = spec.payload
+    expected = {"toggle_schedule": {"enabled"}, "publish_rule": {"reviewDecisions"}, "update_collector_intent": {"intent"}}
+    if spec.targetType != kind or set(p) != expected.get(spec.action, set()):
+        raise Error("INVALID_PROPOSAL", 422)
+    if "enabled" in p and type(p["enabled"]) is not bool:
+        raise Error("INVALID_PROPOSAL", 422)
+    if "intent" in p and (not isinstance(p["intent"], str) or not 1 <= len(p["intent"].strip()) <= 10000):
+        raise Error("INVALID_PROPOSAL", 422)
+    if "reviewDecisions" in p and (
+        not isinstance(p["reviewDecisions"], dict) or any(not isinstance(v, str) for v in p["reviewDecisions"].values())
+    ):
+        raise Error("INVALID_PROPOSAL", 422)
+    if spec.payloadDigest is not None and spec.payloadDigest != payload_hash(p):
+        raise Error("PAYLOAD_DIGEST_MISMATCH")
+
+
+def view(store, row):
+    if row is None:
+        raise Error("PROPOSAL_NOT_FOUND", 404)
+    return {
+        "id": row["id"],
+        "action": row["action"],
+        "targetType": row["target_type"],
+        "targetId": row["target_id"],
+        "expectedRevision": row["expected_revision"],
+        "payloadDigest": row["payload_digest"],
+        "status": row["status"],
+        "payload": store.dialect.decode_json(row["payload_json"]),
+        "impactSummary": store.dialect.decode_json(row["impact_summary_json"]),
+        "rationale": row["rationale"],
+        "webReviewPath": row["web_review_path"],
+        "expiresAt": row["expires_at"],
+        "createdAt": row["created_at"],
+        "proposedBy": {"type": row["proposed_by_actor_type"], "id": row["proposed_by_id"], "name": row["proposed_by_name"]},
+        "decidedByUserId": row["decided_by_user_id"],
+        "decisionNote": row["decision_note"],
+        "decidedAt": row["decided_at"],
+        "executedAt": row["executed_at"],
+        "receipt": store.dialect.decode_json(row["receipt_json"]) if row["receipt_json"] else None,
+    }
+
+
+def fetch(store, conn, key):
+    return view(store, conn.execute("SELECT * FROM agent_proposals WHERE id=?", (key,)).fetchone())
+
+
+def read(store, actor, key=None, status=None, page=1, limit=50):
+    with store.transaction() as conn:
+        conn.execute("UPDATE agent_proposals SET status='expired' WHERE status='pending' AND expires_at<=?", (utc_now(),))
+        own = actor.get("agentTokenId") and "read:all" not in actor["scopes"]
+        if key:
+            result = fetch(store, conn, key)
+            if own and result["proposedBy"]["id"] != actor["id"]:
+                raise Error("PROPOSAL_NOT_FOUND", 404)
+            return result
+        filters = []
+        params = ()
+        if status:
+            filters.append("status=?")
+            params += (status,)
+        if own:
+            filters.append("proposed_by_id=?")
+            params += (actor["id"],)
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        total = conn.execute("SELECT COUNT(*) AS n FROM agent_proposals" + where, params).fetchone()["n"]
+        rows = conn.execute(
+            "SELECT * FROM agent_proposals" + where + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+            (*params, limit, (page - 1) * limit),
+        )
+        return {"items": [view(store, r) for r in rows], "total": total}
+
+
+def create(store, spec, actor, audit, idempotency_key=None):
+    validate(spec)
+    key = "proposal_" + uuid.uuid4().hex
+    encode = store.dialect.json_param
+    expires = (datetime.now(UTC) + timedelta(seconds=spec.expiresInSeconds)).isoformat().replace("+00:00", "Z")
+    with store.transaction() as conn:
+        scope = actor["id"] + ":POST:/proposals"
+        body = spec.model_dump(mode="json")
+        if idempotency_key and (previous := replay(store, conn, scope, idempotency_key, body)):
+            return fetch(store, conn, previous[1]["id"])
+        scoped = CommandStore(store, conn)
+        try:
+            target, rev = locked_target(scoped, spec.targetType, spec.targetId)
+        except ValueError as exc:
+            raise Error("TARGET_NOT_FOUND", 404) from exc
+        if rev != spec.expectedRevision:
+            raise Error("REVISION_CONFLICT")
+        before = summary(target)
+        if spec.action == "publish_rule":
+            candidate = target.get("candidate") or {}
+            before.update(fields=candidate.get("fields", []), candidateDigest=payload_hash(candidate))
+        if spec.action == "delete_collector":
+            before["plan"] = lifecycle_plan(scoped, spec.targetId, conn)
+        impact = {"before": before, "proposed": spec.impactSummary, "requiresAdmin": spec.action != "publish_rule"}
+        proposer = {"type": actor.get("actorType", "user"), "id": actor["id"], "name": actor.get("displayName") or actor["id"]}
+        event = store._append_audit_event(
+            conn,
+            tenant_id=audit["tenantId"],
+            target_type="proposal",
+            target_id=key,
+            audit={
+                **audit,
+                "action": "proposal.created",
+                "details": {"proposedBy": proposer, "action": spec.action, "targetId": spec.targetId},
+            },
+            before_digest=None,
+            after_digest=payload_hash(spec.payload),
+        )
+        rec = receipt("create_proposal", "proposal", key, {}, {"id": key, "status": "pending"}, event)
+        conn.execute(
+            """INSERT INTO agent_proposals(id,target_type,target_id,action,expected_revision,target_digest,
+        payload_json,payload_digest,impact_summary_json,rationale,status,proposed_by_actor_type,proposed_by_id,proposed_by_name,
+        web_review_path,expires_at,created_at,receipt_json) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)""",
+            (
+                key,
+                spec.targetType,
+                spec.targetId,
+                spec.action,
+                rev,
+                payload_hash(target),
+                encode(spec.payload),
+                payload_hash(spec.payload),
+                encode(impact),
+                spec.rationale,
+                proposer["type"],
+                proposer["id"],
+                proposer["name"],
+                "/proposals/" + key,
+                expires,
+                utc_now(),
+                encode(rec),
+            ),
+        )
+        if idempotency_key:
+            conn.execute(
+                "INSERT INTO idempotency(scope,key,request_hash,status_code,response,created_at) VALUES(?,?,?,?,?,?)",
+                (scope, idempotency_key, payload_hash(body), 201, encode({"id": key}), utc_now()),
+            )
+        return fetch(store, conn, key)
+
+
+def execute(store, p, target, audit, publish):
+    key, action, body = p["targetId"], p["action"], p["payload"]
+    if action == "publish_rule":
+        return publish(store, target, body["reviewDecisions"], audit)
+    if action == "toggle_schedule":
+        values = {k: target["schedule"][k] for k in DEFAULT_COLLECTOR_SCHEDULE}
+        return store.save_schedule(key, {**values, **body}, store.conn)
+    if action == "delete_collection":
+        store.delete_collection(key, p["expectedRevision"], store.conn)
+        return {"id": key, "deleted": True}
+    if action == "delete_collector":
+        plan = p["impactSummary"]["before"]["plan"]
+        return lifecycle_command(store, key, {"action": "delete", "planDigest": plan["planDigest"]}, p["id"], audit)[1]
+    if action == "update_collector_intent":
+        normalized = {k: target[k] for k in ("name", "sourceUrl", "sourceHost")}
+        normalized["intent"] = body["intent"].strip()
+        return definition_command(store, key, {"managementRevision": p["expectedRevision"], **normalized}, p["id"], audit, normalized)[1]
+    if action == "replay_delivery":
+        return store.redeliver_delivery(key, audit=audit)
+    raise Error("INVALID_PROPOSAL", 422)
+
+
+def decide(store, key, approve, note, actor, audit, publish):
+    if actor.get("agentTokenId") or actor["id"] == "user_local_development" or actor["role"] not in ("reviewer", "administrator"):
+        raise Error("FORBIDDEN", 403)
+    if not approve and not note:
+        raise Error("DECISION_NOTE_REQUIRED", 422)
+    with store.transaction() as conn:
+        scoped = CommandStore(store, conn)
+        suffix = " FOR UPDATE" if store.dialect.name == "postgresql" else ""
+        row = conn.execute("SELECT * FROM agent_proposals WHERE id=?" + suffix, (key,)).fetchone()
+        p = view(store, row)
+        # Recheck enabled status and role under lock in case the session changed while waiting.
+        user = conn.execute(
+            f"SELECT role FROM auth_users WHERE id=? AND enabled={store.dialect.bool_true()}" + suffix, (actor["id"],)
+        ).fetchone()
+        if not user or user["role"] not in ("reviewer", "administrator"):
+            raise Error("FORBIDDEN", 403)
+        if approve and user["role"] != "administrator" and p["action"] != "publish_rule":
+            raise Error("FORBIDDEN", 403)
+        if p["status"] != "pending" or p["expiresAt"] <= utc_now():
+            raise Error("PROPOSAL_NOT_PENDING")
+        if payload_hash(p["payload"]) != p["payloadDigest"]:
+            raise Error("PAYLOAD_DIGEST_MISMATCH")
+        details = {
+            "proposalId": key,
+            "proposedBy": p["proposedBy"],
+            "payloadDigest": p["payloadDigest"],
+            "approvedBy" if approve else "rejectedBy": actor["id"],
+        }
+        before, after = p, {"id": key, "status": "rejected"}
+        kind, target_id, action = "proposal", key, "reject_proposal"
+        if approve:
+            kind, target_id, action = p["targetType"], p["targetId"], p["action"]
+            try:
+                before, revision = locked_target(scoped, kind, target_id)
+                if revision != p["expectedRevision"] or payload_hash(before) != row["target_digest"]:
+                    raise Error("REVISION_CONFLICT")
+                if p["expiresAt"] <= utc_now():
+                    raise Error("PROPOSAL_NOT_PENDING")
+                after = execute(scoped, p, before, {**audit, "details": details}, publish)
+            except (ValueError, KeyError, IntegrityError) as exc:
+                raise Error("PROPOSAL_CONFLICT") from exc
+        event = store._append_audit_event(
+            conn,
+            tenant_id=audit["tenantId"],
+            target_type=kind,
+            target_id=target_id,
+            audit={**audit, "action": action, "details": details},
+            before_digest=payload_hash(before),
+            after_digest=payload_hash(after),
+        )
+        rec = receipt(action, kind, target_id, before, after, event)
+        now = utc_now()
+        conn.execute(
+            """UPDATE agent_proposals SET status=?,decided_by_user_id=?,decision_note=?,decided_at=?,executed_at=?,
+                      receipt_json=? WHERE id=?""",
+            ("executed" if approve else "rejected", actor["id"], note, now, now if approve else None, store.dialect.json_param(rec), key),
+        )
+        return fetch(store, conn, key)

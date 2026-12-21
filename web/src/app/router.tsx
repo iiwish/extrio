@@ -17,6 +17,10 @@ export const router = createBrowserRouter([
     HydrateFallback: RouteFallback,
     children: [
       {
+        path: '/proposals/:proposalId?',
+        lazy: async () => ({ Component: (await import('@/features/proposals/proposals-page')).ProposalsPage }),
+      },
+      {
         path: '/collections',
         lazy: async () => ({ Component: (await import('@/features/collections/collections-page')).CollectionsPage }),
       },

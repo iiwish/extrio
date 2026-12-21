@@ -34,13 +34,14 @@
     "hint": "Local time. Leave blank for no expiry.",
     "refresh": "Refresh",
     "scopeLabels": {
+      "analytics": "Read-only SQL analytics",
       "all": "Read all exposed resources",
       "data": "Query and export data",
-      "collections": "Create collections",
+      "collections": "Create collections and edit field drafts",
       "collectors": "Create collectors",
       "trigger": "Trigger runs",
       "cancel": "Cancel runs",
-      "proposals": "Request exploration"
+      "proposals": "Request exploration, repair and changes"
     }
   },
   "runtime": {

@@ -4,6 +4,118 @@
  */
 
 export interface paths {
+    "/analytics/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["queryAnalytics"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/analytics/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["analyticsStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/analytics/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rebuildAnalytics"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProposals"];
+        put?: never;
+        post: operations["createProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proposals/{proposalId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getProposal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proposals/{proposalId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approveProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proposals/{proposalId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rejectProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agent-identity": {
         parameters: {
             query?: never;
@@ -1184,6 +1296,7 @@ export interface components {
             isAligned?: boolean;
         };
         Collection: {
+            receipt?: components["schemas"]["Receipt"];
             fieldDraft?: components["schemas"]["CollectionFieldDraft"];
             id: string;
             name: string;
@@ -1269,9 +1382,113 @@ export interface components {
             username: string;
             password: string;
         };
+        RebuildInput: {
+            collectionId?: string | null;
+        };
+        AnalyticsQuery: {
+            collectionId: string;
+            sql: string;
+            /** @default 100 */
+            limit: number;
+            /** @default false */
+            includeRejected: boolean;
+        };
+        AnalyticsSnapshot: {
+            collectionId: string;
+            latestRunId?: string | null;
+            coverageComplete?: boolean;
+            updatedAt?: string;
+            rowCount?: number;
+            pendingQualityCount?: number;
+            needsRebuild?: boolean;
+        };
+        AnalyticsStatus: {
+            items: components["schemas"]["AnalyticsSnapshot"][];
+        };
+        AnalyticsResult: components["schemas"]["AnalyticsSnapshot"] & {
+            rows: {
+                [key: string]: unknown;
+            }[];
+            truncated: boolean;
+            untrustedContentNotice: string;
+        };
+        Receipt: {
+            operation: string;
+            action: string;
+            target: {
+                [key: string]: unknown;
+            };
+            beforeSummary: {
+                [key: string]: unknown;
+            };
+            afterSummary: {
+                [key: string]: unknown;
+            };
+            impactedResources: {
+                [key: string]: unknown;
+            }[];
+            reversible: boolean;
+            undoHint: string;
+            auditEventId: string;
+        };
         /** @enum {string} */
-        AgentScope: "read:all" | "data:read" | "collections:write" | "collectors:write" | "runs:trigger" | "runs:cancel" | "proposals:create";
+        ProposalStatus: "pending" | "approved" | "rejected" | "expired" | "executed" | "failed";
+        ProposalInput: {
+            /** @enum {string} */
+            targetType: "collector" | "collection" | "delivery";
+            targetId: string;
+            /** @enum {string} */
+            action: "publish_rule" | "delete_collector" | "update_collector_intent" | "toggle_schedule" | "delete_collection" | "replay_delivery";
+            expectedRevision: number;
+            rationale: string;
+            payload?: {
+                [key: string]: unknown;
+            };
+            payloadDigest?: string;
+            impactSummary?: {
+                [key: string]: unknown;
+            };
+            /** @description Defaults to 86400 seconds. */
+            expiresInSeconds?: number;
+        };
+        Proposal: components["schemas"]["ProposalInput"] & {
+            id: string;
+            status: components["schemas"]["ProposalStatus"];
+            payload: {
+                [key: string]: unknown;
+            };
+            impactSummary: {
+                [key: string]: unknown;
+            };
+            payloadDigest: string;
+            proposedBy: {
+                type: string;
+                id: string;
+                name: string;
+            };
+            webReviewPath: string;
+            expiresAt: string;
+            createdAt: string;
+            decidedByUserId?: string | null;
+            decisionNote?: string | null;
+            decidedAt?: string | null;
+            executedAt?: string | null;
+            receipt: components["schemas"]["Receipt"];
+        };
+        ProposalList: {
+            items: components["schemas"]["Proposal"][];
+            total: number;
+        };
+        ApprovalInput: {
+            note?: string;
+        };
+        RejectionInput: {
+            note: string;
+        };
+        /** @enum {string} */
+        AgentScope: "read:all" | "data:read" | "analytics:query" | "collections:write" | "collectors:write" | "runs:trigger" | "runs:cancel" | "proposals:create";
         AgentIdentity: {
+            displayName?: string;
             id: string;
             agentTokenId: string;
             /** @constant */
@@ -1516,6 +1733,7 @@ export interface components {
             metrics: components["schemas"]["OperationMetrics"];
         };
         Operation: {
+            receipt?: components["schemas"]["Receipt"];
             /** @constant */
             actorType?: "agent";
             agentTokenId?: string;
@@ -1822,6 +2040,7 @@ export interface components {
             after: components["schemas"]["CollectionField"] | null;
         };
         Collector: {
+            receipt?: components["schemas"]["Receipt"];
             /**
              * @description Missing on legacy payloads means active.
              * @enum {string}
@@ -3053,6 +3272,206 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    queryAnalytics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnalyticsQuery"];
+            };
+        };
+        responses: {
+            /** @description Read one collection with SELECT or WITH SELECT. Rejected observations are hidden by default. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsResult"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    analyticsStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Administrator session only. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsStatus"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    rebuildAnalytics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RebuildInput"];
+            };
+        };
+        responses: {
+            /** @description Administrator session only. Omit collectionId for all collections. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnalyticsStatus"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    listProposals: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["ProposalStatus"];
+                page?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Proposals ordered by creation time. A bearer without read:all sees only its own proposals. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposalList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createProposal: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProposalInput"];
+            };
+        };
+        responses: {
+            /** @description Pending proposal with server-computed digest and review link. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Proposal"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Proposal details and receipt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Proposal"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    approveProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApprovalInput"];
+            };
+        };
+        responses: {
+            /** @description Human reviewer for publication or administrator for any action. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Proposal"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    rejectProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposalId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectionInput"];
+            };
+        };
+        responses: {
+            /** @description Human reviewer or administrator. A reason is required. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Proposal"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
     getAgentIdentity: {
         parameters: {
             query?: never;

@@ -2,6 +2,8 @@ import type { components } from './generated/schema'
 
 type Schemas = components['schemas']
 
+export type Proposal = Schemas['Proposal']
+export type ProposalList = Schemas['ProposalList']
 export type Overview = Schemas['Overview']
 export type OverviewBucket = Schemas['OverviewBucket']
 

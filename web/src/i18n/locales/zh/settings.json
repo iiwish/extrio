@@ -34,13 +34,14 @@
     "hint": "使用本地时间，留空表示永不过期。",
     "refresh": "刷新",
     "scopeLabels": {
+      "analytics": "只读 SQL 分析",
       "all": "读取全部开放资源",
       "data": "查询与导出数据",
-      "collections": "创建采集需求",
+      "collections": "创建采集需求与编辑字段草稿",
       "collectors": "创建采集来源",
       "trigger": "触发运行",
       "cancel": "取消运行",
-      "proposals": "提交探索提案"
+      "proposals": "发起探索、修复与变更提案"
     }
   },
   "runtime": {

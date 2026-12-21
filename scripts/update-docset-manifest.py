@@ -18,7 +18,7 @@ VERSION_OVERRIDES = {
     "docs/architecture/ADR-002-orchestration-storage.md": "v1.2.0",
     "docs/frontend-prototype.md": "v1.38.1",
     "docs/backend-vertical-slice.md": "v1.15.0",
-    "docs/contracts/api-contract.md": "v1.16.0",
+    "docs/contracts/api-contract.md": "v1.17.0",
     "docs/security-compliance.md": "v0.7.1",
     "docs/architecture/ADR-005-local-authentication.md": "v1.1.0",
     "docs/releases/v0.2-public-readiness.md": "v1.0.0",

@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import AfterValidator
 from starlette.background import BackgroundTask
 
-from extrio import agent_tokens
+from extrio import agent_tokens, analytics, proposals
 from extrio.auth import (
     ROLE_ADMINISTRATOR,
     ROLE_ENGINEER,
@@ -168,15 +168,18 @@ def persist_published_rule(
     request_id: str,
     actor_id: str,
     action: str = "rule.published",
+    command_store=None,
+    audit_details=None,
 ) -> dict[str, Any]:
-    rule_signer.validate_registered_identity(store)
+    publishing_store = command_store or store
+    rule_signer.validate_registered_identity(publishing_store)
     rule_version = immutable_rule_version(
         collector_id=collector["id"],
         spec=collector["candidate"]["gatherSpec"],
         rule_version_id=rule_version_id,
         tenant_id=settings.tenant_id,
     )
-    signing_key = store.ensure_signing_key(rule_signer.trust_record(tenant_id=settings.tenant_id, revision=1))
+    signing_key = publishing_store.ensure_signing_key(rule_signer.trust_record(tenant_id=settings.tenant_id, revision=1))
     if signing_key["status"] != "trusted":
         raise IntegrityError("configured signing key is not trusted for publishing")
     attestation = build_rule_attestation(
@@ -192,7 +195,7 @@ def persist_published_rule(
     candidate = copy.deepcopy(collector["candidate"])
     candidate["gatherSpec"] = rule_version["gatherSpec"]
     candidate["digest"] = digest_value(rule_version["gatherSpec"])
-    return store.publish_rule_bundle(
+    return publishing_store.publish_rule_bundle(
         collector_id=collector["id"],
         expected_source_digest=source_execution_digest(collector),
         rule_version=rule_version,
@@ -208,7 +211,7 @@ def persist_published_rule(
             "actorId": actor_id,
             "action": action,
             "requestId": request_id,
-            "details": {"attestationId": attestation["attestationId"], "keyId": attestation["keyId"]},
+            "details": {**(audit_details or {}), "attestationId": attestation["attestationId"], "keyId": attestation["keyId"]},
         },
     )
 
@@ -1261,6 +1264,8 @@ async def execute_collection_command(request: Request, collection_id: str | None
     if method != "POST" and (type(body["revision"]) is not int or body["revision"] < 1):
         return platform_error(request, "VALIDATION_FAILED", "revision 必须是正整数", 422, pointer="/revision")
     if method == "PATCH":
+        if request.state.auth_user.get("agentTokenId") and set(body) != {"revision", "fieldDraft"}:
+            raise ScopeDenied
         if "fieldDraft" in body:
             try:
                 validate_field_draft(body["fieldDraft"])
@@ -2267,7 +2272,7 @@ def _start_repair(
         return platform_error(request, "VALIDATION_FAILED", "note 必须是不超过 500 字的字符串", 422, pointer="/note")
     note = (raw_note.strip() or None) if isinstance(raw_note, str) else None
     replay_body = {"collectorId": collector_id, "note": note}
-    scope = f"POST:/collectors/{collector_id}/repairs"
+    scope = principal_scope(request, f"POST:/collectors/{collector_id}/repairs")
     if found := replay(scope, idempotency_key, replay_body, request):
         return found
     collector = store.get_collector(collector_id)
@@ -2296,6 +2301,7 @@ def _start_repair(
         ai_run["note"] = note
     operation = store.create_async_command(
         kind="explore",
+        audit=request_audit(request),
         collector_id=collector_id,
         expected_source_digest=source_execution_digest(collector),
         resource_type="collector",
@@ -2417,39 +2423,42 @@ def _publish_rule(collector_id: str, request: Request, idempotency_key: str, bod
     collector = store.get_collector(collector_id)
     if not collector:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
+    try:
+        published = publish_reviewed(store, collector, body.get("reviewDecisions"), request_audit(request))
+    except proposals.Error:
+        return platform_error(request, "REVIEW_DECISION_INVALID", "每个候选字段都必须具有有效的审核决定", 409, pointer="/reviewDecisions")
+    except IntegrityError as exc:
+        return platform_error(request, exc.code, str(exc), 409)
+    remember(scope, idempotency_key, body, 200, published)
+    return published
+
+
+def publish_reviewed(command_store, collector, decisions, audit):
     require_active(collector)
     fields = (collector.get("candidate") or {}).get("fields", [])
-    decisions = body.get("reviewDecisions") or {}
+    if not isinstance(decisions, dict):
+        raise proposals.Error("REVIEW_DECISION_INVALID")
     invalid = []
     for field in fields:
         decision = decisions.get(field["key"])
-        valid = decision in ALLOWED_REVIEW_DECISIONS
+        valid = isinstance(decision, str) and decision in ALLOWED_REVIEW_DECISIONS
         valid = valid and (not field["required"] or decision == "approved")
         valid = valid and (not field["warning"] or decision in {"risk_accepted", "excluded"})
         if not valid:
             invalid.append(field["key"])
     if collector["status"] != "ready_review" or not fields or invalid:
-        return platform_error(
-            request,
-            "REVIEW_DECISION_INVALID",
-            "每个候选字段都必须具有有效的审核决定",
-            409,
-            pointer=f"/reviewDecisions/{invalid[0]}" if invalid else "/reviewDecisions",
-        )
-    versions = store.list_rule_versions_for_collector(collector_id)
+        raise proposals.Error("REVIEW_DECISION_INVALID")
+    versions = command_store.list_rule_versions_for_collector(collector["id"])
     current = max((int(match.group(1)) for version in versions if (match := re.search(r"_v(\d+)$", version["id"]))), default=0)
-    try:
-        published = persist_published_rule(
-            collector,
-            rule_version_id=next_rule_version_id(collector_id, current + 1),
-            review_decisions=decisions,
-            request_id=request.state.request_id,
-            actor_id=request.state.auth_user["id"],
-        )
-    except IntegrityError as exc:
-        return platform_error(request, exc.code, str(exc), 409)
-    remember(scope, idempotency_key, body, 200, published)
-    return published
+    return persist_published_rule(
+        collector,
+        rule_version_id=next_rule_version_id(collector["id"], current + 1),
+        review_decisions=decisions,
+        request_id=audit["requestId"],
+        actor_id=audit["actorId"],
+        command_store=command_store,
+        audit_details=audit.get("details"),
+    )
 
 
 class RunStartError(RuntimeError):
@@ -3132,6 +3141,70 @@ def custom_openapi():
 
 
 app.openapi = custom_openapi
+
+
+@app.post("/api/v1/analytics/query", dependencies=[require_roles(ROLE_ADMINISTRATOR, ROLE_ENGINEER, ROLE_REVIEWER, "viewer")])
+def query_analytics(request: Request, spec: analytics.Query):
+    try:
+        return analytics.query(store, spec)
+    except KeyError:
+        return platform_error(request, "COLLECTION_NOT_FOUND", "Collection not found", 404)
+    except FileNotFoundError:
+        return platform_error(request, "ANALYTICS_NOT_READY", "Rebuild this collection before querying", 409)
+    except TimeoutError:
+        return platform_error(request, "ANALYTICS_TIMEOUT", "Query exceeded the execution budget", 408)
+    except ValueError:
+        return platform_error(request, "INVALID_ANALYTICS_QUERY", "Expected one read-only SELECT within the query budget", 422)
+
+
+@app.post("/api/v1/analytics/rebuild", dependencies=[require_roles(*ADMIN_ONLY)])
+def rebuild_analytics(request: Request, spec: analytics.Rebuild | None = None):
+    try:
+        return analytics.rebuild(store, spec.collectionId if spec else None)
+    except KeyError:
+        return platform_error(request, "COLLECTION_NOT_FOUND", "Collection not found", 404)
+
+
+@app.get("/api/v1/analytics/status", dependencies=[require_roles(*ADMIN_ONLY)])
+def analytics_status():
+    return analytics.status(store)
+
+
+@app.exception_handler(proposals.Error)
+async def proposal_error(request: Request, exc: proposals.Error):
+    return platform_error(request, exc.code, "Proposal cannot be processed", exc.status)
+
+
+@app.post("/api/v1/proposals", status_code=201, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+def create_proposal(request: Request, spec: proposals.Proposal, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+    if idempotency_key is not None and (error := require_idempotency(request, idempotency_key)):
+        return error
+    try:
+        return proposals.create(store, spec, request.state.auth_user, request_audit(request), idempotency_key)
+    except IdempotencyConflict:
+        return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
+
+
+@app.get("/api/v1/proposals")
+def list_proposals(request: Request, status: proposals.Status | None = None, page: int = Query(1, ge=1, le=1000000),
+                   limit: int = Query(50, ge=1, le=100)):
+    return proposals.read(store, request.state.auth_user, status=status, page=page, limit=limit)
+
+
+@app.get("/api/v1/proposals/{proposal_id}")
+def get_proposal(proposal_id: str, request: Request):
+    return proposals.read(store, request.state.auth_user, key=proposal_id)
+
+
+@app.post("/api/v1/proposals/{proposal_id}/approve", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+def approve_proposal(proposal_id: str, request: Request, spec: proposals.Decision | None = None):
+    return proposals.decide(store, proposal_id, True, spec.note if spec else "", request.state.auth_user, request_audit(request),
+                            publish_reviewed)
+
+
+@app.post("/api/v1/proposals/{proposal_id}/reject", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+def reject_proposal(proposal_id: str, request: Request, spec: proposals.Decision):
+    return proposals.decide(store, proposal_id, False, spec.note, request.state.auth_user, request_audit(request), publish_reviewed)
 
 
 def run() -> None:

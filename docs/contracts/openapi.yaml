@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.16.0
+  version: 1.17.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -9,6 +9,138 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /analytics/query:
+    post:
+      operationId: queryAnalytics
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['analytics:query', 'data:read']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AnalyticsQuery'}
+      responses:
+        '200':
+          description: Read one collection with SELECT or WITH SELECT. Rejected observations are hidden by default.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnalyticsResult'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /analytics/status:
+    get:
+      operationId: analyticsStatus
+      responses:
+        '200':
+          description: Administrator session only.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnalyticsStatus'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /analytics/rebuild:
+    post:
+      operationId: rebuildAnalytics
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RebuildInput'}
+      responses:
+        '200':
+          description: Administrator session only. Omit collectionId for all collections.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AnalyticsStatus'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /proposals:
+    get:
+      operationId: listProposals
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'proposals:create']
+      parameters:
+        - {in: query, name: status, schema: {$ref: '#/components/schemas/ProposalStatus'}}
+        - {in: query, name: page, schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+      responses:
+        '200':
+          description: Proposals ordered by creation time. A bearer without read:all sees only its own proposals.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProposalList'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+    post:
+      operationId: createProposal
+      parameters:
+        - {in: header, name: Idempotency-Key, schema: {type: string, minLength: 16, maxLength: 128}}
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['proposals:create']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProposalInput'}
+      responses:
+        '201':
+          description: Pending proposal with server-computed digest and review link.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /proposals/{proposalId}:
+    get:
+      operationId: getProposal
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all', 'proposals:create']
+      parameters:
+        - {in: path, name: proposalId, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Proposal details and receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /proposals/{proposalId}/approve:
+    post:
+      operationId: approveProposal
+      parameters:
+        - {in: path, name: proposalId, required: true, schema: {type: string}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ApprovalInput'}
+      responses:
+        '200':
+          description: Human reviewer for publication or administrator for any action.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /proposals/{proposalId}/reject:
+    post:
+      operationId: rejectProposal
+      parameters:
+        - {in: path, name: proposalId, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RejectionInput'}
+      responses:
+        '200':
+          description: Human reviewer or administrator. A reason is required.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        default:
+          $ref: '#/components/responses/PlatformError'
   /agent-identity:
     get:
       operationId: getAgentIdentity
@@ -174,6 +306,8 @@ paths:
           $ref: '#/components/responses/PlatformError'
     patch:
       operationId: updateCollection
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['collections:write']
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -979,6 +1113,8 @@ paths:
   /collectors/{collectorId}/repairs:
     post:
       operationId: startCollectorRepair
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['proposals:create']
       description: >-
         Starts an AI rule repair for a Collector whose published or candidate rule no longer matches the source website.
         The worker re-explores the source, recompiles the rule from the old GatherSpec plus fresh page snapshots while
@@ -2460,6 +2596,7 @@ components:
       type: object
       required: [id, name, intent, collectionVersion, status, revision, createdAt, updatedAt, sourceCount, publishedSourceCount]
       properties:
+        receipt: {$ref: '#/components/schemas/Receipt'}
         fieldDraft:
           $ref: '#/components/schemas/CollectionFieldDraft'
         id:
@@ -2660,13 +2797,123 @@ components:
           type: string
         password:
           type: string
+    RebuildInput:
+      type: object
+      additionalProperties: false
+      properties:
+        collectionId: {type: [string, 'null']}
+    AnalyticsQuery:
+      type: object
+      additionalProperties: false
+      required: [collectionId, sql]
+      properties:
+        collectionId: {type: string}
+        sql: {type: string, minLength: 1, maxLength: 16384}
+        limit: {type: integer, minimum: 1, maximum: 500, default: 100}
+        includeRejected: {type: boolean, default: false}
+    AnalyticsSnapshot:
+      type: object
+      required: [collectionId]
+      properties:
+        collectionId: {type: string}
+        latestRunId: {type: [string, 'null']}
+        coverageComplete: {type: boolean}
+        updatedAt: {type: string}
+        rowCount: {type: integer}
+        pendingQualityCount: {type: integer}
+        needsRebuild: {type: boolean}
+    AnalyticsStatus:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AnalyticsSnapshot'}}
+    AnalyticsResult:
+      allOf:
+        - {$ref: '#/components/schemas/AnalyticsSnapshot'}
+        - type: object
+          required: [latestRunId, pendingQualityCount, coverageComplete, rows, truncated, untrustedContentNotice]
+          properties:
+            rows: {type: array, maxItems: 500, items: {type: object, additionalProperties: true}}
+            truncated: {type: boolean}
+            untrustedContentNotice: {type: string}
+    Receipt:
+      type: object
+      required: [action, operation, target, beforeSummary, afterSummary, impactedResources, reversible, undoHint, auditEventId]
+      properties:
+        operation: {type: string}
+        action: {type: string}
+        target: {type: object, additionalProperties: true}
+        beforeSummary: {type: object, additionalProperties: true}
+        afterSummary: {type: object, additionalProperties: true}
+        impactedResources: {type: array, items: {type: object, additionalProperties: true}}
+        reversible: {type: boolean}
+        undoHint: {type: string}
+        auditEventId: {type: string}
+    ProposalStatus:
+      type: string
+      enum: [pending, approved, rejected, expired, executed, failed]
+    ProposalInput:
+      type: object
+      required: [targetType, targetId, action, expectedRevision, rationale]
+      properties:
+        targetType: {type: string, enum: [collector, collection, delivery]}
+        targetId: {type: string}
+        action: {type: string, enum: [publish_rule, delete_collector, update_collector_intent, toggle_schedule, delete_collection, replay_delivery]}
+        expectedRevision: {type: integer, minimum: 0}
+        rationale: {type: string, minLength: 1, maxLength: 2000}
+        payload: {type: object, additionalProperties: true}
+        payloadDigest: {type: string}
+        impactSummary: {type: object, additionalProperties: true}
+        expiresInSeconds: {type: integer, minimum: 1, maximum: 604800, description: Defaults to 86400 seconds.}
+    Proposal:
+      allOf:
+        - {$ref: '#/components/schemas/ProposalInput'}
+        - type: object
+          required: [id, status, payload, payloadDigest, impactSummary, proposedBy, webReviewPath, expiresAt, createdAt, receipt]
+          properties:
+            id: {type: string}
+            status: {$ref: '#/components/schemas/ProposalStatus'}
+            payload: {type: object, additionalProperties: true}
+            impactSummary: {type: object, additionalProperties: true}
+            payloadDigest: {type: string}
+            proposedBy:
+              type: object
+              required: [type, id, name]
+              properties:
+                type: {type: string}
+                id: {type: string}
+                name: {type: string}
+            webReviewPath: {type: string}
+            expiresAt: {type: string}
+            createdAt: {type: string}
+            decidedByUserId: {type: [string, 'null']}
+            decisionNote: {type: [string, 'null']}
+            decidedAt: {type: [string, 'null']}
+            executedAt: {type: [string, 'null']}
+            receipt: {$ref: '#/components/schemas/Receipt'}
+    ProposalList:
+      type: object
+      required: [items, total]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Proposal'}}
+        total: {type: integer}
+    ApprovalInput:
+      type: object
+      properties:
+        note: {type: string, maxLength: 2000}
+    RejectionInput:
+      type: object
+      required: [note]
+      properties:
+        note: {type: string, minLength: 1, maxLength: 2000}
     AgentScope:
       type: string
-      enum: ['read:all', 'data:read', 'collections:write', 'collectors:write', 'runs:trigger', 'runs:cancel', 'proposals:create']
+      enum: ['read:all', 'data:read', 'analytics:query', 'collections:write', 'collectors:write', 'runs:trigger', 'runs:cancel', 'proposals:create']
     AgentIdentity:
       type: object
       required: [id, agentTokenId, actorType, role, scopes]
       properties:
+        displayName: {type: string}
         id: {type: string}
         agentTokenId: {type: string}
         actorType: {const: agent}
@@ -3181,6 +3428,7 @@ components:
       additionalProperties: false
       required: [id, kind, status, phase, progress, resourceType, resourceId, statusUrl, pollAfterMs, metrics, error]
       properties:
+        receipt: {$ref: '#/components/schemas/Receipt'}
         actorType: {const: agent}
         agentTokenId: {type: string}
         initiatedBy: {type: string}
@@ -3871,6 +4119,7 @@ components:
       type: object
       required: [id, name, intent, sourceUrl, sourceHost, status, collectionId, collectionName, collectionVersion, activeRuleVersion, activeCollectionPolicyId, activeOperationId, latestRunId, updatedAt]
       properties:
+        receipt: {$ref: '#/components/schemas/Receipt'}
         lifecycle:
           type: string
           enum: [active, archived]

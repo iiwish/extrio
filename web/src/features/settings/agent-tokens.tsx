@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/input'
 import './agent-tokens.css'
 
 const scopes = {
-  'data:read': 'data', 'read:all': 'all', 'collections:write': 'collections', 'collectors:write': 'collectors',
+  'analytics:query': 'analytics', 'data:read': 'data', 'read:all': 'all', 'collections:write': 'collections', 'collectors:write': 'collectors',
   'runs:trigger': 'trigger', 'runs:cancel': 'cancel', 'proposals:create': 'proposals',
 } as const satisfies Record<AgentTokenInput['scopes'][number], string>
 const choices = Object.keys(scopes) as AgentTokenInput['scopes']
@@ -119,13 +119,13 @@ export function AgentTokens() {
                   <select value={role} onChange={event => {
                     const next = event.target.value as UserRole
                     setRole(next)
-                    if (next === 'viewer' || next === 'reviewer') setSelected(selected.filter(scope => scope === 'read:all' || scope === 'data:read'))
+                    if (next === 'viewer' || next === 'reviewer') setSelected(selected.filter(scope => scope === 'read:all' || scope === 'data:read' || scope === 'analytics:query'))
                   }}>{roles.map(value => <option key={value} value={value}>{t(`roles.${value}`, { ns: 'common' })}</option>)}</select>
                 </label>
               </div>
               <fieldset><legend>{t('tokens.scopes')}</legend>
                 <div className="grid grid-cols-2 gap-2">{choices.map(scope => {
-                  const disabled = ['viewer', 'reviewer'].includes(role) && !['read:all', 'data:read'].includes(scope)
+                  const disabled = ['viewer', 'reviewer'].includes(role) && !['read:all', 'data:read', 'analytics:query'].includes(scope)
                   return <label key={scope} className="settings-checkbox" aria-disabled={disabled}>
                     <input type="checkbox" disabled={disabled} checked={selected.includes(scope)} onChange={event =>
                       setSelected(event.target.checked ? [...selected, scope] : selected.filter(value => value !== scope))} />

@@ -20,7 +20,7 @@ RC3 的 Python/Web 分别为 `1.0.0rc3` / `1.0.0-rc.3`，目标 schema 014，包
 
 ## Agent 身份与分析
 
-控制面使用迁移 `015_agent_tokens` 和 OpenAPI 1.16.0。管理员通过已认证的设置页签发、查看和撤销 Agent Token。凭据仅在签发人是已启用的管理员时有效。身份受角色与操作作用域双重限制，写操作保留 Agent 归属。规则发布由人工完成，Agent 无权发布、删除、管理用户或签发凭据。CLI 和 MCP 使用同一 HTTP API。外部采集内容一律视为不可信输入。
+控制面使用迁移 `015_agent_tokens`、`016_agent_proposals` 和 OpenAPI 1.17.0。管理员通过已认证的设置页签发、查看和撤销 Agent Token。凭据仅在签发人是已启用的管理员时有效。身份受角色与操作作用域双重限制，写操作保留 Agent 归属。规则发布由人工完成，Agent 无权发布、删除、管理用户或签发凭据。CLI 和 MCP 使用同一 HTTP API。外部采集内容一律视为不可信输入。
 
 原始观测、最新实体和最新接收实体分别用于历史分析、质量处置和有效数据消费。控制台保留最新实体口径。增量比较与有效实体查询以最近接收的观测为准。
 
@@ -116,6 +116,10 @@ API 与 Worker 的初始化按数据库串行执行：SQLite 同机文件锁覆�
 
 Run、AI 任务、Operation 和 Item 的历史需求归属来自独立不可变记录，以 `collectionAttribution` 返回，不能用当前来源归属解释旧记录。已有历史的来源调整归属后停止调度并撤销旧规则的后续执行资格，新运行须重新探索、审核发布。无法可靠还原历史归属时列出具体记录并阻断调整，不猜测回填。列表、详情和两侧需求缓存同步刷新；提交中禁止重复操作和关闭，失败保留输入并复用幂等键，预览过期明确重载，删除从详情返回原筛选列表。
 
+## 只读分析与人工审批
+
+运行终结后按冻结的采集需求归属生成不可变 Parquet 分区。分析目录可从主库重建，失败不改变采集结果。SQL 默认展示接收记录，覆盖完成与质量积压分别报告。授权工程师 Agent 可以创建来源、编辑字段草稿、发起探索与修复、触发或取消运行。发布、删除、调度变更、目标变更和投递重放通过提案交由真人确认。审批事务核对目标版本、摘要及有效期，回执关联审计事件。
+
 ## 数据查询与导出
 
 数据页使用 `GET /items?view=entities&page=N&limit=50`，服务端按 `collectorId + 历史 collectionId + entityKey` 选择最新观测后应用筛选，返回匹配实体总数、全局筛选选项和 `pagination` 页码元数据。页面采用服务端 LIMIT/OFFSET 换页，不累计前页；默认每页 50 行，可选 20/50/100/200 行。固定底栏由通用 ListPagination 展示当前行范围、总行数、每页行数、当前页与总页数、首页/上一页/下一页/末页及页码输入跳转。`page` 和 `pageSize` 写入 URL，详情返回保留页码；筛选或页大小变化回到首页，刷新保留当前页，换页重置列表纵向位置。超界页回落末页，空结果为第 1/1 页、0 行；读取失败显示错误与重试，不把前页内容冒充目标页，缺失元数据不虚构行数与页数。`q` 对标题、正文、来源名称和 entity key 做字面子串搜索，`sourceHost`、`collectorId`、`decision` 为精确筛选。CSV/JSONL 导出复用相同实体视图和全部筛选，覆盖匹配全集而非当前页，超出上限明确拒绝。默认 API 提供观测视图，保留 cursor/limit 兼容；page 与 cursor 互斥，entityKey 为精确匹配。分页为实时视图，不承诺跨请求快照或深 OFFSET 恒定耗时。桌面工具栏可收缩，分页和导出在最小支持视口可达，宽表格仅在自身区域滚动。
@@ -182,7 +186,7 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 | Artifact Manifest 语法 | [`contracts/artifact-manifest.schema.json`](./contracts/artifact-manifest.schema.json)、[`contracts/artifact-manifest-chunk.schema.json`](./contracts/artifact-manifest-chunk.schema.json) | `extrio.artifact-manifest.v1` | `Ready_For_User_Review` | Root 与 Chunk JSON Schema |
 | 平台消息协议 | [`contracts/platform-protocol.md`](./contracts/platform-protocol.md) | `v1.2.0` | `Ready_For_User_Review` | JobEnvelope、ResultBatch、PlatformError 与 ItemEvent Envelope |
 | 平台消息语法 | [`contracts/job-envelope.schema.json`](./contracts/job-envelope.schema.json)、[`contracts/result-batch.schema.json`](./contracts/result-batch.schema.json)、[`contracts/platform-error.schema.json`](./contracts/platform-error.schema.json)、[`contracts/item-event-envelope.schema.json`](./contracts/item-event-envelope.schema.json) | `v1` | `Ready_For_User_Review` | 服务间输入、结果、错误和输出机器合同 |
-| 控制面 API 语义 | [`contracts/api-contract.md`](./contracts/api-contract.md) | `v1.16.0` | `Confirmed` | 浏览器 API 边界、管理员认证、异步命令、AI 任务审计、幂等、多供应商与多模型设置、Collector 需求归属、Collector 定义与两阶段候选规则编辑、Source 传输策略、公告 Item 语义、增量策略与 Checkpoint、规则完整性证据、错误和兼容规则 |
+| 控制面 API 语义 | [`contracts/api-contract.md`](./contracts/api-contract.md) | `v1.17.0` | `Confirmed` | 浏览器 API 边界、管理员认证、异步命令、AI 任务审计、幂等、多供应商与多模型设置、Collector 需求归属、Collector 定义与两阶段候选规则编辑、Source 传输策略、公告 Item 语义、增量策略与 Checkpoint、规则完整性证据、错误和兼容规则 |
 | 控制面 API 语法 | [`contracts/openapi.yaml`](./contracts/openapi.yaml) | `extrio.control-plane.v1` | `Confirmed` | `/api/v1` OpenAPI 3.1 机器合同与生成类型来源 |
 | 运行时行为 | [`runtime-contract.md`](./runtime-contract.md) | `v0.6.0` | `Confirmed` | 调度、终结、幂等、重试、时间窗口、Checkpoint、交付、漂移和回放 |
 | 安全与合规 | [`security-compliance.md`](./security-compliance.md) | `v0.7.1` | `Confirmed` | Alpha 管理员认证、租户演进边界、凭据、网络、内容、隐私和审计 |

@@ -57,7 +57,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 合同 ID | `extrio.control-plane.v1` |
-| 合同版本 | `v1.16.0` |
+| 合同版本 | `v1.17.0` |
 | 对应产品版本 | `v0.6` |
 | 状态 | `Confirmed` |
 | 机器合同 | [`openapi.yaml`](./openapi.yaml) |
@@ -69,6 +69,12 @@ Web 只访问 `/api/v1`。FastAPI 控制面是领域状态的唯一在线写入�
 所有响应均返回 `X-Request-ID`。错误使用稳定的 `PlatformError`，至少包含 `code`、`message`、`requestId` 和 `retryable`；字段错误使用 JSON Pointer `pointer`，不得要求前端解析自然语言判断行为。
 
 控制面默认启用身份认证。`/auth/state` 提供首次设置和当前会话状态；`/auth/setup` 只允许原子创建首个管理员，密码长度为 8 至 256 个字符；`/auth/login` 创建不透明服务端会话；`/auth/logout` 立即吊销当前会话。浏览器使用 `extrio_session` Cookie。标注 `agentBearer` 的操作接受 Scoped Agent Token。密码、密码哈希和会话 token 不进入响应合同。
+
+### 分析与变更提案
+
+`POST /analytics/query` 要求会话或 `analytics:query`、`data:read` 之一。仅支持单条 SELECT 或 WITH SELECT，禁止分号与外部访问。查询 `observations`、`latest_entities`、`latest_accepted_entities` 时默认隐藏拒收，最新实体先排名后过滤。通过 `json_extract_string(extracted_json, '$.title')` 提取字段。默认 100 行，上限 500 行，单行 64 KiB、总计 512 KiB，超限截断。执行预算 5 秒。管理员通过 `extrio analytics status` 和 `extrio analytics rebuild [--collection ID]` 检查或恢复目录。外部读者以只读模式打开 `$EXTRIO_INSTANCE_DIR/analytics/analytics.duckdb`，本地目录包含全部决策。
+
+`POST /proposals` 要求工程师或管理员角色，Agent 需 `proposals:create`。可选 Idempotency-Key 按主体去重。只有创建权限的 Agent 可查看自己的提案，`read:all` 可查看全部提案。来源以 managementRevision、需求以 revision、投递以 redeliveryCount 为 expectedRevision。payload 分别为发布的 reviewDecisions、调度的 enabled、目标变更的 intent 或删除和重放的空对象。服务端核对规范化 JSON 的 SHA-256 十六进制摘要并冻结目标快照摘要。默认有效期 24 小时。人工审核员可批准 publish_rule，管理员可批准所有动作。批准同步执行并返回 executed 与 receipt，重复审批或目标漂移返回 409。拒绝须填写 note。
 
 ### Agent 身份
 

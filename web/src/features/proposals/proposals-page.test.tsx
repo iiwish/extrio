@@ -1,0 +1,66 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, expect, it, vi } from 'vitest'
+import { api } from '@/api/client'
+import type { Proposal, UserRole } from '@/api/types'
+import { AuthGate } from '@/features/auth/auth-gate'
+import { ProposalsPage } from './proposals-page'
+
+const proposal: Proposal = {
+  id: 'proposal_test', status: 'pending', targetType: 'collector', targetId: 'collector_test',
+  action: 'toggle_schedule', expectedRevision: 2, rationale: 'Resume daily runs',
+  proposedBy: { type: 'agent', id: 'agent_test', name: 'Operator' }, expiresInSeconds: 3600,
+  payload: { enabled: true }, impactSummary: { before: { schedule: { enabled: false } }, proposed: {} },
+  payloadDigest: 'test', createdAt: '2026-05-01T00:00:00Z', expiresAt: '2026-05-02T00:00:00Z',
+  webReviewPath: '/proposals/proposal_test',
+  receipt: { operation: 'create_proposal', action: 'create_proposal', target: {}, beforeSummary: {}, afterSummary: {},
+    impactedResources: [], reversible: true, undoHint: 'Reject', auditEventId: 'audit_test' },
+}
+
+function mount(role: UserRole, path = proposal.webReviewPath) {
+  vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+    user: { id: 'user', username: 'user', displayName: 'User', role } })
+  vi.spyOn(api, 'proposal').mockResolvedValue(proposal)
+  vi.spyOn(api, 'proposals').mockResolvedValue({ items: [proposal], total: 1 })
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[path]}>
+    <AuthGate><Routes><Route path="/proposals/:proposalId?" element={<ProposalsPage />} /></Routes></AuthGate>
+  </MemoryRouter></QueryClientProvider>)
+  return userEvent.setup()
+}
+
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+it('filters and follows a proposal link without exposing reviewer actions to a viewer', async () => {
+  const user = mount('viewer', '/proposals')
+  await user.selectOptions(await screen.findByRole('combobox'), 'executed')
+  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('executed', 1))
+  await user.click(await screen.findByText('变更调度开关'))
+  expect(await screen.findByText('Resume daily runs')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('requires a reason and restricts schedule approval to administrators', async () => {
+  const user = mount('reviewer')
+  const decide = vi.spyOn(api, 'decideProposal').mockResolvedValue({ ...proposal, status: 'rejected', decidedByUserId: 'reviewer' })
+  const reject = await screen.findByRole('button', { name: '拒绝' })
+  expect(screen.queryByText('批准并执行')).toBeNull()
+  expect(reject).toBeDisabled()
+  await user.type(screen.getByRole('textbox'), 'Too frequent')
+  await user.click(reject)
+  expect(await screen.findByText('已拒绝')).toBeInTheDocument()
+  expect(decide).toHaveBeenCalledWith(proposal.id, 'reject', 'Too frequent')
+})
+
+it('shows the executed receipt only after server confirmation', async () => {
+  const user = mount('administrator')
+  const decide = vi.spyOn(api, 'decideProposal').mockRejectedValueOnce(new Error('conflict'))
+    .mockResolvedValueOnce({ ...proposal, status: 'executed', decidedByUserId: 'admin' })
+  await user.click(await screen.findByText('批准并执行'))
+  expect(await screen.findByRole('alert')).toBeInTheDocument()
+  expect(screen.queryByText('已执行')).toBeNull()
+  await user.click(screen.getByText('批准并执行'))
+  expect(await screen.findByText('audit_test')).toBeInTheDocument()
+  expect(decide).toHaveBeenCalledWith(proposal.id, 'approve', '')
+})

@@ -19,6 +19,7 @@ from limits import parse
 
 from extrio.config import get_settings
 from extrio.credentials import CredentialCipher, validate_stored_credentials
+from extrio.receipts import receipt as change_receipt
 from extrio.store_dialect import MIGRATION_ID_PATTERN, DialectConnection, resolve_database
 
 TERMINAL_OPERATION_STATUSES = {"succeeded", "failed", "cancelled", "timed_out"}
@@ -1021,7 +1022,7 @@ class Store:
                 action = {"POST": "created", "PATCH": "updated", "DELETE": "deleted"}[method]
                 if method == "PATCH" and "status" in body:
                     action = "archived" if body["status"] == "archived" else "restored"
-                self._append_audit_event(
+                event = self._append_audit_event(
                     connection,
                     tenant_id=audit["tenantId"],
                     target_type="collection",
@@ -1030,6 +1031,9 @@ class Store:
                     before_digest=f"sha256:{payload_hash(before)}" if before else None,
                     after_digest=f"sha256:{payload_hash(value)}" if method != "DELETE" else None,
                 )
+                if audit["actorId"].startswith("agent_"):
+                    op = "create_collection" if method == "POST" else "update_collection_draft"
+                    value["receipt"] = change_receipt(op, "collection", value["id"], before, value, event)
             status = 201 if method == "POST" else 200
             connection.execute(
                 "INSERT INTO idempotency(scope, key, request_hash, status_code, response, created_at) VALUES(?, ?, ?, ?, ?, ?)",
@@ -1185,10 +1189,14 @@ class Store:
                 collector["collectionVersion"] = requirement["activeVersionId"]
             self.save_collector(collector, connection)
             self.create_collection_policy(collector["id"], DEFAULT_COLLECTION_POLICY, connection)
+            result = self.ensure_schedule(collector["id"], connection)
             if audit and audit["actorId"].startswith("agent_"):
-                self._append_audit_event(connection, tenant_id=audit["tenantId"], target_type="collector", target_id=collector["id"],
-                                         audit={**audit, "action": "collector.created"}, before_digest=None, after_digest=None)
-            return self.ensure_schedule(collector["id"], connection)
+                event = self._append_audit_event(
+                    connection, tenant_id=audit["tenantId"], target_type="collector", target_id=collector["id"],
+                    audit={**audit, "action": "collector.created"}, before_digest=None, after_digest=None,
+                )
+                result["receipt"] = change_receipt("create_collector", "collector", result["id"], {}, result, event)
+            return result
 
     @staticmethod
     def validate_collection_policy(values: dict[str, Any]) -> dict[str, Any]:
@@ -1931,8 +1939,10 @@ class Store:
                 operation.update(principal)
                 if ai_run is not None:
                     ai_run.update(principal)
-                self._append_audit_event(connection, tenant_id=audit["tenantId"], target_type=resource_type, target_id=resource_id,
-                                         audit={**audit, "action": f"{kind}.queued"}, before_digest=None, after_digest=None)
+                event = self._append_audit_event(
+                    connection, tenant_id=audit["tenantId"], target_type=resource_type, target_id=resource_id,
+                    audit={**audit, "action": f"{kind}.queued"}, before_digest=None, after_digest=None,
+                )
                 if run is not None:
                     run.update(principal)
             if run is not None:
@@ -1972,6 +1982,9 @@ class Store:
                 "INSERT INTO jobs(operation_id, kind, payload, status, available_at) VALUES(?, ?, ?, 'queued', ?)",
                 (operation_id, kind, self.dialect.json_param(job_payload), queued_at),
             )
+        if audit and audit["actorId"].startswith("agent_"):
+            action = "trigger_repair" if job_payload.get("repair") else f"trigger_{kind}"
+            operation["receipt"] = change_receipt(action, resource_type, resource_id, {}, {**operation, "operationId": operation_id}, event)
         return operation
 
     def claim_job(self, lease_seconds: int) -> dict[str, Any] | None:
