@@ -24,9 +24,9 @@
 
 ## 快照与存储目标
 
-`GET /items/export` 的 `collectionId` 依据运行时归属筛选。`format=csv|jsonl|parquet|duckdb` 统一限制 100,000 行与 256 MiB，超限返回 400 / EXPORT_TOO_LARGE。二进制格式使用固定谱系列及 `extracted_json`，仅 `fields` 裁剪提取字段，原文与紧凑开关仅适用于文本导出。DuckDB 的 observations 表包含所选记录，latest_entities、latest_accepted_entities 分别保留这些记录中满足对应全局排名的行。清单包含 collectionId、exportedAt、latestRunId、rowCount 与 pendingQualityCount。无需求范围时 collectionId 可为空。
+`GET /items/export` 的 `collectionId` 依据运行时归属筛选。`format=csv|jsonl|parquet|duckdb` 统一限制 100,000 行与 256 MiB，超限返回 400 / EXPORT_TOO_LARGE。二进制格式使用固定谱系列及 `extracted_json`，仅 `fields` 裁剪提取字段，原文与紧凑开关仅适用于文本导出。DuckDB 的 observations 表包含所选记录，latest_entities、latest_accepted_entities 分别保留这些记录中满足对应全局排名的行。清单包含 collectionId、exportedAt、latestRunId、rowCount 与 pendingQualityCount。无需求范围时 collectionId 可为空。latestRunId 取导出行对应的最新已终结 Run，无匹配时为空。pendingQualityCount 按列表口径统计最新拒收实体，保留 runId、sourceHost、q 等筛选，忽略 view 和 decision。每个 API 进程最多同时提供两份二进制导出，额度占满时返回 429 / EXPORT_BUSY，可稍后重试。
 
-`/collectors/{collectorId}/sinks` 接受固定类型与公开 `url`，`secret` 只写，更新省略时保留。Webhook 允许工程师和管理员管理，存储目标的创建、更新、删除和测试仅限管理员会话。Agent 无权配置目标。配置格式及允许列表见[运维指南](../self-hosted-operations.md#存储交付与冷归档)。每次成功修改递增版本。存储投递的 itemEventId 为 `run:<runId>`，重投保留 deliveryId 和尝试记录，版本不匹配进入死信。
+`/collectors/{collectorId}/sinks` 接受固定类型与公开 `url`，`secret` 只写，更新省略时保留。Webhook 允许工程师和管理员管理，存储目标的创建、更新、删除、测试与重投仅限管理员会话，包括幂等回放。仅提交 `{"enabled":false}` 可在目标不可达时停用存储目标。Agent 无权配置目标。配置格式及允许列表见[运维指南](../self-hosted-operations.md#存储交付与冷归档)。每次成功修改递增版本。存储投递的 itemEventId 为 `run:<runId>`，重投保留 deliveryId 和尝试记录，版本不匹配进入死信。
 
 ## 需求字段草稿与预览
 

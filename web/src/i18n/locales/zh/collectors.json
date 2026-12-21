@@ -312,7 +312,7 @@
     },
     "help": {
       "webhook": "地址必须为 HTTP(S)，且不能内嵌账号密码。",
-      "postgres_sink": "按 schema.表前缀 填写目标。连接串须使用已获准的主机和端口。",
+      "postgres_sink": "按 schema.表前缀 填写目标。连接串须包含非空密码，并使用已获准的主机和端口。",
       "parquet_directory_sink": "填写导出根目录下的相对路径，每次运行写入一个不可变分区。",
       "duckdb_snapshot_sink": "填写导出根目录下的相对路径，每次运行原子刷新快照。",
       "s3_parquet_sink": "填写获准的存储桶 HTTPS 地址和前缀。凭据格式为 accessKey:secretKey。"

@@ -1347,7 +1347,8 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
       const trimmedUrl = url.trim()
       const trimmedSecret = secret.trim()
       if (isEdit) {
-        const input: SinkUpdateInput = { url: trimmedUrl, enabled }
+        const input: SinkUpdateInput = { enabled }
+        if (webhook || trimmedUrl !== sink.url) input.url = trimmedUrl
         if (trimmedSecret) input.secret = trimmedSecret
         return api.updateSink(collectorId, sink.id, input)
       }
@@ -1458,7 +1459,10 @@ function DeliveryLogPanel({ collectorId }: { collectorId: string }) {
     },
   })
   const deliveries = deliveriesQuery.data ?? []
-  const sinkUrl = (sinkId: string) => (sinksQuery.data ?? []).find((sink) => sink.id === sinkId)?.url
+  const sinksById = new Map((sinksQuery.data ?? []).map((sink) => [sink.id, sink]))
+  const canRedeliver = (delivery: DeliverySummary) => user.role === 'administrator' || (
+    !readOnly && !delivery.itemEventId.startsWith('run:') && sinksById.get(delivery.sinkId)?.type === 'webhook'
+  )
 
   return (
     <section className="collection-policy-panel" aria-label={t('delivery.panelAria')}>
@@ -1479,9 +1483,9 @@ function DeliveryLogPanel({ collectorId }: { collectorId: string }) {
             <DeliveryRow
               key={delivery.id}
               delivery={delivery}
-              sinkUrl={sinkUrl(delivery.sinkId)}
+              sinkUrl={sinksById.get(delivery.sinkId)?.url}
               redeliverPending={redeliver.isPending && redeliver.variables === delivery.id}
-              redeliverDisabled={readOnly || redeliver.isPending}
+              redeliverDisabled={!canRedeliver(delivery) || redeliver.isPending}
               expanded={expandedId === delivery.id}
               onToggle={() => setExpandedId((current) => current === delivery.id ? null : delivery.id)}
               onRedeliver={() => redeliver.mutate(delivery.id)}

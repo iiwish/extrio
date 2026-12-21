@@ -19,6 +19,7 @@
     "parquet": "导出 Parquet",
     "jsonl": "导出 JSONL",
     "exporting": "正在导出…",
+    "busy": "快照导出繁忙，请稍后重试。",
     "tooLarge": "导出数据量超过上限，请缩小筛选范围",
     "failed": "导出失败：{{message}}"
   },

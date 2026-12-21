@@ -117,7 +117,7 @@ Item 详情的返回操作位于顶部栏，以公告标题和质量终态作为
 | `FR-008` | 平台必须支持 Schedule 的创建、启用、暂停和归档；当前版本必须禁止同一 Collector 产生重叠 Run。 |
 | `FR-009` | Run 必须支持取消、超时、部分成功、重试和固定版本执行；运行历史必须可查询。`list_detail` Run 必须核对详情 URL 发现数与实际抓取数；存在缺口时记录 `detail_fetch_incomplete`，以部分成功或失败终结，不推进 Checkpoint，并向用户显示缺失数量和恢复动作。详情响应疑似与列表记录错配时必须以受限单 URL 重取复核，不得接收错页内容。 |
 | `FR-010` | 平台必须按稳定实体键创建 HarvestItem；每次有效观察创建 HarvestObservation；输出合同摘要或 payload 指纹变化时追加 HarvestItemRevision。`list_detail` Item 的 canonical title 来自详情文档，列表标题单独保留；两者归一后不一致的候选必须拒绝，且不得生成 Revision、Observation 或 Delivery。 |
-| `FR-011` | 平台必须支持 Webhook、PostgreSQL、Parquet 目录、DuckDB 快照与 S3 兼容目标，并为每个 Item 事件或存储 Run 和 SinkVersion 建立可重试、可审计的 Delivery；同目标人工重新交付不得创建重复逻辑 Delivery。 |
+| `FR-011` | 平台必须支持 Webhook、PostgreSQL、Parquet 目录、DuckDB 快照与 S3 兼容目标，并为每个 Item 事件或存储 Run 和 SinkVersion 建立可重试、可审计的 Delivery；同目标人工重新交付不得创建重复逻辑 Delivery。存储目标管理、测试与重投仅限管理员会话。 |
 | `FR-012` | 平台必须通过 `metadata_only`、`sampled`、`replayable` 三种 ArtifactManifest 证据等级提供运行证据；只有完整 `replayable` 证据可用于等价验证回放，生产重新交付必须单独授权。 |
 | `FR-013` | 平台必须检测 Source 漂移、连续失败、队列滞后、交付失败和异常数据量，并关联到可操作对象。Operation 持久化入队时间；排队超过交互阈值时界面必须说明 Worker 与 API 数据库一致性检查及自动恢复行为。 |
 | `FR-014` | 平台必须提供本地多用户与角色（administrator、engineer、reviewer、viewer；RBAC）、不可变 AuditEvent、凭据引用和敏感信息脱敏。 |

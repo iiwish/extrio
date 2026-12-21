@@ -19,7 +19,7 @@ import psycopg
 import pyarrow.parquet as pq
 from psycopg.conninfo import conninfo_to_dict
 
-from extrio.analytics import COLUMNS, run_collection
+from extrio.analytics import COLUMNS
 from extrio.snapshots import write_snapshot
 
 LOCAL = {"parquet_directory_sink", "duckdb_snapshot_sink"}
@@ -29,6 +29,10 @@ IDENT = r"[a-z_][a-z0-9_]{0,30}"
 
 def allowed(name, endpoint):
     return endpoint in {value.strip().lower() for value in os.getenv(name, "").split(",") if value.strip()}
+
+
+class InvalidRun(Exception):
+    """The run is missing or cannot belong to this delivery."""
 
 
 def pg_config(secret):
@@ -44,6 +48,7 @@ def pg_config(secret):
         or not allowed("EXTRIO_POSTGRES_SINK_HOSTS", f"{host.lower()}:{port}")
         or not re.fullmatch(SEGMENT, values.get("dbname", ""))
         or not values.get("user")
+        or not values.get("password")
         or values.get("sslmode", "require") not in {"require", "verify-ca", "verify-full", "disable"}
     ):
         raise ValueError
@@ -117,7 +122,7 @@ def postgres(target, secret, path):
     order = "_observed_at, _created_at, _item_id"
     updates = ", ".join(f"{name}=excluded.{name}" for name in COLUMNS)
     options = "-c statement_timeout=15000 -c lock_timeout=5000 -c search_path=pg_catalog"
-    with psycopg.connect(**pg_config(secret), connect_timeout=5, tcp_user_timeout=15000, options=options) as db:
+    with psycopg.connect(**pg_config(secret), passfile="", connect_timeout=5, tcp_user_timeout=15000, options=options) as db:
         if path is None:
             db.execute("SELECT 1")
             return
@@ -199,8 +204,13 @@ def deliver(store, sink, event, *, test=False):
         return postgres(url, secret, None)
     rid = event.removeprefix("run:")
     collector = sink["collectorId"]
-    if not test and (not event.startswith("run:") or not re.fullmatch(SEGMENT, rid) or store.get_run(rid)["collectorId"] != collector):
-        raise ValueError
+    if not test:
+        run = store.get_run(rid) if event.startswith("run:") and re.fullmatch(SEGMENT, rid) else None
+        if not run or run["collectorId"] != collector:
+            raise InvalidRun
+        collection_id = (run.get("collectionAttribution") or {}).get("collectionId")
+        if not re.fullmatch(SEGMENT, collection_id or ""):
+            raise InvalidRun
     with tempfile.TemporaryDirectory() as scratch:
         if kind in LOCAL:
             with directory(url, create=True) as fd:
@@ -211,9 +221,9 @@ def deliver(store, sink, event, *, test=False):
                     return
                 snapshot = kind == "duckdb_snapshot_sink"
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                path = Path(scratch) / (f"{sink['id']}.duckdb" if snapshot else f"{rid}.parquet")
+                path = Path(scratch) / (f"{sink['id']}-{collection_id}.duckdb" if snapshot else f"{rid}.parquet")
                 write_snapshot(
-                    store, path, collection_id=run_collection(store, rid), collector_id=collector, run_id=None if snapshot else rid
+                    store, path, collection_id=collection_id, collector_id=collector, run_id=None if snapshot else rid
                 )
                 return publish(fd, path, immutable=not snapshot)
         path = Path(scratch) / ("_extrio_probe" if test else f"{rid}.parquet")

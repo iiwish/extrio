@@ -193,19 +193,25 @@ class WebhookDispatcher:
             return self._dead_letter(delivery, error=f"exceeded {MAX_DELIVERY_ATTEMPTS} delivery attempts")
 
         if sink["type"] != "webhook":
-            from extrio.storage_sinks import deliver
+            from extrio.snapshots import ExportTooLarge
+            from extrio.storage_sinks import InvalidRun, deliver
 
-            deliver(self.store, sink, delivery["itemEventId"], test=is_test_delivery(delivery))
-            self.store.finalize_delivery(delivery, status="delivered", status_code=None)
-            return OUTCOME_DELIVERED
+            try:
+                deliver(self.store, sink, delivery["itemEventId"], test=is_test_delivery(delivery))
+                status_code, error = None, None
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                error = f"unexpected response status {status_code}"
+            except (InvalidRun, ExportTooLarge) as exc:
+                return self._dead_letter(delivery, error=type(exc).__name__, record_attempt=True)
+        else:
+            payload = self._build_payload(delivery)
+            if payload is None:
+                return self._dead_letter(delivery, error=f"referenced item {delivery['itemEventId']} not found")
 
-        payload = self._build_payload(delivery)
-        if payload is None:
-            return self._dead_letter(delivery, error=f"referenced item {delivery['itemEventId']} not found")
-
-        body = serialize_payload(payload)
-        headers = webhook_headers(delivery_id, sign_body(body, str(sink.get("secret") or "")), content_digest(body))
-        status_code, error = self._post(client, str(sink["url"]), body, headers)
+            body = serialize_payload(payload)
+            headers = webhook_headers(delivery_id, sign_body(body, str(sink.get("secret") or "")), content_digest(body))
+            status_code, error = self._post(client, str(sink["url"]), body, headers)
 
         if error is None:
             self.store.finalize_delivery(delivery, status="delivered", status_code=status_code)

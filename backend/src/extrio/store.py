@@ -2829,6 +2829,12 @@ class Store:
             previous_event_hash = expected_hash
         return True
 
+    def deleted_sink_type(self, scope: str, key: str) -> str | None:
+        """Recover only the authorization metadata for a deleted target. Legacy receipts fail closed."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT response FROM idempotency WHERE scope=? AND key=? AND status_code=204", (scope, key)).fetchone()
+        return self.dialect.decode_json(row["response"]).get("type", "unknown") if row else None
+
     def idempotency_replay(self, scope: str, key: str, request: Any) -> tuple[int, dict[str, Any]] | None:
         digest = payload_hash(request)
         with self.connect() as connection:

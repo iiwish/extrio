@@ -99,12 +99,15 @@ describe('ItemsPage operational list', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:export-mock')
   })
 
-  it('maps EXPORT_TOO_LARGE failures to a scoped filter hint', async () => {
+  it.each([
+    ['EXPORT_TOO_LARGE', 400, 'JSONL', '导出数据量超过上限，请缩小筛选范围'],
+    ['EXPORT_BUSY', 429, 'DuckDB', '快照导出繁忙，请稍后重试。'],
+  ] as const)('maps %s to a localized export hint', async (code, status, format, hint) => {
     const user = userEvent.setup()
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname === '/api/v1/items/export') {
-        return new Response(JSON.stringify({ code: 'EXPORT_TOO_LARGE', message: 'export cap exceeded', requestId: 'req_export_cap', retryable: false }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ code, message: 'export failed', requestId: 'req_export_cap', retryable: status === 429 }), { status, headers: { 'Content-Type': 'application/json' } })
       }
       return json({ items: seedRuns[0].items, page: { nextCursor: null } })
     }))
@@ -112,9 +115,9 @@ describe('ItemsPage operational list', () => {
 
     await screen.findByLabelText('Item 列表')
     await user.click(screen.getByRole('button', { name: '导出当前筛选的数据' }))
-    await user.click(await screen.findByText('导出 JSONL'))
+    await user.click(await screen.findByText(`导出 ${format}`))
 
-    expect(await screen.findByText('导出数据量超过上限，请缩小筛选范围')).toBeInTheDocument()
+    expect(await screen.findByText(hint)).toBeInTheDocument()
   })
 
   it('replaces numbered pages and resets server searches to page one', async () => {

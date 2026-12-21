@@ -9,7 +9,10 @@ import { CollectorPage } from './collector-page'
 
 const collectorId = 'collector_beijing_tender'
 
-const sinks: Sink[] = [{
+const auth = vi.hoisted(() => ({ role: 'administrator' }))
+vi.mock('@/features/auth/auth-gate', () => ({ useAuth: () => ({ user: auth }) }))
+
+const seedSinks: Sink[] = [{
   id: 'sink_beijing_webhook',
   collectorId,
   type: 'webhook',
@@ -21,7 +24,7 @@ const sinks: Sink[] = [{
   updatedAt: '2026-08-30T02:00:00.000Z',
 }]
 
-const deliveries: DeliverySummary[] = [
+const seedDeliveries: DeliverySummary[] = [
   {
     id: 'delivery_beijing_0902_a',
     collectorId,
@@ -113,7 +116,11 @@ function json(data: unknown, status = 200) {
 
 let commandCalls: Array<{ path: string; method: string; body?: unknown; headers?: Record<string, string> }>
 
-function stubApi(options: { invalidSink?: boolean; initiallyEmpty?: boolean } = {}) {
+function stubApi(options: { invalidSink?: boolean; initiallyEmpty?: boolean; kind?: Sink['type']; event?: string } = {}) {
+  const sinks = structuredClone(seedSinks)
+  const deliveries = structuredClone(seedDeliveries)
+  if (options.kind) sinks[0].type = options.kind
+  if (options.event) deliveries[2].itemEventId = options.event
   commandCalls = []
   let deliveryReads = 0
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -129,7 +136,7 @@ function stubApi(options: { invalidSink?: boolean; initiallyEmpty?: boolean } = 
       commandCalls.push({ path, method, body, headers })
       if (options.invalidSink) return json({ code: 'INVALID_URL', message: 'invalid webhook url', requestId: 'req_sink_url', retryable: false }, 400)
       const sink: Sink = {
-        id: 'sink_created',
+        id: `sink_created_${sinks.length}`,
         collectorId,
         type: body.type ?? 'webhook',
         url: body.url,
@@ -202,6 +209,7 @@ describe('Collector output loop surfaces', () => {
       disconnect() {}
     }
     vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+    auth.role = 'administrator'
     stubApi()
   })
 
@@ -303,6 +311,34 @@ describe('Collector output loop surfaces', () => {
     await waitFor(() => expect(commandCalls).toHaveLength(1))
     expect(commandCalls[0].method).toBe('PUT')
     expect(commandCalls[0].body).toEqual({ url: 'https://hooks.example.com/extrio/beijing', enabled: true, secret: 'rotated-secret' })
+  })
+
+  it.each([
+    ['engineer', 'parquet_directory_sink', 'test_1', true],
+    ['engineer', 'webhook', 'run:run_1', true],
+    ['engineer', 'webhook', 'evt_1', false],
+    ['administrator', 'postgres_sink', 'run:run_1', false],
+  ] as const)('checks %s redelivery permissions for %s and %s', async (role, kind, event, disabled) => {
+    auth.role = role
+    stubApi({ kind, event })
+    renderCollectorPage()
+    await openConfigurationTab(userEvent.setup())
+    await within(screen.getByLabelText('投递目标配置')).findByText(seedSinks[0].url)
+    const button = await screen.findByRole('button', { name: '重新投递 delivery_beijing_0901_c' })
+    if (disabled) expect(button).toBeDisabled()
+    else expect(button).toBeEnabled()
+  })
+
+  it('sends only enabled when disabling an unchanged storage target', async () => {
+    stubApi({ kind: 'parquet_directory_sink' })
+    const user = userEvent.setup()
+    renderCollectorPage()
+    await openConfigurationTab(user)
+    await user.click(await screen.findByRole('button', { name: `${seedSinks[0].url} 的操作` }))
+    await user.click(await screen.findByRole('menuitem', { name: '编辑' }))
+    await user.click(screen.getByRole('checkbox', { name: '启用推送' }))
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(commandCalls[0]?.body).toEqual({ enabled: false }))
   })
 
   it('redelivers a dead-lettered delivery and refreshes its status', async () => {

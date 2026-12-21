@@ -312,7 +312,7 @@
     },
     "help": {
       "webhook": "The URL must be HTTP(S) without embedded credentials.",
-      "postgres_sink": "Use schema.prefix and a PostgreSQL URI on an approved host and port.",
+      "postgres_sink": "Use schema.prefix and a PostgreSQL URI with a non-empty password and an approved host and port.",
       "parquet_directory_sink": "Use a relative directory under the export root for immutable run partitions.",
       "duckdb_snapshot_sink": "Use a relative directory under the export root for atomic snapshot replacement.",
       "s3_parquet_sink": "Use an approved HTTPS bucket URL with prefix and accessKey:secretKey credentials."

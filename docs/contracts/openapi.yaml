@@ -1659,7 +1659,9 @@ paths:
         of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM.
         Binary formats use fixed lineage columns and extracted_json with fields projection.
         DuckDB contains observations, latest_entities, latest_accepted_entities and _extrio_manifest.
-        Both row and 256 MiB byte limits apply.
+        Both row and 256 MiB byte limits apply. Each API process allows two concurrent binary exports.
+        latestRunId identifies the latest terminal run in the exported rows, or null if none match.
+        pendingQualityCount counts latest rejected entities with the same filters except view and decision.
       parameters:
         - $ref: '#/components/parameters/ItemView'
         - $ref: '#/components/parameters/ItemFields'
@@ -1726,6 +1728,12 @@ paths:
           $ref: '#/components/responses/PlatformError'
         '422':
           $ref: '#/components/responses/PlatformError'
+        '429':
+          description: Both binary export slots are occupied (EXPORT_BUSY). Retry later.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /items/{itemId}:
@@ -1806,13 +1814,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '403':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /collectors/{collectorId}/sinks/{sinkId}:
     put:
       operationId: updateSink
       summary: Partially update a sink; every update bumps its version.
-      description: Omitted fields keep their stored values; an omitted secret keeps the stored credential.
+      description: Omitted fields keep their stored values. A storage sink requires an administrator session. Disabling it with only enabled=false skips target validation.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/SinkId'
@@ -1845,11 +1857,15 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '403':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
     delete:
       operationId: deleteSink
-      summary: Remove an output sink.
+      summary: Remove an output sink. Storage sinks require an administrator session.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/SinkId'
@@ -1866,6 +1882,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '403':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /collectors/{collectorId}/sinks/{sinkId}/test:
@@ -1874,7 +1894,7 @@ paths:
       summary: Enqueue a synthetic test delivery for a sink.
       description: >-
         Enqueues a delivery with a synthetic `test_` item event id and kind=test; the delivery
-        worker performs the actual HTTP call asynchronously. Returns 202 with the delivery resource.
+        worker probes the target asynchronously. Storage sinks require an administrator session. Returns 202 with the delivery resource.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/SinkId'
@@ -1899,6 +1919,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '403':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
   /collectors/{collectorId}/deliveries:
@@ -1951,7 +1975,9 @@ paths:
     post:
       operationId: redeliverDelivery
       summary: Reset a delivery to pending for another delivery attempt.
-      description: Works from delivered, failed and dead_lettered deliveries; delivering rows must wait for their lease to expire (DELIVERY_IN_FLIGHT).
+      description: >-
+        Storage sinks and run events require an administrator session, including idempotent replays.
+        Active deliveries must wait for their lease to expire (DELIVERY_IN_FLIGHT).
       parameters:
         - $ref: '#/components/parameters/DeliveryId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1977,6 +2003,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlatformError'
+        '403':
+          $ref: '#/components/responses/PlatformError'
+        '422':
+          $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
 components:
@@ -3392,6 +3422,7 @@ components:
         - KEY_MATERIAL_UNAVAILABLE
         - INVALID_CURSOR
         - EXPORT_TOO_LARGE
+        - EXPORT_BUSY
         - EVIDENCE_BUNDLE_ERROR
         - SINK_NOT_FOUND
         - USER_NOT_FOUND
@@ -5237,7 +5268,7 @@ components:
           description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
         secret:
           type: string
-          description: Write-only webhook key, PostgreSQL URI or S3 accessKey:secretKey. Required for remote storage.
+          description: Write-only webhook key, PostgreSQL URI with a non-empty password or S3 accessKey:secretKey. Required for remote storage.
           writeOnly: true
         enabled:
           type: boolean

@@ -10,7 +10,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, TextIO
@@ -2759,14 +2759,21 @@ def sink_url_error(value: Any) -> str | None:
     return None
 
 
+def require_sink_access(request, kind, *, event=""):
+    actor = request.state.auth_user
+    if kind != "webhook" or event.startswith("run:"):
+        if actor["role"] != ROLE_ADMINISTRATOR or actor.get("agentTokenId"):
+            raise RoleDenied(ADMIN_ONLY)
+
+
 def validate_sink_target(request, kind, body, current=None):
     url = body.get("url", (current or {}).get("url"))
     if kind == "webhook":
         if url_error := sink_url_error(url):
             return platform_error(request, "INVALID_URL", url_error, 400, pointer="/url")
         return None
-    if request.state.auth_user["role"] != ROLE_ADMINISTRATOR or request.state.auth_user.get("agentTokenId"):
-        raise RoleDenied(ADMIN_ONLY)
+    if current and set(body) == {"enabled"} and body["enabled"] is False:
+        return None
     try:
         storage_sinks.validate(kind, url, body.get("secret"), existing=current is not None)
     except (ValueError, OSError, psycopg.Error):
@@ -2825,6 +2832,26 @@ def iter_export_jsonl(snapshot: TextIO) -> Iterator[str]:
 
 
 EXPORT_BYTES_CAP = 256 * 1024 * 1024
+EXPORT_SLOTS = threading.BoundedSemaphore(2)
+
+
+class SnapshotDownload(StreamingResponse):
+    """Keep capacity until transfer ends, including disconnects before the first chunk."""
+
+    def __init__(self, stream, filename, media_type, resources):
+        def chunks():
+            try:
+                while chunk := stream.read(1024 * 1024):
+                    yield chunk
+            finally:
+                stream.close()
+
+        super().__init__(chunks(), media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+        self.resources = resources.pop_all()
+
+    async def __call__(self, scope, receive, send):
+        with self.resources:
+            await super().__call__(scope, receive, send)
 
 
 ITEM_VIEWS = "^(observations|entities|latest_entities|latest_accepted_entities)$"
@@ -2921,20 +2948,19 @@ def export_items(
         return platform_error(request, "COLLECTION_NOT_FOUND", "Collection 不存在", 404)
     filters["collection_id"] = collection_id
     if format in {"duckdb", "parquet"}:
-        with tempfile.TemporaryDirectory() as scratch:
+        with ExitStack() as resources:
+            if not EXPORT_SLOTS.acquire(blocking=False):
+                return platform_error(request, "EXPORT_BUSY", "Snapshot export capacity reached. Retry shortly.", 429, retryable=True)
+            resources.callback(EXPORT_SLOTS.release)
+            scratch = resources.enter_context(tempfile.TemporaryDirectory())
             path = Path(scratch) / f"extrio-items.{format}"
             try:
                 snapshots.write_snapshot(store, path, fields=fields, **filters, max_rows=EXPORT_ITEMS_CAP, max_bytes=EXPORT_BYTES_CAP)
             except snapshots.ExportTooLarge:
                 return platform_error(request, "EXPORT_TOO_LARGE", "导出范围超过单次导出上限，请缩小过滤条件后重试", 400)
-            # Open before unlinking so a disconnected download cannot strand files.
-            stream = path.open("rb")
-        return StreamingResponse(
-            iter(lambda: stream.read(1024 * 1024), b""),
-            media_type="application/vnd.apache.parquet" if format == "parquet" else "application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
-            background=BackgroundTask(stream.close),
-        )
+            stream = resources.enter_context(path.open("rb"))
+            mime = "application/vnd.apache.parquet" if format == "parquet" else "application/octet-stream"
+            return SnapshotDownload(stream, path.name, mime, resources)
     probe = store.iter_items_export(**filters, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
     snapshot = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="\n")
     count = 0
@@ -3011,12 +3037,13 @@ async def create_sink(
     body, body_error = await read_contract_body(request, required={"url"}, optional={"type", "secret", "enabled"})
     if body_error:
         return body_error
+    sink_type = str(body.get("type") or "webhook")
+    require_sink_access(request, sink_type)
+    if store.get_collector(collector_id) is None:
+        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     scope = f"POST:/collectors/{collector_id}/sinks"
     if found := replay(scope, idempotency_key, body, request):
         return found
-    if store.get_collector(collector_id) is None:
-        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    sink_type = str(body.get("type") or "webhook")
     if error := validate_sink_target(request, sink_type, body):
         return error
     enabled = body.get("enabled", True)
@@ -3050,12 +3077,13 @@ async def update_sink(
     body, body_error = await read_contract_body(request, required=set(), optional={"url", "secret", "enabled"})
     if body_error:
         return body_error
-    scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
     current = get_collector_sink(collector_id, sink_id)
     if current is None:
         return sink_not_found(request)
+    require_sink_access(request, current["type"])
+    scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
+    if found := replay(scope, idempotency_key, body, request):
+        return found
     if error := validate_sink_target(request, current["type"], body, current):
         return error
     url = body["url"].strip() if "url" in body else None
@@ -3082,19 +3110,21 @@ async def delete_sink(
         return error
     body = {"collectorId": collector_id, "sinkId": sink_id}
     scope = f"DELETE:/collectors/{collector_id}/sinks/{sink_id}"
+    current = get_collector_sink(collector_id, sink_id)
+    kind = current["type"] if current else store.deleted_sink_type(scope, idempotency_key)
+    if kind is None:
+        return sink_not_found(request)
+    require_sink_access(request, kind)
     try:
         replayed = store.idempotency_replay(scope, idempotency_key, body)
     except IdempotencyConflict:
         return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
     if replayed is not None:
         return Response(status_code=204, headers={"Idempotency-Replayed": "true"})
-    current = get_collector_sink(collector_id, sink_id)
     if current is None:
         return sink_not_found(request)
-    if current["type"] != "webhook" and request.state.auth_user["role"] != ROLE_ADMINISTRATOR:
-        raise RoleDenied(ADMIN_ONLY)
     store.delete_sink(sink_id)
-    store.remember_idempotency(scope, idempotency_key, body, 204, {})
+    store.remember_idempotency(scope, idempotency_key, body, 204, {"type": kind})
     return Response(status_code=204)
 
 
@@ -3110,15 +3140,14 @@ def test_sink(
         return error
     body = {"collectorId": collector_id, "sinkId": sink_id}
     scope = f"POST:/collectors/{collector_id}/sinks/{sink_id}/test"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
     if store.get_collector(collector_id) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     current = get_collector_sink(collector_id, sink_id)
     if current is None:
         return sink_not_found(request)
-    if current["type"] != "webhook" and request.state.auth_user["role"] != ROLE_ADMINISTRATOR:
-        raise RoleDenied(ADMIN_ONLY)
+    require_sink_access(request, current["type"])
+    if found := replay(scope, idempotency_key, body, request):
+        return found
     delivery = store.enqueue_delivery(
         collector_id=collector_id,
         sink_id=sink_id,
@@ -3159,11 +3188,15 @@ def redeliver_delivery(
         return error
     body = {"deliveryId": delivery_id}
     scope = f"POST:/deliveries/{delivery_id}/redeliver"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
     delivery = store.get_delivery(delivery_id)
     if delivery is None:
         return platform_error(request, "DELIVERY_NOT_FOUND", "Delivery 不存在", 404)
+    sink = get_collector_sink(delivery["collectorId"], delivery["sinkId"])
+    if sink is None:
+        return sink_not_found(request)
+    require_sink_access(request, sink["type"], event=delivery["itemEventId"])
+    if found := replay(scope, idempotency_key, body, request):
+        return found
     try:
         redelivered = store.redeliver_delivery(delivery_id, audit=request_audit(request))
     except ValueError:

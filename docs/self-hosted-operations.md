@@ -179,7 +179,7 @@ extrio data export --collection ID --format parquet --view latest_accepted_entit
 duckdb -readonly snapshot.duckdb 'SELECT * FROM _extrio_manifest'
 ```
 
-独立文件按主库一致性读生成，支持 `observations`、`latest_entities` 和 `latest_accepted_entities`，也可选 CSV、JSONL。默认导出包含拒收观测。每次最多 100,000 行和 256 MiB。DuckDB 的三个物理表均保留谱系列，Parquet 输出一张表。妥善限制快照和归档目录的访问权限。
+独立文件按主库一致性读生成，支持 `observations`、`latest_entities` 和 `latest_accepted_entities`，也可选 CSV、JSONL。默认导出包含拒收观测。每次最多 100,000 行和 256 MiB。每个 API 进程同时处理至多两份二进制导出，收到 429 / EXPORT_BUSY 时稍后重试。DuckDB 快照构建使用单线程，内存设置为 256 MB，可在输出临时目录溢写。DuckDB 的三个物理表均保留谱系列，Parquet 输出一张表。妥善限制快照和归档目录的访问权限。
 
 ## 存储交付与冷归档
 
@@ -187,12 +187,12 @@ duckdb -readonly snapshot.duckdb 'SELECT * FROM _extrio_manifest'
 
 | 类型 | 目标与凭据 | 运维约束 |
 | --- | --- | --- |
-| postgres_sink | `url=warehouse.extrio_`，secret 为完整 PostgreSQL URI，含登录用户、密码、主机、端口和库名 | `EXTRIO_POSTGRES_SINK_HOSTS` 为逗号分隔的 host:port，默认端口 5432。仅允许 sslmode 参数，默认 require，生产推荐 verify-full。隔离测试可显式 disable。连接 5 秒，锁等待 5 秒，语句 15 秒。使用专用账号，授予目标库 TEMP、建 schema 与目标表写入权限。 |
+| postgres_sink | `url=warehouse.extrio_`，secret 为完整 PostgreSQL URI，含登录用户、非空密码、主机、端口和库名，不使用 PGPASSWORD 或 .pgpass 补全密码 | `EXTRIO_POSTGRES_SINK_HOSTS` 为逗号分隔的 host:port，默认端口 5432。仅允许 sslmode 参数，默认 require，生产推荐 verify-full。隔离测试可显式 disable。连接 5 秒，锁等待 5 秒，语句 15 秒。使用专用账号，授予目标库 TEMP、建 schema 与目标表写入权限。 |
 | parquet_directory_sink | 相对目录，如 `warehouse/notices`，不填凭据 | `EXTRIO_EXPORT_ROOT` 指向预建的受控绝对目录。逐层拒绝符号链接、绝对子路径和父目录跳转。按 Run 原子发布不可变分区，重投核对已有内容。 |
-| duckdb_snapshot_sink | 同一目录规则，可与 Parquet 目标并用 | 按 Sink ID 原子替换独立文件，包含该来源在运行所属需求下的历史快照。 |
+| duckdb_snapshot_sink | 同一目录规则，可与 Parquet 目标并用 | 按运行时归属原子替换 `{sinkId}-{collectionId}.duckdb`，包含该来源在运行所属需求下的历史快照。 |
 | s3_parquet_sink | HTTPS 路径式桶地址及前缀，secret 为 `accessKey:secretKey` | `EXTRIO_S3_SINK_HOSTS` 为逗号分隔的精确主机名（显式端口也需匹配）。`EXTRIO_S3_SINK_REGION` 默认 us-east-1，R2 可设 auto。SigV4 PUT 使用稳定 Run 文件名，测试写入空对象 `_extrio_probe`。明文 HTTP 仅限显式列入清单的 127.0.0.1。 |
 
-允许列表是管理员的网络信任边界。仅配置可信 DNS 和主机，使用出口防火墙限制目标网段，内网地址也需显式批准。PostgreSQL 的 schema 和表前缀均须匹配 `[a-z_][a-z0-9_]{0,30}`。表前缀直接拼接 observations 与 latest_accepted_entities，前者按 _item_id 更新，后者按冻结需求、来源及实体键保留最新接收行。Webhook 仅投递接收且新增或变化的 Item，存储目标覆盖每次运行的全部决策。独立租约按同一 Delivery ID 最多尝试五次。失败进入死信后检查目标与版本并人工重投。目标修改后旧版本不能改投。存储文件沿用导出上限，超过上限需缩小运行或快照范围。
+允许列表是管理员的网络信任边界。仅配置可信 DNS 和主机，使用出口防火墙限制目标网段，内网地址也需显式批准。PostgreSQL 的 schema 和表前缀均须匹配 `[a-z_][a-z0-9_]{0,30}`。表前缀直接拼接 observations 与 latest_accepted_entities，前者按 _item_id 更新，后者按冻结需求、来源及实体键保留最新接收行。Webhook 仅投递接收且新增或变化的 Item，存储目标覆盖每次运行的全部决策。独立租约按同一 Delivery ID 最多尝试五次。除 429 外的 HTTP 4xx、无效运行与超限导出直接进入死信。检查目标与版本后，由管理员会话重投存储事件。若允许列表或目录异常，可单独停用目标以保留历史。目标修改后旧版本不能改投。存储文件沿用导出上限，超过上限需缩小运行或快照范围。
 
 冷归档须停止 API 和 Worker，使用同一实例数据库及 Artifact 配置。时间按 observedAt 判断，无时区值按实例本地时间解释。每个历史需求、来源与实体组合保留最新观测和最新接收行。无法确认历史归属的记录跳过。
 

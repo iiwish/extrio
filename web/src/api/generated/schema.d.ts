@@ -993,7 +993,7 @@ export interface paths {
         };
         /**
          * Export filtered items as CSV, JSONL, Parquet or a self-contained DuckDB database.
-         * @description The response body is streamed. The server enforces the export item cap before streaming starts; requests whose filter scope exceeds the cap are rejected with EXPORT_TOO_LARGE and no body is streamed. CSV columns are the fixed columns followed by the alphabetical union of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM. Binary formats use fixed lineage columns and extracted_json with fields projection. DuckDB contains observations, latest_entities, latest_accepted_entities and _extrio_manifest. Both row and 256 MiB byte limits apply.
+         * @description The response body is streamed. The server enforces the export item cap before streaming starts; requests whose filter scope exceeds the cap are rejected with EXPORT_TOO_LARGE and no body is streamed. CSV columns are the fixed columns followed by the alphabetical union of extractedData keys (missing values stay empty). The CSV body starts with a UTF-8 BOM. Binary formats use fixed lineage columns and extracted_json with fields projection. DuckDB contains observations, latest_entities, latest_accepted_entities and _extrio_manifest. Both row and 256 MiB byte limits apply. Each API process allows two concurrent binary exports. latestRunId identifies the latest terminal run in the exported rows, or null if none match. pendingQualityCount counts latest rejected entities with the same filters except view and decision.
          */
         get: operations["exportItems"];
         put?: never;
@@ -1048,11 +1048,11 @@ export interface paths {
         get?: never;
         /**
          * Partially update a sink; every update bumps its version.
-         * @description Omitted fields keep their stored values; an omitted secret keeps the stored credential.
+         * @description Omitted fields keep their stored values. A storage sink requires an administrator session. Disabling it with only enabled=false skips target validation.
          */
         put: operations["updateSink"];
         post?: never;
-        /** Remove an output sink. */
+        /** Remove an output sink. Storage sinks require an administrator session. */
         delete: operations["deleteSink"];
         options?: never;
         head?: never;
@@ -1070,7 +1070,7 @@ export interface paths {
         put?: never;
         /**
          * Enqueue a synthetic test delivery for a sink.
-         * @description Enqueues a delivery with a synthetic `test_` item event id and kind=test; the delivery worker performs the actual HTTP call asynchronously. Returns 202 with the delivery resource.
+         * @description Enqueues a delivery with a synthetic `test_` item event id and kind=test; the delivery worker probes the target asynchronously. Storage sinks require an administrator session. Returns 202 with the delivery resource.
          */
         post: operations["testSink"];
         delete?: never;
@@ -1124,7 +1124,7 @@ export interface paths {
         put?: never;
         /**
          * Reset a delivery to pending for another delivery attempt.
-         * @description Works from delivered, failed and dead_lettered deliveries; delivering rows must wait for their lease to expire (DELIVERY_IN_FLIGHT).
+         * @description Storage sinks and run events require an administrator session, including idempotent replays. Active deliveries must wait for their lease to expire (DELIVERY_IN_FLIGHT).
          */
         post: operations["redeliverDelivery"];
         delete?: never;
@@ -1718,7 +1718,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -2597,7 +2597,7 @@ export interface components {
             type: "webhook" | "postgres_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
             /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
             url: string;
-            /** @description Write-only webhook key, PostgreSQL URI or S3 accessKey:secretKey. Required for remote storage. */
+            /** @description Write-only webhook key, PostgreSQL URI with a non-empty password or S3 accessKey:secretKey. Required for remote storage. */
             secret?: string;
             /** @default true */
             enabled: boolean;
@@ -5378,6 +5378,15 @@ export interface operations {
             };
             404: components["responses"]["PlatformError"];
             422: components["responses"]["PlatformError"];
+            /** @description Both binary export slots are occupied (EXPORT_BUSY). Retry later. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformError"];
+                };
+            };
             default: components["responses"]["PlatformError"];
         };
     };
@@ -5477,6 +5486,8 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            403: components["responses"]["PlatformError"];
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -5518,6 +5529,7 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            403: components["responses"]["PlatformError"];
             /** @description The sink does not exist for this collector (SINK_NOT_FOUND). */
             404: {
                 headers: {
@@ -5527,6 +5539,7 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -5553,6 +5566,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            403: components["responses"]["PlatformError"];
             /** @description The sink does not exist for this collector (SINK_NOT_FOUND). */
             404: {
                 headers: {
@@ -5562,6 +5576,7 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -5592,6 +5607,7 @@ export interface operations {
                     "application/json": components["schemas"]["Delivery"];
                 };
             };
+            403: components["responses"]["PlatformError"];
             /** @description The collector or sink does not exist (COLLECTOR_NOT_FOUND / SINK_NOT_FOUND). */
             404: {
                 headers: {
@@ -5601,6 +5617,7 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };
@@ -5685,6 +5702,7 @@ export interface operations {
                     "application/json": components["schemas"]["Delivery"];
                 };
             };
+            403: components["responses"]["PlatformError"];
             /** @description The delivery does not exist (DELIVERY_NOT_FOUND). */
             404: {
                 headers: {
@@ -5703,6 +5721,7 @@ export interface operations {
                     "application/json": components["schemas"]["PlatformError"];
                 };
             };
+            422: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };

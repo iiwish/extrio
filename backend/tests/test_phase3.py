@@ -5,6 +5,8 @@ import json
 import os
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -20,7 +22,7 @@ from test_api_output import output_item, seed_items
 from test_collection_versions import client as client
 from test_item_query import seed_entity_query
 
-from extrio import analytics, app, archive, user_cli
+from extrio import analytics, app, archive, snapshots, storage_sinks, user_cli
 from extrio.auth import hash_password
 from extrio.delivery import WebhookDispatcher
 from extrio.worker import Worker
@@ -108,7 +110,7 @@ def test_local_permissions_and_atomic_redelivery(admin, monkeypatch, tmp_path, k
     if kind == "parquet_directory_sink":
         assert pq.read_table(root / "safe/data/run_old.parquet").num_rows == 205
     else:
-        with duckdb.connect(str(root / "safe/data" / (sink.json()["id"] + ".duckdb")), read_only=True) as db:
+        with duckdb.connect(str(root / "safe/data" / (sink.json()["id"] + "-" + source["collectionId"] + ".duckdb")), read_only=True) as db:
             assert db.execute("select count(*) from observations").fetchone() == (206,)
     app.store.create_user(username="engineer", display_name="E", role="engineer", password_hash=hash_password("fixture-password"))
     assert admin.post("/api/v1/auth/login", json={"username": "engineer", "password": "fixture-password"}).status_code == 200
@@ -125,7 +127,9 @@ def test_postgres_sink_upserts(admin, monkeypatch, caplog):
     remote = urlsplit(base)
     monkeypatch.setenv("EXTRIO_POSTGRES_SINK_HOSTS", f"{remote.hostname}:{remote.port or 5432}")
     schema = "sink_" + uuid.uuid4().hex[:12]
-    secret = base + "?sslmode=disable"
+    # Disposable trust-only test servers still require an explicit credential in the sink URI.
+    uri = base if remote.password else base.replace("@", ":fixture@", 1)
+    secret = uri + "?sslmode=disable"
     for url in ["bad;x.prefix", "wh.untrusted.orders", "wh.1"]:
         assert post(admin, path, type="postgres_sink", url=url, secret=secret).status_code == 422
     for forbidden in ("postgresql://user:fixture@blocked.invalid:5432/warehouse", secret + "&service=other"):
@@ -247,3 +251,228 @@ async def test_storage_failure_preserves_run_and_checkpoint(client, monkeypatch,
     (replay,) = store.claim_due_deliveries(1)
     assert replay["id"] == event["id"] and dispatcher.process(replay) == "delivered"
     assert pq.read_table(folder / (op["resourceId"] + ".parquet")).num_rows == 1
+
+
+def test_snapshot_limits_and_cleanup(admin, monkeypatch):
+    ready = threading.Barrier(3)
+    resume = threading.Event()
+    paths = []
+    streams = []
+    original = app.SnapshotDownload.__init__
+
+    def observe(self, stream, *args):
+        streams.append(stream)
+        original(self, stream, *args)
+
+    def hold(store, path, **kwargs):
+        paths.append(path)
+        path.write_bytes(b"snapshot")
+        ready.wait(timeout=10)
+        assert resume.wait(timeout=10)
+
+    monkeypatch.setattr(app.SnapshotDownload, "__init__", observe)
+    monkeypatch.setattr(snapshots, "write_snapshot", hold)
+    url = "/api/v1/items/export?format="
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        requests = [pool.submit(admin.get, url + fmt) for fmt in ("parquet", "duckdb")]
+        try:
+            ready.wait(timeout=10)
+            busy = admin.get(url + "duckdb")
+            assert busy.status_code == 429 and busy.json()["code"] == "EXPORT_BUSY" and busy.json()["retryable"]
+        finally:
+            resume.set()
+        assert [req.result().content for req in requests] == [b"snapshot", b"snapshot"]
+    assert len(streams) == 2 and all(stream.closed for stream in streams)
+    assert all(not path.parent.exists() for path in paths)
+
+
+async def test_snapshot_disconnect_releases_resources(tmp_path):
+    from starlette.requests import ClientDisconnect
+
+    path = tmp_path / "download"
+    path.write_bytes(b"chunk")
+    for disconnect in ("http.response.start", "http.response.body"):
+        slots = threading.BoundedSemaphore(1)
+        with ExitStack() as resources:
+            assert slots.acquire(blocking=False)
+            resources.callback(slots.release)
+            stream = resources.enter_context(path.open("rb"))
+            response = app.SnapshotDownload(stream, path.name, "application/octet-stream", resources)
+
+        async def send(message, disconnect=disconnect):
+            if message["type"] == disconnect:
+                raise OSError("disconnected")
+
+        with pytest.raises(ClientDisconnect):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}}, None, send)
+        assert stream.closed and slots.acquire(blocking=False)
+
+
+def test_snapshot_staging_and_memory_limits(admin, tmp_path, monkeypatch):
+    source, _ = setup()
+    connect = duckdb.connect
+    calls = []
+
+    def observe(path, *, config):
+        calls.append(config)
+        return connect(path, config=config)
+
+    monkeypatch.setattr(snapshots.duckdb, "connect", observe)
+    output = tmp_path / "portable.duckdb"
+    snapshots.write_snapshot(app.store, output, collection_id=source["collectionId"])
+    assert calls == [{"threads": 1, "memory_limit": "256MB", "temp_directory": str(tmp_path)}]
+    assert not list(tmp_path.rglob("*.stage.parquet"))
+    with pytest.raises(snapshots.ExportTooLarge):
+        snapshots.write_snapshot(app.store, tmp_path / "failed.duckdb", max_rows=1)
+    assert not list(tmp_path.rglob("*.stage.parquet"))
+
+
+def test_filtered_quality_and_latest_run(admin, tmp_path):
+    source, _ = setup()
+    active = output_item("in_progress", source["id"], "run_active", "2026-09-04 10:00", "key_in_progress")
+    active.update(sourceHost="one.example.com")
+    app.store.save_run({"id": "run_active", "collectorId": source["id"], "status": "running"})
+    app.store.save_items("run_active", [active])
+    # Fix the chronology even on a clock where all fixture runs share a millisecond.
+    with app.store.transaction() as conn:
+        for index, rid in enumerate(("run_old", "run_new", "run_other", "run_active"), 1):
+            conn.execute("UPDATE runs SET created_at=? WHERE id=?", (f"2026-01-0{index}T00:00:00Z", rid))
+    for index, (filters, latest, pending) in enumerate(
+        [
+            ({"sourceHost": "one.example.com"}, "run_new", 1),
+            ({"sourceHost": "other.example.com"}, "run_other", 0),
+            ({"q": "Changed body"}, "run_new", 1),
+            ({"q": "100%_"}, "run_old", 0),
+            ({"q": "unmatched"}, None, 0),
+            ({"runId": "run_old"}, "run_old", 0),
+            ({"runId": "run_new"}, "run_new", 1),
+            ({"runId": "run_active"}, None, 0),
+            ({"sourceHost": "one.example.com", "decision": "accepted", "view": "latest_entities"}, "run_old", 1),
+            ({"runId": "run_new", "sourceHost": "other.example.com"}, None, 0),
+        ]
+    ):
+        params = {"collectionId": source["collectionId"], "format": "duckdb", **filters}
+        response = admin.get("/api/v1/items/export", params=params)
+        assert response.status_code == 200
+        path = tmp_path / f"scope-{index}.duckdb"
+        path.write_bytes(response.content)
+        with duckdb.connect(str(path), read_only=True) as db:
+            assert db.execute("SELECT latestRunId,pendingQualityCount FROM _extrio_manifest").fetchall() == [(latest, pending)], filters
+        assert admin.get("/api/v1/items", params=filters).json()["pendingQualityCount"] == pending
+
+
+def test_pg_sink_requires_own_password(monkeypatch, tmp_path):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("EXTRIO_POSTGRES_SINK_HOSTS", "approved.test:5432")
+    monkeypatch.setenv("PGPASSWORD", "ambient-fixture")
+    monkeypatch.setenv("PGPASSFILE", str(tmp_path / "fixture"))
+    connect = MagicMock()
+    monkeypatch.setattr(storage_sinks.psycopg, "connect", connect)
+    for uri in ("postgresql://user@approved.test/db", "postgresql://user:@approved.test/db"):
+        with pytest.raises(ValueError):
+            storage_sinks.postgres("schema.prefix", uri, None)
+    connect.assert_not_called()
+    storage_sinks.postgres("schema.prefix", "postgresql://user:explicit@approved.test/db", None)
+    assert connect.call_args.kwargs["password"] == "explicit"
+    assert connect.call_args.kwargs["passfile"] == ""
+
+
+def login_engineer(admin):
+    app.store.create_user(username="member", role="engineer", display_name="Member", password_hash=hash_password("member-fixture"))
+    assert admin.post("/api/v1/auth/login", json={"username": "member", "password": "member-fixture"}).status_code == 200
+
+
+def test_storage_access_before_replay_and_disable(admin, monkeypatch, tmp_path):
+    source, path = setup()
+    monkeypatch.setenv("EXTRIO_EXPORT_ROOT", str(tmp_path))
+    keys = {"Idempotency-Key": uuid.uuid4().hex}
+    body = {"type": "parquet_directory_sink", "url": "good"}
+    sink = admin.post(path, headers=keys, json=body).json()
+    target = path + "/" + sink["id"]
+    synthetic = admin.post(target + "/test", headers=keys).json()
+    event = app.store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id="run:run_old")
+    routes = [f"/api/v1/deliveries/{row['id']}/redeliver" for row in (synthetic, event)]
+    for route in routes:
+        assert admin.post(route, headers=keys).status_code == 200
+    _, token = create(admin, role="administrator", scopes=["read:all"])
+    monkeypatch.delenv("EXTRIO_EXPORT_ROOT")
+    assert admin.put(target, json={"url": "other", "enabled": False}, headers=keys).status_code == 422
+    disabled = admin.put(target, json={"enabled": False}, headers=keys)
+    assert disabled.status_code == 200 and not disabled.json()["enabled"]
+    assert len(app.store.list_deliveries_for_collector(source["id"])) == 2
+    assert admin.put(target, json={"enabled": True}, headers={"Idempotency-Key": uuid.uuid4().hex}).status_code == 422
+    webhook = post(admin, path, url="https://example.com/hook").json()
+    ping = post(admin, path + "/" + webhook["id"] + "/test").json()
+    run_event = app.store.enqueue_delivery(collector_id=source["id"], sink_id=webhook["id"], item_event_id="run:run_old")
+    login_engineer(admin)
+    for headers in (keys, keys | token, {"Idempotency-Key": uuid.uuid4().hex}):
+        assert admin.post(path, headers=headers, json=body).status_code == 403
+        assert admin.put(target, headers=headers, json={"enabled": False}).status_code == 403
+        assert admin.delete(target, headers=headers).status_code == 403
+        assert admin.post(target + "/test", headers=headers).status_code == 403
+        for route in [*routes, f"/api/v1/deliveries/{run_event['id']}/redeliver"]:
+            assert admin.post(route, headers=headers).status_code == 403
+    assert app.store.get_delivery(event["id"])["redeliveryCount"] == 1
+    assert admin.post(f"/api/v1/deliveries/{ping['id']}/redeliver", headers=keys).status_code == 200
+    assert admin.post("/api/v1/auth/login", json={"username": "admin", "password": "fixture-admin"}).status_code == 200
+    assert admin.delete(target, headers=keys).status_code == 204
+    assert admin.delete(target, headers=keys).headers["Idempotency-Replayed"] == "true"
+    assert admin.post("/api/v1/auth/login", json={"username": "member", "password": "member-fixture"}).status_code == 200
+    assert admin.delete(target, headers=keys).status_code == 403
+    hook_target = path + "/" + webhook["id"]
+    assert admin.delete(hook_target, headers=keys).status_code == 204
+    assert admin.delete(hook_target, headers=keys).headers["Idempotency-Replayed"] == "true"
+
+
+def test_reassigned_snapshot_preserves_both_collections(admin, monkeypatch, tmp_path):
+    from test_collector_reassignment import move, target
+
+    source, path = setup()
+    monkeypatch.setenv("EXTRIO_EXPORT_ROOT", str(tmp_path))
+    sink = post(admin, path, type="duckdb_snapshot_sink", url="exports").json()
+    dispatch(source)
+    destination = target(admin)
+    moved = move(admin, source, destination)
+    assert moved.status_code == 200, moved.text
+    seed_items(app.store, source["id"], "later", [output_item("later_item", source["id"], "later", "2027-01-02 00:00", "x")])
+    dispatch(source, "later")
+    old = next(row for row in app.store.list_deliveries_for_collector(source["id"]) if row["itemEventId"] == "run:run_old")
+    app.store.redeliver_delivery(old["id"])
+    assert WebhookDispatcher(app.store, app.credential_cipher).process(app.store.claim_due_deliveries(1)[0]) == "delivered"
+    for cid, n in [(source["collectionId"], 206), (destination["id"], 1)]:
+        with duckdb.connect(str(tmp_path / "exports" / f"{sink['id']}-{cid}.duckdb"), read_only=True) as db:
+            assert db.execute("SELECT collectionId,rowCount FROM _extrio_manifest").fetchall() == [(cid, n)]
+
+
+def test_storage_failure_classification(admin, monkeypatch, caplog):
+    source, path = setup()
+    monkeypatch.setenv("EXTRIO_S3_SINK_HOSTS", "objects.test")
+    sink = post(admin, path, type="s3_parquet_sink", url="https://objects.test/bucket", secret="KEY:fixture").json()
+    dispatcher = WebhookDispatcher(app.store, app.credential_cipher)
+    for rid, code, expected in [
+        ("missing", None, "dead_lettered"),
+        ("run_old", 403, "dead_lettered"),
+        ("run_new", 429, "retry_scheduled"),
+        ("run_new", 503, "retry_scheduled"),
+        ("run_old", None, "dead_lettered"),
+    ]:
+
+        def fail(*args, code=code):
+            if code is None:
+                raise snapshots.ExportTooLarge
+            req = httpx.Request("PUT", "https://objects.test/bucket")
+            raise httpx.HTTPStatusError("private-error-body", request=req, response=httpx.Response(code, request=req))
+
+        monkeypatch.setattr(storage_sinks, "upload", fail)
+        delivery = app.store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id="run:" + rid)
+        if delivery["status"] != "pending":
+            app.store.redeliver_delivery(delivery["id"])
+        event = app.store.claim_due_deliveries(1)[0]
+        assert dispatcher.process(event) == expected
+        updated = app.store.get_delivery(event["id"])
+        assert updated["lastStatusCode"] == code
+        attempt = app.store.list_delivery_attempts(event["id"])[-1]
+        assert attempt["statusCode"] == code and "private-error-body" not in str(attempt) + caplog.text
+        if code is None:
+            assert attempt["error"] == ("InvalidRun" if rid == "missing" else "ExportTooLarge")

@@ -19,6 +19,7 @@
     "parquet": "Export Parquet",
     "jsonl": "Export JSONL",
     "exporting": "Exporting…",
+    "busy": "Snapshot exports are busy. Try again shortly.",
     "tooLarge": "The export exceeds the item cap. Narrow the filters and retry.",
     "failed": "Export failed: {{message}}"
   },

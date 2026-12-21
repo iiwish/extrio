@@ -108,7 +108,9 @@ export function ItemsPage() {
           <AlertDescription>
             {exportMutation.error instanceof ApiRequestError && exportMutation.error.code === 'EXPORT_TOO_LARGE'
               ? t('export.tooLarge')
-              : t('export.failed', { message: exportMutation.error.message })}
+              : exportMutation.error instanceof ApiRequestError && exportMutation.error.code === 'EXPORT_BUSY'
+                ? t('export.busy')
+                : t('export.failed', { message: exportMutation.error.message })}
           </AlertDescription>
         </Alert>
       )}
