@@ -67,15 +67,21 @@ def test_production_defaults_are_safe(monkeypatch) -> None:
 
 def test_worker_concurrency_and_pool_defaults() -> None:
     settings = Settings(_env_file=None)
-    assert settings.worker_concurrency == 4
+    assert (settings.http_slots, settings.browser_slots, settings.ai_slots) == (8, 2, 2)
+    assert Settings(worker_concurrency=5).http_slots == 5
+    assert Settings(worker_concurrency=5, http_slots=7).http_slots == 7
     assert settings.delivery_batch_limit == 8
-    assert (settings.database_pool_min_size, settings.database_pool_max_size) == (1, 12)
+    assert (settings.database_pool_min_size, settings.database_pool_max_size) == (1, 28)
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
         {"worker_concurrency": 0},
+        {"http_slots": 33},
+        {"browser_slots": 9},
+        {"ai_slots": 17},
+        {"default_host_max_rps": 0},
         {"delivery_batch_limit": 0},
         {"worker_concurrency": 33},
         {"database_pool_max_size": 0},
@@ -90,7 +96,7 @@ def test_worker_concurrency_and_pool_bounds_fail_closed(overrides) -> None:
 
 @pytest.mark.parametrize("concurrency", [1, 4, 32])
 def test_postgres_worker_pool_reserves_heartbeat_capacity(concurrency):
-    minimum = 2 * concurrency + 4
+    minimum = 2 * (concurrency + 2 + 2) + 4
     Settings(worker_concurrency=concurrency, database_pool_max_size=minimum).validate_worker_pool()
     with pytest.raises(ValueError, match=f"EXTRIO_DATABASE_POOL_MAX_SIZE must be at least {minimum}"):
         Settings(worker_concurrency=concurrency, database_pool_max_size=minimum - 1).validate_worker_pool()

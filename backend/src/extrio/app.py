@@ -26,6 +26,7 @@ from extrio.instance_guard import instance_lock
 from extrio.integrity import (
     LocalEd25519Signer,
 )
+from extrio.network_controls import NetworkError
 from extrio.routes import dependencies
 from extrio.routes.access_profiles import router as access_profiles_router
 from extrio.routes.analytics import router as analytics_router
@@ -38,6 +39,7 @@ from extrio.routes.items import export_csv_row as export_csv_row
 from extrio.routes.items import router as items_router
 from extrio.routes.operations import router as operations_router
 from extrio.routes.proposals import router as proposals_router
+from extrio.routes.proxy_pools import router as proxy_pools_router
 from extrio.routes.publishing import next_rule_version_id as next_rule_version_id
 from extrio.routes.publishing import persist_published_rule
 from extrio.routes.publishing import verified_run_integrity as verified_run_integrity
@@ -152,7 +154,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
     expose_headers=["Location", "Retry-After", "X-Request-ID", "Idempotency-Replayed"],
 )
@@ -253,6 +255,20 @@ async def access_denied(request: Request, exc: AccessDenied):
     return platform_error(request, exc.code, "当前身份无权执行该操作或访问该资源", 403)
 
 
+@app.exception_handler(NetworkError)
+async def network_error(request: Request, exc: NetworkError):
+    messages = {
+        "NETWORK_DATABASE_CAPACITY": "数据库连接池容量不足，请降低并发槽位或调整连接池上限",
+        "PROXY_ADDRESS_BLOCKED": "代理主机地址不可用或不在允许范围内",
+        "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT": "绑定访问档案的来源仅支持直连或指定静态代理节点",
+        "PROXY_UNAVAILABLE": "没有可用代理节点",
+        "PROXY_NOT_FOUND": "代理池或节点不存在",
+        "PROXY_IN_USE": "请先解除来源绑定",
+        "PROXY_AUTH_REQUIRED": "修改代理地址时请重新提供或清除凭据",
+    }
+    return platform_error(request, exc.code, messages.get(exc.code, "网络配置无效"), exc.status)
+
+
 @app.exception_handler(profiles.ProfileError)
 async def profile_error(request: Request, exc: profiles.ProfileError):
     messages = {
@@ -299,6 +315,7 @@ async def proposal_error(request: Request, exc: proposals.Error):
 
 
 dependencies.services = sys.modules[__name__]
+app.include_router(proxy_pools_router)
 app.include_router(settings_router)
 app.include_router(auth_router)
 app.include_router(system_router)

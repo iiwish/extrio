@@ -16,6 +16,7 @@ from extrio.harvest import build_candidate
 from extrio.runtime import CrawleeRuntime
 from extrio.source_clients import SourceHttpClient
 from extrio.worker import Worker
+from extrio.worker_slots import WorkerSlots
 
 
 def loop_worker(jobs, *, concurrency, process, fail=None):
@@ -23,6 +24,7 @@ def loop_worker(jobs, *, concurrency, process, fail=None):
     worker.settings = SimpleNamespace(worker_concurrency=concurrency, worker_poll_seconds=0.01, worker_lease_seconds=60)
     worker.store = SimpleNamespace(describe_target=lambda: "test")
     worker.stop_event = asyncio.Event()
+    worker.slots = WorkerSlots(SimpleNamespace(httpSlots=worker.settings.worker_concurrency, browserSlots=0, aiSlots=0))
     pending = list(jobs)
     lock = threading.Lock()
 
@@ -165,6 +167,7 @@ async def test_concurrent_runs_commit_through_their_own_fences(client):
     worker.contracts = app_module.contracts
     worker.runtime = Runtime()
     worker.stop_event = asyncio.Event()
+    worker.slots = WorkerSlots(SimpleNamespace(httpSlots=worker.settings.worker_concurrency, browserSlots=0, aiSlots=0))
     serving = asyncio.create_task(worker._serve_jobs())
     for _ in range(500):
         statuses = [store.get_operation(operation["id"])["status"] for _, operation in queued]
@@ -237,6 +240,7 @@ async def test_stop_during_claim_refunds_job_without_dispatch(client):
     worker.store = app_module.store
     worker.settings = SimpleNamespace(worker_concurrency=1, worker_poll_seconds=0.01, worker_lease_seconds=60)
     worker.stop_event = asyncio.Event()
+    worker.slots = WorkerSlots(SimpleNamespace(httpSlots=worker.settings.worker_concurrency, browserSlots=0, aiSlots=0))
     loop = asyncio.get_running_loop()
 
     def claim():

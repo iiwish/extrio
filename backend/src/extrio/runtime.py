@@ -117,7 +117,9 @@ class CrawleeRuntime:
         query[str(pagination["parameter"])] = str(int(pagination["start"]) + page_index * int(pagination["step"]))
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
-    async def run(self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback, *, credentials=None) -> RunResult:
+    async def run(
+        self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback, *, credentials=None, egress=None
+    ) -> RunResult:
         spec = collector["candidate"]["gatherSpec"]
         validate_resolution(spec)
         if bool(spec["sourceContext"].get("accessProfileRef")) != bool(credentials):
@@ -135,7 +137,7 @@ class CrawleeRuntime:
         rate_limit = spec["sourceContext"].get("rateLimit", {})
         network = SourceNetwork(
             set(spec["sourceContext"]["allowedHosts"]),
-            credentials=credentials,
+            credentials=credentials, egress=egress,
             allow_localhost=get_settings().allow_http_localhost,
             allow_http=self.allow_http(),
             max_redirects=int(request_policy.get("maxRedirects", 5)),
@@ -181,7 +183,7 @@ class CrawleeRuntime:
             raise
         finally:
             _network.reset(token)
-            network.close()
+            await network.aclose()
 
     async def _run(self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback, evidence: LocalEvidence,
                    metrics: dict[str, int] | None = None) -> RunResult:

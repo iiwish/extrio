@@ -410,6 +410,7 @@ def test_initialize_records_baseline_migration_and_replays_idempotently(tmp_path
         "018_agent_token_governance",
         "019_access_profiles",
         "020_items_hot_columns_and_entity_current",
+        "021_network_controls",
     ]
 
 

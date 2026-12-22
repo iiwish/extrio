@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.20.0
+  version: 1.21.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -9,6 +9,143 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /proxy-pools:
+    get:
+      operationId: listProxyPools
+      description: Administrator or engineer session.
+      responses:
+        '200':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProxyPoolList'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    post:
+      operationId: createProxyPool
+      description: Administrator session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProxyPoolInput'}
+      responses:
+        '201':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProxyPool'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /proxy-pools/{pool_id}:
+    patch:
+      operationId: updateProxyPool
+      description: Administrator session.
+      parameters:
+        - {name: pool_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProxyPoolPatch'}
+      responses:
+        '200':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProxyPool'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    delete:
+      operationId: deleteProxyPool
+      description: Administrator session.
+      parameters:
+        - {name: pool_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '204':
+          description: Deleted.
+        default: {$ref: '#/components/responses/PlatformError'}
+  /proxy-pools/{pool_id}/endpoints:
+    post:
+      operationId: createProxyEndpoint
+      description: Administrator session.
+      parameters:
+        - {name: pool_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProxyEndpointInput'}
+      responses:
+        '201':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProxyEndpoint'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /proxy-endpoints/{endpoint_id}:
+    patch:
+      operationId: updateProxyEndpoint
+      description: Administrator session.
+      parameters:
+        - {name: endpoint_id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProxyEndpointPatch'}
+      responses:
+        '200':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProxyEndpoint'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    delete:
+      operationId: deleteProxyEndpoint
+      description: Administrator session.
+      parameters:
+        - {name: endpoint_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '204':
+          description: Deleted.
+        default: {$ref: '#/components/responses/PlatformError'}
+  /proxy-endpoints/{endpoint_id}/test:
+    post:
+      operationId: testProxyEndpoint
+      description: Administrator session. TCP/TLS connectivity only. Inspect state and lastErrorCode.
+      parameters:
+        - {name: endpoint_id, in: path, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProxyEndpoint'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /settings/network:
+    get:
+      operationId: getNetworkSettings
+      description: Administrator or engineer session.
+      responses:
+        '200':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NetworkSettings'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    put:
+      operationId: updateNetworkSettings
+      description: Administrator session.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NetworkSettings'}
+      responses:
+        '200':
+          description: Network configuration without credentials.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NetworkSettings'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /access-profiles:
     get:
       operationId: listAccessProfiles
@@ -2328,6 +2465,137 @@ components:
           schema:
             $ref: '#/components/schemas/PlatformError'
   schemas:
+    NetworkSettings:
+      type: object
+      additionalProperties: false
+      required: [httpSlots, browserSlots, aiSlots, defaultHostMaxConcurrency, defaultHostMaxRps]
+      properties:
+        httpSlots: {type: integer, minimum: 1, maximum: 32, default: 8}
+        browserSlots: {type: integer, minimum: 1, maximum: 8, default: 2}
+        aiSlots: {type: integer, minimum: 1, maximum: 16, default: 2}
+        defaultHostMaxConcurrency: {type: integer, minimum: 1, maximum: 32, default: 4}
+        defaultHostMaxRps: {type: number, exclusiveMinimum: 0, maximum: 32, default: 4}
+    WorkerSlot:
+      type: object
+      additionalProperties: false
+      required: [used, limit]
+      properties:
+        used: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 0}
+    ProxyPoolList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/ProxyPool'}}
+    ProxyPoolPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120, pattern: '\S'}
+        mode: {enum: [tunnel, static_pool]}
+        enabled: {type: boolean, default: true}
+        defaultRpsPerEgress: {type: number, exclusiveMinimum: 0, maximum: 32, default: 2}
+        maxConcurrencyPerEgress: {type: integer, minimum: 1, maximum: 32, default: 2}
+        stickyTtlSeconds: {type: integer, minimum: 0, maximum: 86400, default: 300}
+    ProxyPoolInput:
+      allOf:
+        - {$ref: '#/components/schemas/ProxyPoolPatch'}
+        - {type: object, required: [name, mode]}
+    ProxyPool:
+      type: object
+      additionalProperties: false
+      required: [id, name, mode, enabled, defaultRpsPerEgress, maxConcurrencyPerEgress, stickyTtlSeconds, createdAt, updatedAt, endpoints]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        mode: {enum: [tunnel, static_pool]}
+        enabled: {type: boolean}
+        defaultRpsPerEgress: {type: number}
+        maxConcurrencyPerEgress: {type: integer}
+        stickyTtlSeconds: {type: integer}
+        createdAt: {type: string}
+        updatedAt: {type: string}
+        endpoints: {type: array, items: {$ref: '#/components/schemas/ProxyEndpoint'}}
+    ProxyEndpointPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        scheme: {enum: [http, https, socks5]}
+        host: {type: string, minLength: 1, maxLength: 253, pattern: '^[a-zA-Z0-9.:-]+$'}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        enabled: {type: boolean, default: true}
+        regionTag: {type: [string, 'null'], maxLength: 64}
+        auth:
+          description: Omit to retain, set null to clear. Changing address requires explicit replacement or removal.
+          writeOnly: true
+          type: [object, 'null']
+          additionalProperties: false
+          required: [username, password]
+          properties:
+            username: {type: string, minLength: 1, maxLength: 255, pattern: '^[ -9;-~]+$', writeOnly: true}
+            password: {type: string, minLength: 1, maxLength: 255, pattern: '^[ -~]+$', writeOnly: true}
+    ProxyEndpointInput:
+      allOf:
+        - {$ref: '#/components/schemas/ProxyEndpointPatch'}
+        - {type: object, required: [scheme, host, port]}
+    ProxyEndpoint:
+      type: object
+      additionalProperties: false
+      required: [id, poolId, scheme, host, port, regionTag, hasAuth, state, cooldownUntil, consecutiveTransportErrors, lastCheckedAt, lastErrorCode, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        poolId: {type: string}
+        scheme: {enum: [http, https, socks5]}
+        host: {type: string}
+        port: {type: integer}
+        regionTag: {type: [string, 'null']}
+        hasAuth: {type: boolean}
+        state: {enum: [healthy, degraded, tripped, disabled]}
+        cooldownUntil: {type: [string, 'null']}
+        consecutiveTransportErrors: {type: integer, minimum: 0}
+        lastCheckedAt: {type: [string, 'null']}
+        lastErrorCode: {type: [string, 'null']}
+        createdAt: {type: string}
+        updatedAt: {type: string}
+    EgressPolicy:
+      description: Administrator or engineer session. A bound access profile requires direct access or one static endpoint.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [mode]
+          properties:
+            mode: {const: direct}
+        - type: object
+          additionalProperties: false
+          required: [mode, poolId]
+          properties:
+            mode: {const: pool}
+            poolId: {type: string, minLength: 1, maxLength: 128}
+        - type: object
+          additionalProperties: false
+          required: [mode, endpointId]
+          properties:
+            mode: {const: endpoint}
+            endpointId: {type: string, minLength: 1, maxLength: 128}
+    RateLimitOverride:
+      type: [object, 'null']
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        maxConcurrency: {type: integer, minimum: 1, maximum: 32}
+        requestsPerSecond: {type: number, exclusiveMinimum: 0, maximum: 32}
+    EgressSummary:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: {enum: [direct, pool, endpoint]}
+        poolId: {type: string}
+        endpointId: {type: string}
+        regionTag: {type: [string, 'null']}
     ProfileBinding:
       type: object
       additionalProperties: false
@@ -2413,6 +2681,22 @@ components:
       additionalProperties: false
       required: [ready, reason, liveWorkers, mismatchedWorkers, workers, queue, heartbeatMaxAgeSeconds, checkedAt]
       properties:
+        slots:
+          description: Combined limits and usage reported by live workers. Administrator or engineer only.
+          type: object
+          additionalProperties: false
+          required: [http, browser, ai]
+          properties:
+            http: {$ref: '#/components/schemas/WorkerSlot'}
+            browser: {$ref: '#/components/schemas/WorkerSlot'}
+            ai: {$ref: '#/components/schemas/WorkerSlot'}
+        proxyHealth:
+          type: object
+          additionalProperties: false
+          required: [degraded, tripped]
+          properties:
+            degraded: {type: integer, minimum: 0}
+            tripped: {type: integer, minimum: 0}
         ready:
           type: boolean
         reason:
@@ -4524,6 +4808,8 @@ components:
         - type: object
           required: [candidate, previewItems, reviewDecisions, collectionPolicy, checkpoint, schedule]
           properties:
+            egressPolicy: {$ref: '#/components/schemas/EgressPolicy'}
+            rateLimitOverride: {$ref: '#/components/schemas/RateLimitOverride'}
             activeRule: {type: object}
             collectionFields:
               type: array
@@ -4599,6 +4885,8 @@ components:
       additionalProperties: false
       required: [name, sourceUrl, intent]
       properties:
+        egressPolicy: {$ref: '#/components/schemas/EgressPolicy'}
+        rateLimitOverride: {$ref: '#/components/schemas/RateLimitOverride'}
         accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
         collectionId:
           type: string
@@ -4627,6 +4915,8 @@ components:
       additionalProperties: false
       required: [name, sourceUrl, intent, managementRevision]
       properties:
+        egressPolicy: {$ref: '#/components/schemas/EgressPolicy'}
+        rateLimitOverride: {$ref: '#/components/schemas/RateLimitOverride'}
         managementRevision:
           type: integer
           minimum: 0
@@ -5177,6 +5467,7 @@ components:
       additionalProperties: false
       required: [id, operationId, collectorId, collectorName, collectionMode, status, startedAt, startedAtIso, duration, acceptedCount, rejectedCount, pagesFetched, listPagesFetched, detailUrlsDiscovered, detailPagesFetched, recordsOutsideWindow, duplicateDetailUrls, newItems, updatedItems, unchangedItems, paginationStopReason, ruleVersion, ruleDigest, ruleAttestationId, signingKeyId, trustRevision, integrityStatus, policyContextStatus, policyVersion, policyDigest, executionMode, windowStart, checkpointBefore, checkpointAfter, artifactMode, summary, recoveryAction, items]
       properties:
+        egressSummary: {$ref: '#/components/schemas/EgressSummary'}
         accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
         redacted: {type: boolean}
         actorType: {const: agent}

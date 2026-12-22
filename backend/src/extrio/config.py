@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     database_auto_migrate: bool = False
     # PostgreSQL connection pool per process (API, Worker). Ignored on SQLite.
     database_pool_min_size: int = Field(1, ge=0, le=100)
-    database_pool_max_size: int = Field(12, ge=1, le=100)
+    database_pool_max_size: int = Field(28, ge=1, le=100)
     database_pool_timeout_seconds: float = Field(30.0, gt=0, le=600)
     artifact_path: Path = Path("data/artifacts")
     signing_private_key_path: Path = Path("data/keys/dev-rule-signing-key.pem")
@@ -36,7 +36,13 @@ class Settings(BaseSettings):
     seed_demo: bool = False
     worker_poll_seconds: float = 0.25
     worker_lease_seconds: int = Field(120, ge=1)
-    worker_concurrency: int = Field(4, ge=1, le=32)
+    worker_concurrency: int | None = Field(None, ge=1, le=32)
+    http_slots: int = Field(8, ge=1, le=32)
+    browser_slots: int = Field(2, ge=1, le=8)
+    ai_slots: int = Field(2, ge=1, le=16)
+    default_host_max_concurrency: int = Field(4, ge=1, le=32)
+    default_host_max_rps: float = Field(4, gt=0, le=32)
+    proxy_host_allowlist: str = ""
     delivery_batch_limit: int = Field(8, ge=1, le=100)
     schedule_poll_seconds: float = 30.0
     auth_enabled: bool = True
@@ -53,6 +59,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def configure_postgres(self) -> "Settings":
+        if self.worker_concurrency is not None and "http_slots" not in self.model_fields_set:
+            self.http_slots = self.worker_concurrency
         if self.database_pool_min_size > self.database_pool_max_size:
             raise ValueError("EXTRIO_DATABASE_POOL_MIN_SIZE must not exceed EXTRIO_DATABASE_POOL_MAX_SIZE")
         if not self.database_from_pg_env:
@@ -74,14 +82,16 @@ class Settings(BaseSettings):
         self.database_url = f"postgresql://{user}:{password}@{host}:{port}/{database}"
         return self
 
-    def validate_worker_pool(self) -> None:
+    def validate_worker_pool(self, network=None) -> None:
         # Job execution and renewal can overlap. Reserve capacity for the
         # heartbeat, claiming, outbox and analytics even at peak concurrency.
-        minimum = 2 * self.worker_concurrency + 4
+        total = (network.httpSlots + network.browserSlots + network.aiSlots if network
+                 else self.http_slots + self.browser_slots + self.ai_slots)
+        minimum = 2 * total + 4
         if self.database_pool_max_size < minimum:
             raise ValueError(
                 f"EXTRIO_DATABASE_POOL_MAX_SIZE must be at least {minimum} for "
-                f"EXTRIO_WORKER_CONCURRENCY={self.worker_concurrency}"
+                f"{total} worker slots"
             )
 
     @property

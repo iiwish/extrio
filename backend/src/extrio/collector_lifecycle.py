@@ -205,6 +205,8 @@ def invalidate_execution(store, connection, source):
 
 
 def definition_command(store, collector_id, body, key, audit, normalized):
+    from extrio import network_controls as network
+
     scope = f"PATCH:/collectors/{collector_id}"
     with store.transaction() as connection:
         if found := receipt(store, connection, scope, key, body):
@@ -229,10 +231,15 @@ def definition_command(store, collector_id, body, key, audit, normalized):
             raise LifecycleError("SOURCE_ALREADY_EXISTS")
         if any(source[k] != normalized[k] for k in ("intent", "sourceUrl")):
             invalidate_execution(store, connection, source)
+        config = (
+            network.save_routing(store, connection, source, body)
+            if network.ROUTING_KEYS.intersection(body)
+            else network.routing(store, connection, collector_id)
+        )
         source.update(normalized, updatedAt=utc_now())
         store.save_collector(source, connection, management_write=True)
         return finish_command(
-            store, connection, scope, key, body, source, 200, audit, "collector", collector_id, "collector.definition_updated"
+            store, connection, scope, key, body, source | config, 200, audit, "collector", collector_id, "collector.definition_updated"
         )
 
 

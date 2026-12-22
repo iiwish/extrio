@@ -55,12 +55,14 @@ class WorkerHeartbeat:
         self.id = uuid.uuid4().hex
         self.started_at = utc_now()
 
-    def pulse(self):
+    def pulse(self, slots=None):
         with self.store.transaction() as connection:
             connection.execute(
-                "INSERT INTO worker_instances(id, deployment_digest, started_at, last_seen, status) VALUES(?, ?, ?, ?, 'running') "
-                "ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen, status='running'",
-                (self.id, self.digest, self.started_at, utc_now()),
+                "INSERT INTO worker_instances(id, deployment_digest, started_at, last_seen, status, slots_json) "
+                "VALUES(?, ?, ?, ?, 'running', ?) "
+                "ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen, status='running', "
+                "slots_json=excluded.slots_json",
+                (self.id, self.digest, self.started_at, utc_now(), self.store.dialect.json_param(slots) if slots else None),
             )
             cutoff = (datetime.now(UTC) - timedelta(days=7)).isoformat().replace("+00:00", "Z")
             connection.execute("DELETE FROM worker_instances WHERE last_seen<?", (cutoff,))
@@ -96,8 +98,12 @@ def runtime_status(store, digest, settings=None):
     cutoff = (now - timedelta(seconds=STALE_SECONDS)).isoformat().replace("+00:00", "Z")
     with store.connect() as connection:
         rows = connection.execute(
-            "SELECT id, deployment_digest, last_seen FROM worker_instances WHERE status='running' AND last_seen>=? ORDER BY last_seen DESC",
+            "SELECT id, deployment_digest, last_seen, slots_json FROM worker_instances "
+            "WHERE status='running' AND last_seen>=? ORDER BY last_seen DESC",
             (cutoff,),
+        ).fetchall()
+        counts = connection.execute(
+            "SELECT state,COUNT(*) AS n FROM proxy_endpoints WHERE state IN ('tripped','degraded') GROUP BY state"
         ).fetchall()
         jobs = connection.execute(
             "SELECT status, COUNT(*) AS count FROM jobs WHERE status IN ('queued', 'processing') GROUP BY status"
@@ -105,6 +111,13 @@ def runtime_status(store, digest, settings=None):
         oldest = connection.execute(
             "SELECT MIN(available_at) AS oldest FROM jobs WHERE status='queued' AND available_at<=?", (utc_now(),)
         ).fetchone()["oldest"]
+    health = {row["state"]: row["n"] for row in counts}
+    slots = {k: {"used": 0, "limit": 0} for k in ("http", "browser", "ai")}
+    for row in rows:
+        if row["slots_json"]:
+            for key, entry in store.dialect.decode_json(row["slots_json"]).items():
+                for field in ("used", "limit"):
+                    slots[key][field] += entry[field]
     job_counts = {row["status"]: row["count"] for row in jobs}
     age = max(0, int((now - datetime.fromisoformat(oldest.replace("Z", "+00:00"))).total_seconds())) if oldest else 0
     mismatched = sum(row["deployment_digest"] != digest for row in rows)
@@ -114,6 +127,8 @@ def runtime_status(store, digest, settings=None):
         reason = materials["reason"] or reason
     return {
         "ready": reason is None,
+        "slots": slots,
+        "proxyHealth": {"degraded": health.get("degraded", 0), "tripped": health.get("tripped", 0)},
         "reason": reason,
         "liveWorkers": len(rows),
         "mismatchedWorkers": mismatched,

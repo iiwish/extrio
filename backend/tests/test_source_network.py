@@ -61,8 +61,8 @@ async def test_bad_ecpoint_retries_once_with_verified_tls_and_same_pinned_target
         assert request.headers["host"] == "example.test"
         assert request.extensions["sni_hostname"] == "example.test"
     await network.fetch("https://example.test/next")
-    assert len(clients) == 3
-    assert clients[2]["verify"] is context
+    assert len(clients) == 2
+    assert clients[1]["verify"] is context
     await network.fetch("https://other.test/")
     assert clients[-1]["verify"] is True
     fresh_network = SourceNetwork({"example.test"}, transport=httpx.MockTransport(respond))
@@ -339,7 +339,8 @@ async def test_host_gate_policy_is_released_when_a_run_closes(public_dns):
     began = time.monotonic()
     await asyncio.gather(*(relaxed.fetch(f"https://example.test/{index}") for index in range(3)))
     relaxed.close()
-    assert time.monotonic() - began < 0.4
+    # Include the previous start. Three more at 4 RPS take 0.75s vs 1.5s under the stale policy.
+    assert 0.65 <= time.monotonic() - began < 1.2
 
 
 @pytest.mark.asyncio
@@ -356,10 +357,10 @@ async def test_concurrent_runs_on_different_hosts_do_not_throttle_each_other(pub
     async with slow, fast:
         began = time.monotonic()
         slow_task = asyncio.create_task(crawl(slow, "slow.test", 2))
-        await crawl(fast, "fast.test", 5)
+        await crawl(fast, "fast.test", 3)
         fast_elapsed = time.monotonic() - began
         await slow_task
-    assert fast_elapsed < 0.5
+    assert 0.45 <= fast_elapsed < 0.9
     slow_times = [at for host, at in starts if host == "slow.test"]
     assert slow_times[1] - slow_times[0] >= 0.9
 

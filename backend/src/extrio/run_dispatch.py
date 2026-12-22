@@ -9,6 +9,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from extrio import access_profiles as profiles
+from extrio import network_controls as network
 from extrio.bounded_recovery import lock_control, tick
 from extrio.collection_workflows import lock_collector
 from extrio.collector_lifecycle import LifecycleError, source_execution_digest
@@ -18,6 +19,12 @@ from extrio.store import Store, payload_hash, stable_id, utc_now
 from extrio.store_dialect import DialectConnection
 
 logger = logging.getLogger(__name__)
+
+
+def run_slot(spec):
+    if "browser" in (spec["sourceContext"].get("transport"), (spec["collect"].get("detail") or {}).get("transport")):
+        return "browser"
+    return "http"
 
 
 class RunStartError(RuntimeError):
@@ -148,6 +155,12 @@ class RunDispatcher:
             integrity = self.verified_run_integrity(collector, connection)
         except IntegrityError as exc:
             raise RunStartError(exc.code, str(exc)) from exc
+        try:
+            config, endpoints = network.plan(
+                store, collector_id, bool(integrity.get("accessProfileRef") or profiles.collector_ref(collector)), connection
+            )
+        except network.NetworkError as exc:
+            raise RunStartError(exc.code, "请检查来源出口策略及代理可用性。") from None
         if store.has_active_run(collector_id, connection):
             raise RunStartError("RUN_ALREADY_ACTIVE", "Collector 已有进行中的 Run")
         collector = store.ensure_collection_policy(collector_id, connection)
@@ -193,6 +206,7 @@ class RunDispatcher:
             "collectorId": collector_id,
             "collectorName": collector["name"],
             "collectionMode": collector["candidate"]["mode"],
+            "egressSummary": network.summary(config["egressPolicy"]["mode"], endpoints[0] if endpoints else None),
             "status": "queued",
             "startedAt": utc_now(),
             "duration": "—",
@@ -250,6 +264,7 @@ class RunDispatcher:
                 "collectorId": collector_id,
                 "runId": run_id,
                 "integrity": integrity,
+                "slot": run_slot(collector["candidate"]["gatherSpec"]),
                 "policyVersionId": policy["id"],
                 "policyDigest": policy["digest"],
                 "checkpointBefore": checkpoint_before,

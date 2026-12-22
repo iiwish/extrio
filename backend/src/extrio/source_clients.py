@@ -13,6 +13,7 @@ from playwright.async_api import async_playwright
 
 from extrio.access_profiles import AuthExpired, ProfileError, origin
 from extrio.source_network import SourceNetwork, SourceNetworkError, SourceResponse
+from extrio.worker_slots import browser_stage
 
 logger = logging.getLogger(__name__)
 
@@ -93,9 +94,19 @@ class RestrictedBrowser:
         self.playwright = None
         self.browser = None
         self.server = None
+        self._stage = None
         self.contexts: set[Any] = set()
 
     async def __aenter__(self):
+        self._stage = browser_stage()
+        await self._stage.__aenter__()
+        try:
+            return await self._launch()
+        except BaseException:
+            await self.__aexit__(None, None, None)
+            raise
+
+    async def _launch(self):
         async def deny_connection(_reader, writer):
             writer.close()
             await writer.wait_closed()
@@ -104,20 +115,16 @@ class RestrictedBrowser:
         # service-worker traffic) cannot bypass the guard via Chromium's stack.
         self.server = await asyncio.start_server(deny_connection, "127.0.0.1", 0)
         port = self.server.sockets[0].getsockname()[1]
-        try:
-            self.playwright = await async_playwright().start()
-            self.browser = await self.playwright.chromium.launch(
-                headless=True, proxy={"server": f"http://127.0.0.1:{port}"},
-                args=[
-                    "--proxy-bypass-list=<-loopback>",
-                    "--disable-quic",
-                    "--disable-background-networking",
-                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                ],
-            )
-        except BaseException:
-            await self.__aexit__(None, None, None)
-            raise
+        self.playwright = await async_playwright().start()
+        self.browser = await self.playwright.chromium.launch(
+            headless=True, proxy={"server": f"http://127.0.0.1:{port}"},
+            args=[
+                "--proxy-bypass-list=<-loopback>",
+                "--disable-quic",
+                "--disable-background-networking",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ],
+        )
         return self
 
     async def __aexit__(self, *args):
@@ -129,9 +136,13 @@ class RestrictedBrowser:
                 if self.playwright:
                     await self.playwright.stop()
             finally:
-                if self.server:
-                    self.server.close()
-                    await self.server.wait_closed()
+                try:
+                    if self.server:
+                        self.server.close()
+                        await self.server.wait_closed()
+                finally:
+                    if self._stage:
+                        await self._stage.__aexit__(*args)
 
     async def _snapshot(self, url: str, config: BrowserSnapshotConfig, initial: SourceResponse | None = None) -> BrowserSnapshot:
         context = await self.browser.new_context(

@@ -218,16 +218,16 @@ class SourceExplorer:
 
     async def explore(
         self, collector, operation_id, progress, ai_run_id=None, attempt_id=None, *, repair_spec=None, guidance=None,
-        diagnostic=None, prior_evidence=None, credentials=None,
+        diagnostic=None, prior_evidence=None, credentials=None, egress=None,
     ) -> ExplorationResult:
         if not isinstance(self.model_compiler, ModelRuleCompiler):
             return await self._explore(collector, operation_id, progress, ai_run_id, attempt_id,
-                                       repair_spec=repair_spec, guidance=guidance, credentials=credentials)
+                                       repair_spec=repair_spec, guidance=guidance, credentials=credentials, egress=egress)
         with self.model_compiler.task_session(report=diagnostic, prior=prior_evidence) as session:
             try:
                 result = await asyncio.wait_for(
                     self._explore(collector, operation_id, progress, ai_run_id, attempt_id,
-                                  repair_spec=repair_spec, guidance=guidance, credentials=credentials),
+                                  repair_spec=repair_spec, guidance=guidance, credentials=credentials, egress=egress),
                     timeout=session.budget.remaining_seconds())
             except BaseException as exc:
                 session.phase = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
@@ -252,7 +252,7 @@ class SourceExplorer:
         ai_run_id: str | None = None,
         attempt_id: str | None = None,
         *,
-        credentials=None,
+        credentials=None, egress=None,
         repair_spec: dict[str, Any] | None = None,
         guidance: str | None = None,
     ) -> ExplorationResult:
@@ -284,7 +284,7 @@ class SourceExplorer:
             profile_hosts(collector['sourceUrl']) if use_documents else archive_hosts or {urlsplit(collector["sourceUrl"]).hostname or ""},
             allow_localhost=get_settings().allow_http_localhost,
             allow_http=self.allow_http(),
-            redirect_upgrade_hook=redirect_upgrade if use_documents else None, credentials=credentials,
+            redirect_upgrade_hook=redirect_upgrade if use_documents else None, credentials=credentials, egress=egress,
         )
         async with network, RestrictedBrowser(network) as crawler:
             await progress("fetching_list", 10, metrics)

@@ -21,11 +21,13 @@ from urllib.robotparser import RobotFileParser
 import httpx
 
 from extrio.access_profiles import CredentialProvider, origin
+from extrio.egress import Egress, tunnel_context
+from extrio.network_controls import NetworkError
 
 # HTTPX and httpcore can log URLs, reason phrases and raw echoed response
 # headers before application code sees a response. Limit suppression to this task.
 _private_hop = ContextVar("private_source_hop", default=False)
-for _logger in ("httpx", "httpcore.http11", "httpcore.http2", "httpcore.connection"):
+for _logger in ("httpx", "httpcore.http11", "httpcore.http2", "httpcore.connection", "httpcore.socks", "httpcore.proxy"):
     logging.getLogger(_logger).addFilter(lambda _record: not _private_hop.get())
 
 
@@ -49,11 +51,11 @@ def retry_after_seconds(value: str | None, *, now: datetime | None = None) -> in
         return None
 
 
-def _bad_ecpoint(exc: BaseException) -> bool:
+def _tls_failure(exc: BaseException, reason=None) -> bool:
     seen = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
-        if isinstance(exc, ssl.SSLError) and getattr(exc, "reason", None) == "BAD_ECPOINT":
+        if isinstance(exc, ssl.SSLError) and (reason is None or getattr(exc, "reason", None) == reason):
             return True
         exc = exc.__cause__ or exc.__context__
     return False
@@ -93,6 +95,28 @@ class _HostGate:
         self.last_start: float | None = None
         self.changed = asyncio.Event()
         self.cooldown: asyncio.TimerHandle | None = None
+        self.backoff = 30
+        self.retention: asyncio.TimerHandle | None = None
+
+    def retain(self, seconds):
+        # Weak indexes must not forget pacing when short Runs close back-to-back.
+        loop = asyncio.get_running_loop()
+        if self.retention:
+            if self.retention.when() >= loop.time() + seconds:
+                return
+            self.retention.cancel()
+        self.retention = loop.call_later(seconds, self._forget, context=Context())
+
+    def _forget(self):
+        self.retention = None
+        self.backoff = 30
+
+    def blocked(self, hint):
+        seconds = hint or self.backoff
+        self.backoff = min(3600, self.backoff * 2)
+        self.defer(seconds)
+        self.retain(min(seconds, 3600) + 300)
+        return seconds
 
     def defer(self, seconds: int) -> None:
         # The scheduled callback keeps this weakly indexed gate alive even
@@ -110,39 +134,29 @@ class _HostGate:
         self.cooldown = None
         self.changed.set()
 
-    async def acquire(self, network: "SourceNetwork") -> None:
-        # Recheck caps and actual start times after each wake. Delayed tasks
-        # must not start in a burst, or reserve future slots on cancellation.
-        while True:
-            if network not in self.policies:
-                raise SourceNetworkError("source_network_closed")
-            if self.cooldown is not None:
-                remaining = self.cooldown.when() - asyncio.get_running_loop().time()
-                if remaining > 0:
-                    network.retry_after = max(network.retry_after or 0, ceil(remaining))
-                    raise SourceNetworkError("source_rate_limited")
-            self.changed.clear()
-            if self.in_flight >= min(limit for _, limit in self.policies.values()):
-                await self.changed.wait()
-                continue
-            start = network.next_request_at
-            if self.last_start is not None:
-                start = max(start, self.last_start + max(spacing for spacing, _ in self.policies.values()))
-            now = monotonic()
-            if start <= now:
-                self.last_start = now
-                network.next_request_at = now + network.spacing
-                self.in_flight += 1
-                return
-            try:
-                async with asyncio.timeout(start - now):
-                    await self.changed.wait()
-            except TimeoutError:
-                pass
+    def ready_at(self, network):
+        if network not in self.policies:
+            raise SourceNetworkError("source_network_closed")
+        if self.cooldown:
+            remaining = self.cooldown.when() - asyncio.get_running_loop().time()
+            if remaining > 0:
+                network.retry_after = max(network.retry_after or 0, ceil(remaining))
+                raise SourceNetworkError("source_rate_limited")
+        if self.in_flight >= min(limit for _, limit in self.policies.values()):
+            return float("inf")
+        return (self.last_start or 0) + max(spacing for spacing, _ in self.policies.values())
 
 
-# Each Worker runs one event loop. Never share asyncio waiters across loops.
-_host_gates: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], _HostGate] = weakref.WeakValueDictionary()
+class HostTotalGate(_HostGate):
+    """Aggregate cap across all direct and proxied runs for this host."""
+
+
+class EgressHostGate(_HostGate):
+    """Independent pacing and cooldown for one host and endpoint."""
+
+
+_host_gates = weakref.WeakValueDictionary()
+_egress_gates = weakref.WeakValueDictionary()
 
 
 class SourceNetwork:
@@ -161,7 +175,18 @@ class SourceNetwork:
         max_attempts: int = 3,
         redirect_upgrade_hook: Callable[[str, str], str | None] | None = None,
         credentials: CredentialProvider | None = None,
+        egress: Egress | None = None,
     ):
+        self.egress = egress
+        if egress:
+            if credentials and (egress.mode == "pool" or any(node["mode"] != "static_pool" for node in egress.nodes)):
+                raise SourceNetworkError("access_profile_requires_static_endpoint")
+            max_concurrency = egress.override.get("maxConcurrency", max_concurrency)
+            requests_per_second = egress.override.get("requestsPerSecond", requests_per_second)
+        self.clients = {}
+        self._client_lock = asyncio.Lock()
+        self._closing = None
+        self.egress_gates = {}
         self.credentials = credentials
         self.allowed_hosts = {host.lower().rstrip(".") for host in allowed_hosts}
         self.allow_localhost = allow_localhost
@@ -178,7 +203,7 @@ class SourceNetwork:
         self.max_attempts = max(1, min(max_attempts, 3))
         self.redirect_upgrade_hook = redirect_upgrade_hook
         self.redirect_evidence: list[dict] = []
-        self.max_concurrency = max(1, min(max_concurrency, 4))
+        self.max_concurrency = max(1, min(max_concurrency, 32))
         self.slots = asyncio.Semaphore(self.max_concurrency)
         self.closed = False
         self.host_gates: dict[str, _HostGate] = {}
@@ -188,35 +213,74 @@ class SourceNetwork:
         self.rate_limit_response: SourceResponse | None = None
         self.retry_after: int | None = None
 
-    def close(self) -> None:
+    def close(self):
+        if self.closed:
+            return self._closing
         self.closed = True
-        for gate in self.host_gates.values():
+        for gate in (*self.host_gates.values(), *self.egress_gates.values()):
             gate.policies.pop(self, None)
             gate.changed.set()
         self.host_gates.clear()
+        self.egress_gates.clear()
+        if self.clients:
+            self._closing = asyncio.gather(*(client.aclose() for client in self.clients.values()))
+            self.clients.clear()
+        return self._closing
+
+    async def aclose(self):
+        if closing := self.close():
+            await closing
 
     async def __aenter__(self) -> "SourceNetwork":
         return self
 
     async def __aexit__(self, *_exc) -> None:
-        self.close()
+        await self.aclose()
 
     @asynccontextmanager
-    async def _host_turn(self, host: str):
+    async def _host_turn(self, host: str, node=None):
         if self.closed:
-            raise SourceNetworkError('source_network_closed')
-        if host not in self.host_gates:
-            key = (asyncio.get_running_loop(), host)
-            gate = _host_gates.setdefault(key, _HostGate())
-            gate.policies[self] = (self.spacing, self.max_concurrency)
-            self.host_gates[host] = gate
-        gate = self.host_gates[host]
-        await gate.acquire(self)
+            raise SourceNetworkError("source_network_closed")
+        key = (asyncio.get_running_loop(), host)
+        outer = self.host_gates[host] = _host_gates.setdefault(key, HostTotalGate())
+        gates = [outer]
+        if node:
+            pair = (host, node["id"])
+            inner = self.egress_gates[pair] = _egress_gates.setdefault((*key, node["id"]), EgressHostGate())
+            inner.changed = outer.changed
+            inner.policies[self] = (1 / node["default_rps_per_egress"], node["max_concurrency_per_egress"])
+            gates.append(inner)
+        # Reserve both gates atomically. Waiting on one must not consume the
+        # other or let a group of delayed requests start together.
+        while True:
+            if self.closed:
+                raise SourceNetworkError("source_network_closed")
+            limits = self.egress.limits() if self.egress else None
+            outer.policies[self] = (
+                max(self.spacing, 1 / (limits.defaultHostMaxRps if limits else 4)),
+                min(self.max_concurrency, limits.defaultHostMaxConcurrency if limits else 4),
+            )
+            outer.changed.clear()
+            start = max(self.next_request_at, *(gate.ready_at(self) for gate in gates))
+            now = monotonic()
+            if start <= now:
+                for gate in gates:
+                    gate.last_start = now
+                    gate.in_flight += 1
+                    gate.retain(max(spacing for spacing, _ in gate.policies.values()))
+                self.next_request_at = now + self.spacing
+                break
+            try:
+                async with asyncio.timeout(None if start == float("inf") else start - now):
+                    await outer.changed.wait()
+            except TimeoutError:
+                pass
         try:
-            yield gate
+            yield gates[-1]
         finally:
-            gate.in_flight -= 1
-            gate.changed.set()
+            for gate in gates:
+                gate.in_flight -= 1
+            outer.changed.set()
 
     async def target(self, url: str) -> tuple[httpx.URL, str, str]:
         try:
@@ -244,7 +308,8 @@ class SourceNetwork:
             raise SourceNetworkError("dns_resolution_failed")
         for address in addresses:
             parsed = ipaddress.ip_address(address)
-            if not parsed.is_global and not (self.allow_localhost and parsed.is_loopback):
+            local_fixture = self.allow_localhost and parsed.is_loopback and not (self.egress and self.egress.nodes)
+            if (not parsed.is_global or parsed.is_multicast) and not local_fixture:
                 raise SourceNetworkError("network_address_blocked")
         if parts.scheme == "http" and not self.allow_http:
             if not (self.allow_localhost and all(ipaddress.ip_address(ip).is_loopback for ip in addresses)):
@@ -279,37 +344,11 @@ class SourceNetwork:
         trusted_chain = not (robots or anonymous)
         for _hop in range(self.max_redirects + 1):
             if self.rate_limit_response is not None:
-                raise SourceNetworkError('source_rate_limited')
+                raise SourceNetworkError("source_rate_limited")
             if respect_robots:
                 await self.check_robots(url, within_slot=True)
             pinned_url, host_header, tls_name = await self.target(url)
-            async with self._host_turn(tls_name) as gate:
-                if self.rate_limit_response is not None:
-                    raise SourceNetworkError("source_rate_limited")
-                try:
-                    async with asyncio.timeout(self.request_timeout):
-                        headers = {}
-                        if self.credentials:
-                            await self.credentials.check_hop()
-                        if trusted_chain and (not self.credentials or self.credentials.shape.matches(url)):
-                            headers = {k: v for k, v in self.static_headers.items() if k.lower() in {"accept", "accept-language"}}
-                            if self.credentials:
-                                headers.update(self.credentials.headers(url))
-                        token = _private_hop.set(self.credentials is not None)
-                        try:
-                            result = await self._request(url, pinned_url, host_header, tls_name, headers, robots)
-                        finally:
-                            _private_hop.reset(token)
-                except TimeoutError as exc:
-                    raise SourceNetworkError("source_request_timed_out") from exc
-            hint = retry_after_seconds(result.headers.get('retry-after'))
-            if hint is not None:
-                self.retry_after = max(self.retry_after or 0, hint)
-            if result.status == 429:
-                if hint:
-                    gate.defer(hint)
-                self.rate_limit_response = result
-                raise SourceNetworkError('source_rate_limited')
+            result = await self._hop(url, pinned_url, host_header, tls_name, trusted_chain, robots)
             if result.status not in {301, 302, 303, 307, 308}:
                 result.trusted_chain = trusted_chain
                 return result
@@ -334,80 +373,179 @@ class SourceNetwork:
             url = next_url
         raise SourceNetworkError("redirect_limit_exceeded")
 
-    async def _request(self, url, pinned_url, host_header, tls_name, headers, robots):
+    async def _hop(self, url, pinned_url, host_header, tls_name, trusted_chain, robots):
+        route = self.egress
+        candidates = [None]
+        if route and route.nodes:
+            candidates = sorted(route.nodes, key=lambda n: n is not route.current)
+            candidates = [n for n in candidates if n["state"] in ("healthy", "degraded")][:3]
+        for node in candidates:
+            async with self._host_turn(tls_name, node) as gate:
+                if self.rate_limit_response is not None:
+                    raise SourceNetworkError("source_rate_limited")
+                if node and not await asyncio.to_thread(route.available, node):
+                    continue
+                headers = {}
+                if self.credentials:
+                    await self.credentials.check_hop()
+                if trusted_chain and (not self.credentials or self.credentials.shape.matches(url)):
+                    headers = {k: v for k, v in self.static_headers.items() if k.lower() in {"accept", "accept-language"}}
+                    if self.credentials:
+                        headers.update(self.credentials.headers(url))
+                token = _private_hop.set(bool(self.credentials or node))
+                try:
+                    async with asyncio.timeout(self.request_timeout):
+                        result = await self._request(url, pinned_url, host_header, tls_name, headers, robots, node)
+                except TimeoutError:
+                    raise SourceNetworkError("source_request_timed_out") from None
+                except (httpx.ProxyError, httpx.ConnectTimeout, httpx.ConnectError) as exc:
+                    if not node:
+                        raise
+                    if isinstance(exc, httpx.ConnectError) and _tls_failure(exc):
+                        raise SourceNetworkError("source_connection_failed") from None
+                    await route.record(node, "PROXY_TRANSPORT_FAILED")
+                    continue
+                except (httpx.HTTPError, NetworkError):
+                    if not node:
+                        raise
+                    raise SourceNetworkError("source_connection_failed") from None
+                finally:
+                    _private_hop.reset(token)
+                if node:
+                    await route.record(node)
+                hint = retry_after_seconds(result.headers.get("retry-after"))
+                if hint is not None:
+                    self.retry_after = max(self.retry_after or 0, hint)
+                denied = (
+                    result.status == 429
+                    or (result.status == 403 and not robots)
+                    or (
+                        result.status == 200
+                        and any(
+                            marker in result.body[:65536].lower() for marker in (b"<title>captcha", b"g-recaptcha", "请输入验证码".encode())
+                        )
+                    )
+                )
+                if denied:
+                    delay = gate.blocked(hint)
+                    self.retry_after = max(self.retry_after or 0, delay)
+                    if result.status == 403 and self.credentials:
+                        self.credentials.probe(403)
+                    if result.status in (429, 200):
+                        self.rate_limit_response = result
+                        raise SourceNetworkError("source_rate_limited")
+                else:
+                    gate.backoff = 30
+                return result
+        raise SourceNetworkError("proxy_transport_failed")
+
+    async def _request(self, url, pinned_url, host_header, tls_name, headers, robots, node):
         peer = (tls_name, pinned_url.port)
         if pinned_url.scheme == "https" and peer in self._tls_compatibility:
             return await self._request_once(
-                url, pinned_url, host_header, tls_name, headers, robots, verify=self._tls_compatibility[peer]
+                url, pinned_url, host_header, tls_name, headers, robots, node, verify=self._tls_compatibility[peer]
             )
         try:
-            return await self._request_once(url, pinned_url, host_header, tls_name, headers, robots)
+            return await self._request_once(url, pinned_url, host_header, tls_name, headers, robots, node)
         except httpx.ConnectError as exc:
-            if pinned_url.scheme != "https" or not _bad_ecpoint(exc):
+            if pinned_url.scheme != "https" or not _tls_failure(exc, "BAD_ECPOINT"):
                 raise
         # Some legacy TLS peers mishandle OpenSSL's default group offer. Retry
         # only that handshake failure, retaining CA/hostname checks and pinning.
         context = httpx.create_ssl_context(verify=True, trust_env=False)
         context.minimum_version = max(context.minimum_version, ssl.TLSVersion.TLSv1_2)
         context.set_ecdh_curve("prime256v1")
-        result = await self._request_once(url, pinned_url, host_header, tls_name, headers, robots, verify=context)
+        result = await self._request_once(url, pinned_url, host_header, tls_name, headers, robots, node, verify=context)
         self._tls_compatibility[peer] = context
         return result
 
-    async def _request_once(self, url, pinned_url, host_header, tls_name, headers, robots, *, verify=True):
+    async def _client(self, node, tls_name, verify):
+        # IP-pinned origins can share an address but not a TLS identity.
+        key = (node["id"] if node else None, tls_name, verify)
+        async with self._client_lock:
+            if key not in self.clients:
+                proxy = None
+                if node:
+                    proxy = await asyncio.to_thread(self.egress.proxy, node)
+                    if self.closed:
+                        raise SourceNetworkError("source_network_closed")
+                    if node["scheme"] in ("http", "https"):
+                        verify = tunnel_context(tls_name, verify)
+                self.clients[key] = httpx.AsyncClient(
+                    transport=self.transport,
+                    proxy=None if self.transport else proxy,
+                    trust_env=False,
+                    follow_redirects=False,
+                    timeout=self.request_timeout,
+                    verify=verify,
+                )
+            return self.clients[key]
+
+    async def _request_once(self, url, pinned_url, host_header, tls_name, headers, robots, node, *, verify=True):
         if self.rate_limit_response is not None:
-            raise SourceNetworkError('source_rate_limited')
+            raise SourceNetworkError("source_rate_limited")
         if self.budget.max_requests is not None and self.requests_used >= self.budget.max_requests:
-            raise SourceNetworkError('source_request_budget_exceeded')
+            raise SourceNetworkError("source_request_budget_exceeded")
         self.requests_used += 1
-        # No ambient proxies, cookies, user headers, or credentials cross this boundary.
-        async with httpx.AsyncClient(
-            transport=self.transport, trust_env=False, follow_redirects=False, timeout=self.request_timeout, verify=verify
-        ) as client:
-            async with client.stream(
-                "GET",
-                pinned_url,
-                headers={**headers, "Host": host_header, "User-Agent": "Extrio/1.0", "Accept-Encoding": "identity"},
-                extensions={"sni_hostname": tls_name},
-            ) as response:
-                headers = dict(response.headers)
-                headers.pop("set-cookie", None)
-                if self.credentials:
-                    if not robots:
-                        location = headers.get("location") if response.status_code in {301, 302, 303, 307, 308} else None
-                        self.credentials.probe(response.status_code, urljoin(url, location) if location else None)
-                    headers = {k: self.credentials.scrub(v.encode()).decode() for k, v in headers.items()
-                               if self.credentials.scrub(k.encode()) == k.encode()}
-                encoding = headers.get("content-encoding", "identity").lower()
-                if encoding not in {"", "identity", "gzip", "deflate"}:
-                    raise SourceNetworkError("encoded_response_unsupported")
-                decoder = (
-                    zlib.decompressobj(31 if encoding == "gzip" else 15)
-                    if encoding in {"gzip", "deflate"} and not response.is_stream_consumed
-                    else None
-                )
-                chunks = []
-                size = 0
-                stream = (
-                    response.aiter_bytes(chunk_size=64 * 1024) if response.is_stream_consumed else response.aiter_raw(chunk_size=64 * 1024)
-                )
-                async for raw in stream:
-                    limit = max(1, min(self.budget.max_page_bytes - size, self.budget.max_total_bytes - self.budget.total_bytes) + 1)
-                    try:
-                        chunk = decoder.decompress(raw, limit) if decoder else raw
-                    except zlib.error as exc:
-                        raise SourceNetworkError("invalid_content_encoding") from exc
-                    size += len(chunk)
-                    self.budget.total_bytes += len(chunk)
-                    if size > self.budget.max_page_bytes:
-                        raise SourceNetworkError("page_bytes_exceeded")
-                    if self.budget.total_bytes > self.budget.max_total_bytes:
-                        raise SourceNetworkError("total_bytes_exceeded")
-                    chunks.append(chunk)
-                if decoder and (not decoder.eof or decoder.unused_data):
-                    raise SourceNetworkError("invalid_content_encoding")
-                body = b"".join(chunks)
-                result = SourceResponse(url, response.status_code, headers, self.credentials.scrub(body) if self.credentials else body)
+        client = await self._client(node, tls_name, verify)
+        # send(Request) bypasses the client's cookie jar on every request.
+        sni = node["host"] if node and node["scheme"] == "https" else tls_name
+        request = httpx.Request(
+            "GET",
+            pinned_url,
+            headers={**headers, "Host": host_header, "User-Agent": "Extrio/1.0", "Accept-Encoding": "identity"},
+            extensions={"sni_hostname": sni},
+        )
+        response = await client.send(request, stream=True)
+        try:
+            client.cookies.clear()
+            if node and response.status_code == 407:
+                raise httpx.ProxyError("proxy_authentication_failed")
+            headers = {k: v for k, v in response.headers.items() if k != "set-cookie" and not k.startswith("proxy-")}
+            if node:
+                scrub = self.egress.scrub
+                headers = {k: scrub(node, v.encode()).decode() for k, v in headers.items() if scrub(node, k.encode()) == k.encode()}
+            if self.credentials:
+                if not robots and response.status_code != 403:
+                    location = headers.get("location") if response.status_code in {301, 302, 303, 307, 308} else None
+                    self.credentials.probe(response.status_code, urljoin(url, location) if location else None)
+                headers = {
+                    k: self.credentials.scrub(v.encode()).decode()
+                    for k, v in headers.items()
+                    if self.credentials.scrub(k.encode()) == k.encode()
+                }
+            encoding = headers.get("content-encoding", "identity").lower()
+            if encoding not in {"", "identity", "gzip", "deflate"}:
+                raise SourceNetworkError("encoded_response_unsupported")
+            decoder = (
+                zlib.decompressobj(31 if encoding == "gzip" else 15)
+                if encoding in {"gzip", "deflate"} and not response.is_stream_consumed
+                else None
+            )
+            chunks = []
+            size = 0
+            stream = response.aiter_bytes(chunk_size=64 * 1024) if response.is_stream_consumed else response.aiter_raw(chunk_size=64 * 1024)
+            async for raw in stream:
+                limit = max(1, min(self.budget.max_page_bytes - size, self.budget.max_total_bytes - self.budget.total_bytes) + 1)
+                try:
+                    chunk = decoder.decompress(raw, limit) if decoder else raw
+                except zlib.error as exc:
+                    raise SourceNetworkError("invalid_content_encoding") from exc
+                size += len(chunk)
+                self.budget.total_bytes += len(chunk)
+                if size > self.budget.max_page_bytes:
+                    raise SourceNetworkError("page_bytes_exceeded")
+                if self.budget.total_bytes > self.budget.max_total_bytes:
+                    raise SourceNetworkError("total_bytes_exceeded")
+                chunks.append(chunk)
+            if decoder and (not decoder.eof or decoder.unused_data):
+                raise SourceNetworkError("invalid_content_encoding")
+            body = b"".join(chunks)
+            if node:
+                body = self.egress.scrub(node, body)
+            result = SourceResponse(url, response.status_code, headers, self.credentials.scrub(body) if self.credentials else body)
+        finally:
+            await response.aclose()
         return result
 
     async def check_robots(self, url: str, *, within_slot: bool = False) -> None:

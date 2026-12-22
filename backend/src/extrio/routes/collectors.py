@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 
 from extrio import access_profiles as profiles
 from extrio import authz
+from extrio import network_controls as network
 from extrio.collector_lifecycle import (
     LifecycleError,
     definition_command,
@@ -144,6 +145,9 @@ def get_collector(collector_id: str, request: Request):
     enriched = dict(authz.visible_source(deps.services.store, collector, request.state.allowed_ids))
     version_id = collector.get("pendingCollectionVersion") or collector.get("collectionVersion")
     version = deps.services.store.get_collection_version(version_id)
+    if authz.authorize(request.state.auth_user, "network.read").allowed:
+        with deps.services.store.connect() as conn:
+            enriched.update(network.routing(deps.services.store, conn, collector_id))
     enriched["collectionFields"] = version["fields"] if version and version["collectionId"] == collector["collectionId"] else []
     if request.state.auth_user.get("agentTokenId") and collector.get("activeRuleVersion"):
         rule = deps.services.store.get_rule_version(collector["activeRuleVersion"]) or {}
@@ -167,7 +171,9 @@ def update_collector_definition(
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = read_contract_body(request, raw_body, required={"name", "intent", "sourceUrl", "managementRevision"})
+    body, body_error = read_contract_body(
+        request, raw_body, required={"name", "intent", "sourceUrl", "managementRevision"}, optional=network.ROUTING_KEYS
+    )
     if body_error:
         return body_error
     if (
@@ -281,7 +287,8 @@ def create_collector(
     if error := require_idempotency(request, idempotency_key):
         return error
     body, body_error = read_contract_body(
-        request, raw_body, required={"name", "intent", "sourceUrl"}, optional={"collectionId", "limits", "accessProfileRef"}
+        request, raw_body, required={"name", "intent", "sourceUrl"},
+        optional={"collectionId", "limits", "accessProfileRef"} | network.ROUTING_KEYS
     )
     if body_error:
         return body_error
@@ -303,6 +310,8 @@ def create_collector(
         if "accessProfileRef" in body:
             enforce(request, "collector.manage")
             _, ref = profiles.resolve(db, db.conn, body["accessProfileRef"], source_url, binding=True)
+        if network.ROUTING_KEYS.intersection(body):
+            enforce(request, "collector.manage")
         if db.source_exists(source_url):
             return platform_error(request, "SOURCE_ALREADY_EXISTS", "该 Source URL 已存在", 409, pointer="/sourceUrl")
         for field in ("name", "intent"):
@@ -342,6 +351,8 @@ def create_collector(
         if ref:
             collector["accessProfileRef"] = ref
             db.save_collector(collector)
+        if network.ROUTING_KEYS.intersection(body):
+            collector.update(network.save_routing(db, db.conn, collector, body))
         response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
         db.record(scope, idempotency_key, body, 201, collector)
         return collector

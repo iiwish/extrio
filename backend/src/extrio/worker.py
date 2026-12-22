@@ -10,11 +10,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from extrio import access_profiles as profiles
+from extrio import network_controls, proxy_pools
 from extrio.collector_lifecycle import LifecycleError, require_active
 from extrio.config import get_settings
 from extrio.contracts import ContractBundle
 from extrio.credentials import CredentialCipher, validate_stored_credentials
 from extrio.delivery import OUTCOME_DELIVERED, WebhookDispatcher
+from extrio.egress import Egress
 from extrio.explorer import SourceExplorer
 from extrio.instance_guard import instance_lock
 from extrio.integrity import IntegrityError, canonical_bytes, verify_rule_attestation
@@ -26,6 +28,7 @@ from extrio.runtime import CrawleeRuntime
 from extrio.runtime_health import HEARTBEAT_SECONDS, WorkerHeartbeat, deployment_digest
 from extrio.source_network import SourceNetworkError
 from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store, utc_now
+from extrio.worker_slots import WorkerSlots
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("extrio.worker")
@@ -170,8 +173,6 @@ class Worker:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.store = Store(self.settings.database_path, database_url=self.settings.database_url or "")
-        if self.store.dialect.name == "postgresql":
-            self.settings.validate_worker_pool()
         self.contracts = ContractBundle(self.settings.contracts_path)
         self.cipher = CredentialCipher(self.settings.credential_encryption_key_path)
         compiler = ModelRuleCompiler(self.store, self.cipher)
@@ -183,6 +184,21 @@ class Worker:
         self.dispatcher = WebhookDispatcher(self.store, self.cipher)
         self.stop_event = asyncio.Event()
         self.heartbeat = WorkerHeartbeat(self.store, deployment_digest(self.settings))
+
+    def _network_settings(self):
+        value = network_controls.settings_for(self.store, self.settings)
+        if self.store.dialect.name == "postgresql":
+            self.settings.validate_worker_pool(value)
+        return value
+
+    def _egress(self, collector, run=None):
+        config, nodes = network_controls.plan(self.store, collector["id"], bool(profiles.collector_ref(collector)))
+        if run and nodes:
+            preferred = run.get("egressSummary", {}).get("endpointId")
+            nodes.sort(key=lambda node: node["id"] != preferred)
+        slots = getattr(self, "slots", None)
+        settings = network_controls.settings_for(self.store) if not slots else None
+        return Egress(self.store, getattr(self, "cipher", None), config, nodes, lambda: slots.settings if slots else settings)
 
     def _progress(
         self,
@@ -319,6 +335,8 @@ class Worker:
                 if isinstance(self.explorer, SourceExplorer)
                 else {}
             )
+            if isinstance(self.explorer, SourceExplorer):
+                evidence_options["egress"] = await _in_thread(self._egress, collector)
             if ref := profiles.collector_ref(collector):
                 compilation_context["accessProfileRef"] = ref
                 evidence_options["credentials"] = await _in_thread(
@@ -345,13 +363,17 @@ class Worker:
             try:
                 runtime_run = {**run, **({'retryRecords': job['payload']['retryRecords']} if 'retryRecords' in job['payload'] else {})}
                 options = {}
+                if isinstance(self.runtime, CrawleeRuntime):
+                    options["egress"] = await _in_thread(self._egress, collector, run)
                 if ref := run.get("accessProfileRef"):
                     options["credentials"] = await _in_thread(profiles.provider, self.store, self.cipher, ref, collector["sourceUrl"])
                 result = await asyncio.wait_for(self.runtime.run(collector, runtime_run, progress, **options),
                                                 timeout=budget.get("maxDurationSeconds", 300))
             except TimeoutError as exc:
                 raise JobTimedOut("run duration budget exhausted") from exc
-            if options and options["credentials"].redacted:
+            if "egress" in options:
+                run["egressSummary"] = options["egress"].summary()
+            if "credentials" in options and options["credentials"].redacted:
                 run["redacted"] = True
             await _in_thread(self._commit_run, job, collector, run, result, finalizing)
             return
@@ -767,10 +789,12 @@ class Worker:
     async def _serve_active(self) -> None:
         await _in_thread(self.store.initialize)
         await _in_thread(validate_stored_credentials, self.store, self.cipher)
-        await _in_thread(self.heartbeat.pulse)
+        self.slots = WorkerSlots(await _in_thread(self._network_settings))
+        await _in_thread(self.heartbeat.pulse, self.slots.snapshot())
         dispatcher = RunDispatcher(self.store, self.contracts, self.settings.tenant_id)
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         retention_task = asyncio.create_task(self._retention_loop())
+        probe_task = asyncio.create_task(self._probe_loop())
         try:
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analytics") as executor:
                 self._publisher = AnalyticsPublisher(self.store, executor)
@@ -788,7 +812,8 @@ class Worker:
             self._publisher = None
             heartbeat_task.cancel()
             retention_task.cancel()
-            await asyncio.gather(heartbeat_task, retention_task, return_exceptions=True)
+            probe_task.cancel()
+            await asyncio.gather(heartbeat_task, retention_task, probe_task, return_exceptions=True)
             await _in_thread(self.heartbeat.stop)
 
     async def _dispatch_loop(self, dispatch: Callable[[], None]) -> None:
@@ -819,13 +844,27 @@ class Worker:
                 logger.error("Evidence retention failed")
             await asyncio.sleep(3600)
 
+    async def _probe_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                for key in await _in_thread(proxy_pools.due_probes, self.store):
+                    try:
+                        await _in_thread(proxy_pools.probe_endpoint, self.store, self.settings, key)
+                    except network_controls.NetworkError:
+                        continue
+            except Exception:
+                logger.warning("Proxy health checks unavailable")
+            await asyncio.sleep(300)
+
     async def _heartbeat_loop(self) -> None:
         # A saturated job executor must not queue the heartbeat behind jobs.
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="heartbeat") as executor:
             while not self.stop_event.is_set():
                 await asyncio.sleep(HEARTBEAT_SECONDS)
                 try:
-                    await asyncio.get_running_loop().run_in_executor(executor, self.heartbeat.pulse)
+                    loop = asyncio.get_running_loop()
+                    self.slots.resize(await loop.run_in_executor(executor, self._network_settings))
+                    await loop.run_in_executor(executor, self.heartbeat.pulse, self.slots.snapshot())
                 except Exception:
                     logger.error("Worker heartbeat persistence failed")
                     self.stop_event.set()
@@ -843,8 +882,8 @@ class Worker:
                 pass
 
     def _claim_next_job(self) -> dict[str, Any] | None:
-        job = self.store.claim_job(self.settings.worker_lease_seconds)
-        if job is None:
+        job = self.store.claim_job(self.settings.worker_lease_seconds, self._available)
+        if job is None and "ai" in self._available:
             from extrio.field_suggestions import claim_suggestion
 
             job = claim_suggestion(self.store)
@@ -858,8 +897,12 @@ class Worker:
             logger.error("Job failed operation=%s type=%s", job["operationId"], type(exc).__name__)
             await _in_thread(self.fail, job, exc)
 
+    async def _run_reserved(self, job):
+        async with self.slots.reserved(job):
+            await self._run_claimed(job)
+
     async def _serve_jobs(self) -> None:
-        """Claim and execute up to ``worker_concurrency`` jobs at once.
+        """Claim only jobs with available execution slots.
 
         Every claimed job keeps its own lease, fence token (``attempts``), and
         renewal loop, so concurrency never shares ownership between jobs.
@@ -867,8 +910,7 @@ class Worker:
         source I/O, timers, and lease renewals. Outbox polling has its own task.
         """
 
-        concurrency = self.settings.worker_concurrency
-        logger.info("Worker started; database=%s concurrency=%s", self.store.describe_target(), concurrency)
+        logger.info("Worker started; database=%s slots=%s", self.store.describe_target(), self.slots.snapshot())
         active: set[asyncio.Task[None]] = set()
         stop_wait = asyncio.create_task(self.stop_event.wait())
         try:
@@ -878,11 +920,13 @@ class Worker:
                     # fail() errors (for example a lost database) still stop the
                     # worker so its supervisor restarts it, as in serial mode.
                     task.result()
-                while len(active) < concurrency and not self.stop_event.is_set():
+                while self.slots.available() and not self.stop_event.is_set():
+                    self._available = self.slots.available()
                     job = await _in_thread(self._claim_next_job)
                     if job is None:
                         break
-                    if self.stop_event.is_set():
+                    # A resize or exploration launch may take the last slot during SQL I/O.
+                    if self.stop_event.is_set() or not self.slots.try_claim(job):
                         if job["kind"] == "field_suggestion":
                             from extrio.field_suggestions import release_suggestion
 
@@ -890,7 +934,7 @@ class Worker:
                         else:
                             await _in_thread(self.store.release_unstarted_job, job)
                         break
-                    active.add(asyncio.create_task(self._run_claimed(job)))
+                    active.add(asyncio.create_task(self._run_reserved(job)))
                 if self.stop_event.is_set():
                     break
                 await asyncio.wait({stop_wait, *active}, timeout=self.settings.worker_poll_seconds, return_when=asyncio.FIRST_COMPLETED)

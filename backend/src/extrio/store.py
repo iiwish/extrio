@@ -1188,7 +1188,9 @@ class Store:
             INSERT INTO collectors(id, data, created_at, updated_at) VALUES(?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at
         """
-        params = (collector["id"], self.dialect.json_param(collector), now, now)
+        # Operational routing is stored separately and must not enter source snapshots.
+        document = {k: v for k, v in collector.items() if k not in {"egressPolicy", "rateLimitOverride"}}
+        params = (collector["id"], self.dialect.json_param(document), now, now)
         connection.execute(sql, params)
 
     def source_exists(
@@ -2070,21 +2072,29 @@ class Store:
             operation["receipt"] = change_receipt(action, resource_type, resource_id, {}, {**operation, "operationId": operation_id}, event)
         return operation
 
-    def claim_job(self, lease_seconds: int) -> dict[str, Any] | None:
+    def claim_job(self, lease_seconds: int, available=None) -> dict[str, Any] | None:
         from extrio.job_control import finish_resources
 
         if lease_seconds < 1:
             raise ValueError("job lease must be positive")
         now = utc_now()
         lease_until = (datetime.now(UTC) + timedelta(seconds=lease_seconds)).isoformat().replace("+00:00", "Z")
+        if available == ():
+            return None
+        lane = self.dialect.json_extract_text("payload", "slot")
+        filter_sql = ""
+        if available:
+            placeholders = ",".join("?" for _ in available)
+            filter_sql = f"AND CASE WHEN kind='run' THEN COALESCE({lane},'http') ELSE 'ai' END IN ({placeholders})"
         with self.transaction() as connection:
             row = connection.execute(
                 f"""
                 SELECT * FROM jobs
                 WHERE available_at <= ? AND (status='queued' OR (status='processing' AND lease_until < ?))
+                {filter_sql}
                 ORDER BY id LIMIT 1{self.dialect.row_lock_clause()}
                 """,
-                (now, now),
+                (now, now, *(available or ())),
             ).fetchone()
             if not row:
                 return None
@@ -2264,10 +2274,16 @@ class Store:
         run = {k: v for k, v in run.items() if k not in {"collectionAttribution", "collectorDeleted"}}
         now = utc_now()
         sql = """
-            INSERT INTO runs(id, collector_id, data, created_at, updated_at, status) VALUES(?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at, status=excluded.status
+            INSERT INTO runs(id, collector_id, data, created_at, updated_at, status, egress_summary_json) VALUES(?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at, status=excluded.status,
+            egress_summary_json=excluded.egress_summary_json
         """
-        params = (run["id"], run["collectorId"], self.dialect.json_param(run), now, now, run.get("status"))
+        summary = run.get("egressSummary")
+        if summary is not None:
+            summary = {k: summary[k] for k in ("mode", "poolId", "endpointId", "regionTag") if k in summary}
+            run["egressSummary"] = summary
+        params = (run["id"], run["collectorId"], self.dialect.json_param(run), now, now, run.get("status"),
+                  self.dialect.json_param(summary) if summary else None)
         connection.execute(sql, params)
 
     def save_items(self, run_id: str, items: list[dict[str, Any]], connection: DialectConnection | None = None) -> None:
