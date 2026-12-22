@@ -277,7 +277,7 @@ def test_projection_and_export_validation(admin):
         assert project(["x" * 64] * 100).status_code == 200
 
 
-def test_scoped_window_reuse_and_post_rank_filters(admin, monkeypatch):
+def test_scoped_current_reads_and_post_rank_filters(admin, monkeypatch):
     from test_api_output import output_item, seed_items
 
     from extrio.store_dialect import DialectConnection
@@ -288,55 +288,50 @@ def test_scoped_window_reuse_and_post_rank_filters(admin, monkeypatch):
                                    collection_id="collection_extra", collection_name="Extra")
     seed_items(store, extra["id"], "run_extra", [output_item("extra", extra["id"], "run_extra", "2026-09-09 10:00", "key_000")])
     execute = DialectConnection.execute
-    windows = []
+    reads = []
+
+    def record(sql, params):
+        assert "ROW_NUMBER()" not in sql.upper()
+        if "entity_current" in sql:
+            reads.append((sql, params))
 
     def trace(conn, sql, params=()):
-        if "ROW_NUMBER()" in sql.upper():
-            windows.append((sql, params))
+        record(sql, params)
         return execute(conn, sql, params)
 
     monkeypatch.setattr(DialectConnection, "execute", trace)
-
     if store.dialect.name == "postgresql":
-        # Server-side cursors execute through psycopg directly to avoid buffering the result.
         export_cursor = DialectConnection.export_cursor
 
         def trace_export(conn, sql, params=()):
-            if "ROW_NUMBER()" in sql.upper():
-                windows.append((sql, params))
+            record(sql, params)
             return export_cursor(conn, sql, params)
 
         monkeypatch.setattr(DialectConnection, "export_cursor", trace_export)
 
-    def check_window(column, first_param):
-        assert len(windows) == 1
-        sql, values = windows.pop()
-        assert sql.upper().count("ROW_NUMBER()") == 1 and values[0] == first_param
-        where = sql.split("WINDOW history")[0].split("WHERE")[-1]
-        assert column in where and "=?" in where
-        if store.dialect.name == "sqlite" and column == "collectorId":
-            with store.connect() as conn:
-                plan = execute(conn, "EXPLAIN QUERY PLAN " + sql, values).fetchall()
-                assert any("SEARCH i USING INDEX idx_items_entity_latest" in row["detail"] for row in plan)
+    def check_current(column, first_param):
+        assert len(reads) == 1
+        sql, values = reads.pop()
+        assert column + "=?" in sql and values[0] == first_param
 
     filters = dict(view="latest_accepted_entities", collector_id=source["id"], decision="accepted", compact=True)
     page = store.list_items_cursor(**filters, page_number=1000, limit=50)
     assert page["total"] == 205 and page["pendingQualityCount"] == 1
     assert page["pagination"]["page"] == 5 and len(page["items"]) == 5 and page["nextCursor"] is None
-    check_window("collectorId", source["id"])
+    check_current("collector_id", source["id"])
     filters.update(entity_key="key_000", run_id="run_old", q="Hospital")
     page = store.list_items_cursor(**filters)
     assert page["pendingQualityCount"] == 0 and [row["id"] for row in page["items"]] == ["old_000"]
-    check_window("collectorId", source["id"])
+    check_current("collector_id", source["id"])
     assert list(store.iter_items_export(**filters)) == page["items"]
-    check_window("collectorId", source["id"])
+    check_current("collector_id", source["id"])
     filters["view"] = "latest_entities"
     page = store.list_items_cursor(**filters)
     assert page["total"] == 0 and not page["items"]
-    check_window("collectorId", source["id"])
+    check_current("collector_id", source["id"])
     summary = store.dataset_summary(source["collectionId"])
     assert (summary["observationCount"], summary["latestAcceptedEntityCount"], summary["pendingQualityCount"]) == (207, 206, 1)
-    check_window("owner.collection_id", source["collectionId"])
+    check_current("collection_id", source["collectionId"])
 
 
 def test_authorization_matrix_and_openapi_parity():

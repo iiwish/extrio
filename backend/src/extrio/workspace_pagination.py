@@ -50,7 +50,7 @@ def collection_page(store, requested, limit, status, q, sort, allowed_ids=()):
 def collector_page(store, requested, limit, lifecycle, view, q, collection_id, allowed_ids=()):
     values = [row for row in store.list_collectors() if (lifecycle == "all" or row["lifecycle"] == lifecycle)
               and (not allowed_ids or row["collectionId"] in allowed_ids)]
-    runs = {row["latestRunId"]: store.get_run(row["latestRunId"]) for row in values if row.get("latestRunId")}
+    runs = store.get_runs_by_ids({row["latestRunId"] for row in values if row.get("latestRunId")})
     if allowed_ids:
         runs = {key: run for key, run in runs.items() if history_owner(run) in allowed_ids}
         values = [row if row.get("latestRunId") in runs else {**row, "latestRunId": None} for row in values]

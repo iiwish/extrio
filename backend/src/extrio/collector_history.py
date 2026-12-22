@@ -16,12 +16,14 @@ def rule_attribution(store, connection, rule):
 
 def save_attribution(store, connection, kind, resource_id, collector_id, value):
     if value:
-        connection.execute(
+        inserted = connection.execute(
             store.dialect.insert_or_ignore(
                 "INSERT INTO source_history_ownership(resource_type, resource_id, collector_id, collection_id, data) VALUES(?, ?, ?, ?, ?)"
             ),
             (kind, resource_id, collector_id, value["collectionId"], store.dialect.json_param(value)),
         )
+        if kind == "run" and inserted.rowcount:
+            store.attribute_run_items(connection, resource_id, value["collectionId"])
 
 
 def record_new_history(store, connection, kind, value, collector_id):

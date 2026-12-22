@@ -3163,10 +3163,9 @@ def test_sink(
 def list_deliveries(collector_id: str, request: Request):
     if store.get_collector(collector_id, include_deleted=True) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    items = []
-    for delivery in store.list_deliveries_for_collector(collector_id, allowed_ids=request.state.allowed_ids):
-        attempts = store.list_delivery_attempts(delivery["id"])
-        items.append({**delivery_view(delivery), "latestAttempt": attempts[-1] if attempts else None})
+    deliveries = store.list_deliveries_for_collector(collector_id, allowed_ids=request.state.allowed_ids)
+    attempts = store.latest_delivery_attempts([d["id"] for d in deliveries])
+    items = [{**delivery_view(d), "latestAttempt": attempts.get(d["id"])} for d in deliveries]
     return {"items": items, "page": {"nextCursor": None}}
 
 

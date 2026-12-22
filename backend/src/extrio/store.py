@@ -2160,7 +2160,7 @@ class Store:
             periods.append(period(f"month-{index}", start, shift_month(start, 1)))
 
         field = self.dialect.json_extract_text
-        status = field("r.data", "status")
+        status = "r.status"
         columns = {
             "successful": f"CASE WHEN {status}='succeeded' THEN 1 ELSE 0 END",
             "partial": f"CASE WHEN {status}='partially_succeeded' THEN 1 ELSE 0 END",
@@ -2186,13 +2186,11 @@ class Store:
             ).fetchone()
             # Latest identity matches the entity list; month membership uses its precise UTC persistence timestamp,
             # not the legacy observedAt display string whose source timezone is unavailable.
-            current_items, _ = self._item_query_source("entities")
             month_bounds = period("month", month, shift_month(month, 1))
             entity_counts = connection.execute(
-                f"SELECT COUNT(*) AS total, "
-                f"COALESCE(SUM(CASE WHEN {field('current_items.data', 'decision')}='accepted' THEN 1 ELSE 0 END), 0) AS accepted, "
-                f"COALESCE(SUM(CASE WHEN {field('current_items.data', 'decision')}='rejected' THEN 1 ELSE 0 END), 0) AS rejected "
-                f"FROM {current_items} JOIN items recorded ON recorded.id=current_items.id "
+                "SELECT COUNT(*) AS total, COUNT(CASE WHEN latest_decision='accepted' THEN 1 END) AS accepted, "
+                "COUNT(CASE WHEN latest_decision='rejected' THEN 1 END) AS rejected "
+                "FROM entity_current c JOIN items recorded ON recorded.id=c.latest_item_id "
                 "WHERE recorded.created_at >= ? AND recorded.created_at < ?",
                 (month_bounds["start"][:-1], month_bounds["end"][:-1]),
             ).fetchone()
@@ -2221,6 +2219,18 @@ class Store:
         with self.connect() as own:
             return self._decode_run(own.execute(query, (run_id,)).fetchone())
 
+    def get_runs_by_ids(self, ids):
+        from extrio.collector_history import history_source
+
+        if not ids:
+            return {}
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, data, created_at, collection_attribution, collector_deleted_at FROM {history_source('runs', 'run')} "
+                f"WHERE id IN ({','.join('?' for _ in ids)})", tuple(ids),
+            )
+            return {row["id"]: self._decode_run(row) for row in rows}
+
     def save_run(self, run: dict[str, Any], connection: DialectConnection | None = None) -> None:
         if connection is None:
             with self.transaction() as connection:
@@ -2232,10 +2242,10 @@ class Store:
         run = {k: v for k, v in run.items() if k not in {"collectionAttribution", "collectorDeleted"}}
         now = utc_now()
         sql = """
-            INSERT INTO runs(id, collector_id, data, created_at, updated_at) VALUES(?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at
+            INSERT INTO runs(id, collector_id, data, created_at, updated_at, status) VALUES(?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at, status=excluded.status
         """
-        params = (run["id"], run["collectorId"], self.dialect.json_param(run), now, now)
+        params = (run["id"], run["collectorId"], self.dialect.json_param(run), now, now, run.get("status"))
         connection.execute(sql, params)
 
     def save_items(self, run_id: str, items: list[dict[str, Any]], connection: DialectConnection | None = None) -> None:
@@ -2246,17 +2256,61 @@ class Store:
             self._replace_run_items(target, run_id, items)
 
     def _replace_run_items(self, connection: DialectConnection, run_id: str, items: list[dict[str, Any]]) -> None:
+        # Serialize writers to the same source, including retries outside Worker. SQLite holds BEGIN IMMEDIATE.
+        if self.dialect.name == "postgresql":
+            connection.execute("SELECT id FROM collectors WHERE id=(SELECT collector_id FROM runs WHERE id=?) FOR UPDATE", (run_id,))
+        owner = connection.execute(
+            "SELECT collection_id FROM source_history_ownership WHERE resource_type='run' AND resource_id=?", (run_id,),
+        ).fetchone()
+        cid = owner["collection_id"] if owner else ""
+        affected = self._run_keys(connection, run_id)
         connection.execute("DELETE FROM items WHERE run_id=?", (run_id,))
         for item in items:
+            key = (cid, item.get("collectorId") or "", item.get("entityKey") or "")
+            affected.add(key)
+            payload = {k: v for k, v in item.items() if k not in {"collectionAttribution", "collectorDeleted"}}
             connection.execute(
-                "INSERT INTO items(id, run_id, data, created_at) VALUES(?, ?, ?, ?)",
-                (
-                    item["id"],
-                    run_id,
-                    self.dialect.json_param({k: v for k, v in item.items() if k not in {"collectionAttribution", "collectorDeleted"}}),
-                    utc_now(),
-                ),
+                "INSERT INTO items(id, run_id, data, created_at, collection_id, collector_id, entity_key, decision, observed_at, "
+                "source_host) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (item["id"], run_id, self.dialect.json_param(payload), utc_now(), *key,
+                 item.get("decision"), item.get("observedAt"), item.get("sourceHost")),
             )
+        connection.execute("UPDATE runs SET items_revision=items_revision+1 WHERE id=?", (run_id,))
+        self._refresh_entities(connection, affected)
+
+    @staticmethod
+    def _run_keys(connection, run_id):
+        return {(r["collection_id"], r["collector_id"], r["entity_key"]) for r in connection.execute(
+            "SELECT DISTINCT collection_id, collector_id, entity_key FROM items WHERE run_id=?", (run_id,)
+        )}
+
+    def attribute_run_items(self, connection, run_id, cid):
+        # Late attribution of legacy history moves only that Run out of the unowned partition.
+        keys = self._run_keys(connection, run_id)
+        if keys:
+            connection.execute("UPDATE items SET collection_id=? WHERE run_id=?", (cid, run_id))
+            self._refresh_entities(connection, keys | {(cid, source, entity) for _, source, entity in keys})
+
+    def _refresh_entities(self, conn, affected):
+        """Recompute both winners by indexed seeks. A removed key can fall back to an older Run or disappear."""
+        keys = sorted(affected)
+        field = self.dialect.json_extract_text
+        match = "collector_id=k.collector_id AND collection_id=k.collection_id AND entity_key=k.entity_key"
+        order = "ORDER BY observed_at DESC, created_at DESC, id DESC LIMIT 1"
+        for start in range(0, len(keys), 300):
+            batch = keys[start:start + 300]
+            values = ",".join("(?,?,?)" for _ in batch)
+            params = tuple(v for key in batch for v in key)
+            conn.execute(f"DELETE FROM entity_current WHERE (collection_id,collector_id,entity_key) IN (VALUES {values})", params)
+            conn.execute(f"""
+                WITH keys(collection_id,collector_id,entity_key) AS (VALUES {values})
+                INSERT INTO entity_current
+                SELECT k.collection_id, k.collector_id, k.entity_key, i.id, i.decision, i.observed_at, i.created_at,
+                       a.id, a.observed_at, a.created_at, i.source_host, {field('i.data','collectorName')},
+                       a.source_host, {field('a.data','collectorName')}, ?
+                FROM keys k JOIN items i ON i.id=(SELECT id FROM items WHERE {match} {order})
+                LEFT JOIN items a ON a.id=(SELECT id FROM items WHERE {match} AND decision='accepted' {order})
+            """, (*params, utc_now()))
 
     def list_items(self) -> list[dict[str, Any]]:
         from extrio.collector_history import item_source
@@ -2270,7 +2324,6 @@ class Store:
     def latest_accepted_items(self, collector_id: str, entity_keys: set[str]) -> list[dict[str, Any]]:
         from extrio.collector_history import item_source
 
-        field = self.dialect.json_extract_text
         keys = sorted(entity_keys)
         items = []
         with self.connect() as connection:
@@ -2279,31 +2332,36 @@ class Store:
                 return []
             for offset in range(0, len(keys), 500):
                 batch = keys[offset : offset + 500]
-                placeholders = ",".join("?" for _ in batch)
+                # Unassigned legacy rows are eligible only before the first move. Pick a single
+                # winner across the two eligible partitions when both exist for the same key.
+                values = ",".join("(?)" for _ in batch)
                 rows = connection.execute(
-                    "SELECT data, collection_attribution FROM (SELECT data, collection_attribution, ROW_NUMBER() OVER ("
-                    f"PARTITION BY {field('data', 'entityKey')} "
-                    f"ORDER BY {field('data', 'observedAt')} DESC, created_at DESC, id DESC) AS rank "
-                    f"FROM {item_source()} WHERE {field('data', 'collectorId')}=? AND {field('data', 'entityKey')} IN ({placeholders}) "
-                    f"AND ({field('collection_attribution', 'collectionId')}=? OR (collection_attribution IS NULL AND ?=0)) "
-                    f"AND {field('data', 'decision')}='accepted') latest WHERE rank=1",
-                    (collector_id, *batch, collector["collectionId"], int(bool(collector.get("hasReassignmentHistory")))),
-                ).fetchall()
+                    f"WITH requested(key) AS (VALUES {values}) "
+                    f"SELECT data, collection_attribution FROM {item_source()} WHERE id IN ("
+                    "SELECT (SELECT latest_accepted_item_id FROM entity_current WHERE collector_id=? AND entity_key=requested.key "
+                    "AND latest_accepted_item_id IS NOT NULL AND (collection_id=? OR (collection_id='' AND ?=0)) "
+                    "ORDER BY latest_accepted_observed_at DESC,latest_accepted_created_at DESC,latest_accepted_item_id DESC LIMIT 1) "
+                    "FROM requested)",
+                    (*batch, collector_id, collector["collectionId"], int(bool(collector.get("hasReassignmentHistory")))),
+                )
                 items.extend(self._decode(row) for row in rows)
         return items
 
     def rejected_entities(self, collector_id: str, connection=None, *, limit: int = 50) -> tuple[int, list[dict]]:
-        field = self.dialect.json_extract_text
+        from extrio.collector_history import item_source
+
         collector = self.get_collector(collector_id, connection)
         if not collector:
             return 0, []
-        source, scope = self._item_query_source("entities", collector_id=collector_id)
-        query = (f"FROM {source} WHERE {field('data', 'decision')}='rejected' AND ({field('collection_attribution', 'collectionId')}=? "
-                 "OR (collection_attribution IS NULL AND ?=0))")
-        params = (*scope, collector['collectionId'], int(bool(collector.get('hasReassignmentHistory'))))
+        query = ("FROM entity_current WHERE collector_id=? AND latest_decision='rejected' "
+                 "AND (collection_id=? OR (collection_id='' AND ?=0))")
+        params = (collector_id, collector["collectionId"], int(bool(collector.get("hasReassignmentHistory"))))
         with nullcontext(connection) if connection is not None else self.connect() as target:
-            count = int(target.execute('SELECT COUNT(*) AS total ' + query, params).fetchone()['total'])
-            rows = target.execute('SELECT data, collection_attribution ' + query + ' ORDER BY id LIMIT ?', (*params, limit)).fetchall()
+            count = int(target.execute("SELECT COUNT(*) AS total " + query, params).fetchone()["total"])
+            rows = target.execute(
+                f"SELECT data, collection_attribution FROM {item_source()} WHERE id IN (SELECT latest_item_id {query} "
+                "ORDER BY latest_item_id LIMIT ?) ORDER BY id", (*params, limit),
+            )
             return count, [self._decode(row) for row in rows]
 
     def get_item(
@@ -2316,9 +2374,8 @@ class Store:
         with self.connect() as connection:
             collector_id = entity_key = None
             if view != "observations":
-                field = self.dialect.json_extract_text
                 partition = connection.execute(
-                    f"SELECT {field('data', 'collectorId')} AS collector, {field('data', 'entityKey')} AS entity FROM items WHERE id=?",
+                    "SELECT collector_id AS collector, entity_key AS entity FROM items WHERE id=?",
                     (item_id,),
                 ).fetchone()
                 if not partition:
@@ -2345,19 +2402,19 @@ class Store:
         clauses: list[str] = []
         params: list[Any] = []
         if collector_id is not None:
-            clauses.append(f"{self.dialect.json_extract_text('data', 'collectorId')}=?")
+            clauses.append("collector_id=?")
             params.append(collector_id)
         if run_id is not None:
             clauses.append("run_id=?")
             params.append(run_id)
         if decision is not None:
-            clauses.append(f"{self.dialect.json_extract_text('data', 'decision')}=?")
+            clauses.append("decision=?")
             params.append(decision)
         if entity_key is not None:
-            clauses.append(f"{self.dialect.json_extract_text('data', 'entityKey')}=?")
+            clauses.append("entity_key=?")
             params.append(entity_key)
         if source_host is not None:
-            clauses.append(f"{self.dialect.json_extract_text('data', 'sourceHost')}=?")
+            clauses.append("source_host=?")
             params.append(source_host)
         if q and q.strip():
             pattern = "%" + q.strip().lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
@@ -2370,34 +2427,28 @@ class Store:
             params.extend([pattern] * len(fields))
         return clauses, params
 
-    def _item_ranks(self, *, collector_id=None, collection_id=None, allowed_ids=None, entity_key=None, accepted=False):
-        """Rank narrow rows. Only whole partitions can be removed before ranking."""
-        field = self.dialect.json_extract_text
-        collector = field("i.data", "collectorId")
-        entity = field("i.data", "entityKey")
-        observed = field("i.data", "observedAt")
-        decision = field("i.data", "decision")
-        # Ownership is frozen at run creation, including for reassigned collectors.
-        scope = [(column, value) for column, value in (
-            (collector, collector_id), ("owner.collection_id", collection_id), (entity, entity_key)
-        ) if value is not None]
-        where = "WHERE " + " AND ".join(f"{column}=?" for column, _ in scope) if scope else ""
+    @staticmethod
+    def _entity_scope(collector_id=None, collection_id=None, entity_key=None, allowed_ids=None):
+        clauses, params = [], []
+        for name, value in (("collector_id", collector_id), ("collection_id", collection_id), ("entity_key", entity_key)):
+            if value is not None:
+                clauses.append(f"{name}=?")
+                params.append(value)
         if allowed_ids:
-            where += (" AND " if where else "WHERE ") + "owner.collection_id IN (" + ",".join("?" for _ in allowed_ids) + ")"
-        # The first accepted row in this same ordering is the latest valid entity.
-        accepted_rank = f", COUNT(CASE WHEN {decision}='accepted' THEN 1 END) OVER history AS accepted_rank" if accepted else ""
-        sql = f"""
-            SELECT i.id, {observed} AS observed, {entity} AS entity, {decision} AS outcome,
-                   ROW_NUMBER() OVER history AS entity_rank {accepted_rank}
-            FROM items i LEFT JOIN source_history_ownership owner
-              ON owner.resource_type='run' AND owner.resource_id=i.run_id
-            {where}
-            WINDOW history AS (
-                PARTITION BY {collector}, owner.collection_id, {entity}
-                ORDER BY {observed} DESC, i.created_at DESC, i.id DESC ROWS UNBOUNDED PRECEDING
-            )
-        """
-        return sql, tuple(value for _, value in scope) + tuple(allowed_ids or ())
+            clauses.append("collection_id IN (" + ",".join("?" for _ in allowed_ids) + ")")
+            params.extend(allowed_ids)
+        return " AND ".join(clauses) or "TRUE", tuple(params)
+
+    def _item_ranks(self, *, collector_id=None, collection_id=None, entity_key=None, accepted=True):
+        """Archive and portable snapshots only distinguish winners from historical rows."""
+        where, params = self._entity_scope(collector_id, collection_id, entity_key)
+        return f"""
+            SELECT i.id, i.observed_at AS observed, i.entity_key AS entity, i.decision AS outcome,
+                   CASE WHEN i.id=c.latest_item_id THEN 1 ELSE 2 END AS entity_rank,
+                   CASE WHEN i.id=c.latest_accepted_item_id THEN 1 ELSE 2 END AS accepted_rank
+            FROM items i JOIN entity_current c USING (collection_id,collector_id,entity_key)
+            WHERE {where}
+        """, params
 
     @staticmethod
     def _view_predicate(view):
@@ -2414,30 +2465,35 @@ class Store:
 
         if view == "observations":
             return item_source(), ()
-        ranks, params = self._item_ranks(collector_id=collector_id, entity_key=entity_key, accepted=view == "latest_accepted_entities",
-                                         allowed_ids=allowed_ids)
-        return (
-            f"(SELECT * FROM {item_source()} WHERE id IN "
-            f"(SELECT id FROM ({ranks}) ranked WHERE {self._view_predicate(view)})) current_items",
-            params,
-        )
+        where, params = self._entity_scope(collector_id, entity_key=entity_key, allowed_ids=allowed_ids)
+        column = self._current_column(view)
+        return f"(SELECT * FROM {item_source()} WHERE id IN (SELECT {column} FROM entity_current WHERE {where})) current_items", params
+
+    @staticmethod
+    def _current_column(view):
+        if view in {"entities", "latest_entities"}:
+            return "latest_item_id"
+        if view == "latest_accepted_entities":
+            return "latest_accepted_item_id"
+        raise ValueError("unsupported item view")
 
     def latest_run(self, connection, *, collector_id=None, collection_id=None):
         from extrio.collector_history import history_source
 
-        column = "collector_id" if collector_id else self.dialect.json_extract_text("collection_attribution", "collectionId")
+        where = "collector_id=?" if collector_id else (
+            "id IN (SELECT resource_id FROM source_history_ownership WHERE resource_type='run' AND collection_id=?)"
+        )
         return self._decode_run(connection.execute(
             f"SELECT data, created_at, collection_attribution, collector_deleted_at FROM {history_source('runs', 'run')} "
-            f"WHERE {column}=? ORDER BY created_at DESC, id DESC LIMIT 1", (collector_id or collection_id,),
+            f"WHERE {where} ORDER BY created_at DESC, id DESC LIMIT 1", (collector_id or collection_id,),
         ).fetchone())
 
     def dataset_summary(self, collection_id):
-        ranks, params = self._item_ranks(collection_id=collection_id, accepted=True)
         with self.connect() as conn:
             counts = conn.execute(
-                "SELECT COUNT(*) AS observations, "
-                f"COUNT(CASE WHEN {self._view_predicate('latest_accepted_entities')} THEN 1 END) AS accepted, "
-                f"COUNT(CASE WHEN entity_rank=1 AND outcome='rejected' THEN 1 END) AS pending FROM ({ranks}) ranked", params,
+                "SELECT (SELECT COUNT(*) FROM items WHERE collection_id=?) AS observations, "
+                "COUNT(latest_accepted_item_id) AS accepted, COUNT(CASE WHEN latest_decision='rejected' THEN 1 END) AS pending "
+                "FROM entity_current WHERE collection_id=?", (collection_id, collection_id),
             ).fetchone()
             result = {"observationCount": counts["observations"], "latestAcceptedEntityCount": counts["accepted"],
                       "pendingQualityCount": counts["pending"]}
@@ -2447,12 +2503,13 @@ class Store:
             } | coverage_metadata(run)
             return result
 
-    def _item_facets(self, connection: DialectConnection, source: str, params=()) -> dict[str, Any]:
-        field = self.dialect.json_extract_text
+    def _item_facets(self, connection, view, allowed_ids):
+        where, params = self._entity_scope(allowed_ids=allowed_ids)
+        prefix = "accepted_" if view == "latest_accepted_entities" else ""
         rows = connection.execute(
-            f"SELECT DISTINCT {field('data', 'sourceHost')} AS host, "
-            f"{field('data', 'collectorId')} AS collector_id, {field('data', 'collectorName')} AS name "
-            f"FROM {source} ORDER BY host, collector_id, name", params
+            f"SELECT DISTINCT {prefix}source_host AS host, collector_id, {prefix}collector_name AS name "
+            f"FROM entity_current WHERE {where} AND {self._current_column(view)} IS NOT NULL ORDER BY host, collector_id, name",
+            params,
         ).fetchall()
         collectors = {str(row["collector_id"]): str(row["name"]) for row in rows}
         return {
@@ -2504,20 +2561,31 @@ class Store:
             raise ValueError("page_number must be positive and cannot be combined with cursor")
         from extrio.collector_history import item_source
 
-        ranks, scope = self._item_ranks(collector_id=collector_id, entity_key=entity_key, accepted=view == "latest_accepted_entities",
-                                        allowed_ids=allowed_ids)
-        # Run, search and host apply to the ranked observation. Decision affects
-        # the selected view only, never the latest-rejected quality count.
+        where, scope = self._entity_scope(collector_id, entity_key=entity_key, allowed_ids=allowed_ids)
         filters, values = self._item_filter_clauses(
             collector_id=None, entity_key=None, decision=None, run_id=run_id, source_host=source_host, q=q,
         )
-        filtered = "JOIN items USING (id) WHERE " + " AND ".join(filters) if filters else ""
-        selected = self._view_predicate(view)
-        params = list(scope)
+        # Apply search to each winner independently. Quality always describes the latest observation,
+        # even if a different, older accepted record is selected for display.
+        def matches(column):
+            if not filters:
+                return ""
+            return f" AND EXISTS (SELECT 1 FROM items WHERE id=c.{column} AND " + " AND ".join(filters) + ")"
+
+        pending = f"SELECT 1 FROM entity_current c WHERE {where} AND latest_decision='rejected'" + matches("latest_item_id")
+        params = [*scope, *values, *scope, *values]
+        if view == "observations":
+            selected = "SELECT id, observed_at AS observed, entity_key AS entity FROM items WHERE " + " AND ".join([where, *filters])
+            outcome = "decision"
+        else:
+            column = self._current_column(view)
+            observed = "latest_accepted_observed_at" if view == "latest_accepted_entities" else "latest_observed_at"
+            outcome = "'accepted'" if view == "latest_accepted_entities" else "latest_decision"
+            selected = (f"SELECT {column} AS id, {observed} AS observed, entity_key AS entity FROM entity_current c "
+                        f"WHERE {where} AND {column} IS NOT NULL" + matches(column))
         if decision is not None:
-            selected += " AND outcome=?"
+            selected += f" AND {outcome}=?"
             params.append(decision)
-        params.extend(values)
         after = ""
         if cursor is not None:
             after = "AND (observed, entity, id) < (?, ?, ?)"
@@ -2530,26 +2598,19 @@ class Store:
             offset = "OFFSET (SELECT CASE WHEN total=0 THEN 0 WHEN total<=? THEN ((total-1)/?)*? ELSE ? END FROM totals)"
             params.extend((requested, limit, limit, requested))
 
-        # Share one window pass for the page, total and quality count. Fetch
-        # full payloads for at most limit+1 IDs. A left join keeps empty totals.
+        count = "(SELECT COUNT(*) FROM candidates)" if view != "observations" or page_number is not None else "0"
         sql = f"""
-            WITH ranked AS ({ranks}), candidates AS (
-                SELECT id, observed, entity, ({selected}) AS included,
-                       (entity_rank=1 AND outcome='rejected') AS pending
-                FROM ranked {filtered}
-            ), totals AS (
-                SELECT COUNT(CASE WHEN included THEN 1 END) AS total,
-                       COUNT(CASE WHEN pending THEN 1 END) AS pending_count FROM candidates
+            WITH pending AS ({pending}), candidates AS ({selected}), totals AS (
+                SELECT {count} AS total, (SELECT COUNT(*) FROM pending) AS pending_count
             ), page_ids AS (
-                SELECT id FROM candidates WHERE included {after}
+                SELECT id FROM candidates WHERE TRUE {after}
                 ORDER BY observed DESC, entity DESC, id DESC LIMIT ? {offset}
             ), page_rows AS (
-                SELECT id, data, collection_attribution, collector_deleted_at
+                SELECT id, data, observed_at, entity_key, collection_attribution, collector_deleted_at
                 FROM {item_source()} WHERE id IN (SELECT id FROM page_ids)
             )
             SELECT totals.*, page_rows.* FROM totals LEFT JOIN page_rows ON TRUE
-            ORDER BY {self.dialect.json_extract_text('data', 'observedAt')} DESC,
-                     {self.dialect.json_extract_text('data', 'entityKey')} DESC, id DESC
+            ORDER BY observed_at DESC, entity_key DESC, id DESC
         """
         with self.connect() as connection:
             rows = connection.execute(sql, tuple(params)).fetchall()
@@ -2571,10 +2632,8 @@ class Store:
                 metadata["pagination"] = {
                     "page": min(page_number, total_pages), "pageSize": limit, "totalPages": total_pages, "total": total,
                 }
-            if not compact and view != "observations":
-                # The console needs global facets even when one collector is selected.
-                source, facet_params = self._item_query_source(view, allowed_ids=allowed_ids)
-                metadata["facets"] = self._item_facets(connection, source, facet_params)
+            if not compact and view != "observations" and cursor is None and page_number in (None, 1):
+                metadata["facets"] = self._item_facets(connection, view, allowed_ids)
         has_more = len(rows) > limit
         items = [self._decode(row) for row in rows[:limit]]
         next_cursor = None
@@ -2611,8 +2670,6 @@ class Store:
         this generator only guarantees stable ordered streaming.
         """
 
-        observed_at = self.dialect.json_extract_text("data", "observedAt")
-        entity_key_expression = self.dialect.json_extract_text("data", "entityKey")
         source, scope = self._item_query_source(view, collector_id=collector_id, entity_key=entity_key)
         clauses, params = self._item_filter_clauses(
             collector_id=collector_id if view == "observations" else None,
@@ -2634,7 +2691,7 @@ class Store:
         with self.read_transaction() as connection:
             cursor = connection.export_cursor(
                 f"SELECT data, collection_attribution, collector_deleted_at FROM {source} {where} "
-                f"ORDER BY {observed_at} DESC, {entity_key_expression} DESC, id DESC",
+                "ORDER BY observed_at DESC, entity_key DESC, id DESC",
                 (*scope, *params),
             )
             while batch := cursor.fetchmany(500):
@@ -2643,10 +2700,10 @@ class Store:
                     yield project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
 
     def has_active_run(self, collector_id: str, connection: DialectConnection | None = None) -> bool:
-        query = "SELECT data FROM runs WHERE collector_id=?"
+        placeholders = ",".join("?" for _ in NONTERMINAL_RUN_STATUSES)
+        query = f"SELECT 1 FROM runs WHERE collector_id=? AND status IN ({placeholders}) LIMIT 1"
         with nullcontext(connection) if connection is not None else self.connect() as target:
-            rows = target.execute(query, (collector_id,)).fetchall()
-            return any(self.dialect.decode_json(row["data"])["status"] in NONTERMINAL_RUN_STATUSES for row in rows)
+            return target.execute(query, (collector_id, *NONTERMINAL_RUN_STATUSES)).fetchone() is not None
 
     def ensure_signing_key(self, signing_key: dict[str, Any], *, audit: dict[str, Any] | None = None) -> dict[str, Any]:
         with self.transaction() as connection:
@@ -3349,18 +3406,26 @@ class Store:
                 "SELECT * FROM delivery_attempts WHERE delivery_id=? ORDER BY attempt_no",
                 (delivery_id,),
             ).fetchall()
-        return [
-            {
-                "id": row["id"],
-                "deliveryId": row["delivery_id"],
-                "attemptNo": int(row["attempt_no"]),
-                "startedAt": row["started_at"],
-                "finishedAt": row["finished_at"],
-                "statusCode": row["status_code"],
-                "error": row["error"],
-            }
-            for row in rows
-        ]
+        return [self._attempt_view(row) for row in rows]
+
+    def latest_delivery_attempts(self, ids):
+        if not ids:
+            return {}
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT a.* FROM delivery_attempts a JOIN (SELECT delivery_id, MAX(attempt_no) AS attempt_no "
+                f"FROM delivery_attempts WHERE delivery_id IN ({','.join('?' for _ in ids)}) GROUP BY delivery_id) latest "
+                "USING (delivery_id, attempt_no)", tuple(ids),
+            )
+            return {row["delivery_id"]: self._attempt_view(row) for row in rows}
+
+    @staticmethod
+    def _attempt_view(row):
+        return {
+            "id": row["id"], "deliveryId": row["delivery_id"], "attemptNo": int(row["attempt_no"]),
+            "startedAt": row["started_at"], "finishedAt": row["finished_at"],
+            "statusCode": row["status_code"], "error": row["error"],
+        }
 
     @staticmethod
     def _delivery_view(row: Any, include_sink: bool = False) -> dict[str, Any]:
@@ -3396,7 +3461,7 @@ class Store:
         return {str(row["status"]): int(row["total"]) for row in rows}
 
     def count_runs_by_status(self, *, within_days: int | None = None) -> dict[str, int]:
-        """Count runs grouped by their run status (JSON payload field).
+        """Count runs grouped by their run status.
 
         ``within_days`` restricts the count to runs created at or after
         ``now - within_days``. Timestamps are ISO-8601 TEXT on both dialects,
@@ -3406,7 +3471,6 @@ class Store:
 
         if within_days is not None and within_days < 0:
             raise ValueError("within_days must be non-negative")
-        status_expression = self.dialect.json_extract_text("data", "status")
         where = ""
         params: tuple[Any, ...] = ()
         if within_days is not None:
@@ -3415,18 +3479,17 @@ class Store:
             params = (cutoff,)
         with self.connect() as connection:
             rows = connection.execute(
-                f"SELECT {status_expression} AS status, COUNT(*) AS total FROM runs {where} GROUP BY {status_expression}",
+                f"SELECT status, COUNT(*) AS total FROM runs {where} GROUP BY status",
                 params,
             ).fetchall()
         return {str(row["status"]): int(row["total"]) for row in rows}
 
     def count_items_by_decision(self) -> dict[str, int]:
-        """Count items grouped by their review decision (JSON payload field)."""
+        """Count items grouped by their review decision."""
 
-        decision_expression = self.dialect.json_extract_text("data", "decision")
         with self.connect() as connection:
             rows = connection.execute(
-                f"SELECT {decision_expression} AS decision, COUNT(*) AS total FROM items GROUP BY {decision_expression}"
+                "SELECT decision, COUNT(*) AS total FROM items GROUP BY decision"
             ).fetchall()
         return {str(row["decision"]): int(row["total"]) for row in rows}
 
@@ -3452,7 +3515,6 @@ class Store:
 
         if limit < 1:
             raise ValueError("limit must be positive")
-        status_expression = self.dialect.json_extract_text("data", "status")
         from extrio.collector_history import history_source
 
         owner_id = self.dialect.json_extract_text("collection_attribution", "collectionId")
@@ -3461,7 +3523,7 @@ class Store:
             if collector is None:
                 return []
             rows = connection.execute(
-                f"SELECT {status_expression} AS status FROM {history_source('runs', 'run')} WHERE collector_id=? "
+                f"SELECT status FROM {history_source('runs', 'run')} WHERE collector_id=? "
                 f"AND ({owner_id}=? OR (collection_attribution IS NULL AND ?=0)) "
                 "ORDER BY created_at DESC, updated_at DESC, id DESC LIMIT ?",
                 (collector_id, collector["collectionId"], int(bool(collector.get("hasReassignmentHistory"))), limit),
@@ -3529,15 +3591,13 @@ class Store:
     ) -> Iterator[dict[str, Any]]:
         """Yield a collector's items whose ``observedAt`` falls inside the window.
 
-        Follows the ``list_items_cursor`` JSON-extract ordering contract:
+        Follows the ``list_items_cursor`` ordering contract:
         ``(observedAt DESC, entityKey DESC, id DESC)``. ``since``/``until`` are
         inclusive bounds compared lexicographically against the ISO-8601
         ``observedAt`` payload field, mirroring the ``created_at`` TEXT
         comparisons used by ``count_runs_by_status``.
         """
 
-        observed_at = self.dialect.json_extract_text("data", "observedAt")
-        entity_key_expression = self.dialect.json_extract_text("data", "entityKey")
         clauses, params = self._item_filter_clauses(
             collector_id=collector_id,
             run_id=None,
@@ -3545,10 +3605,10 @@ class Store:
             entity_key=None,
         )
         if since:
-            clauses.append(f"{observed_at}>=?")
+            clauses.append("observed_at>=?")
             params.append(since)
         if until:
-            clauses.append(f"{observed_at}<=?")
+            clauses.append("observed_at<=?")
             params.append(until)
         where = f"WHERE {' AND '.join(clauses)}"
         connection = self.connect()
@@ -3557,7 +3617,7 @@ class Store:
 
             cursor = connection.execute(
                 f"SELECT data, collection_attribution, collector_deleted_at FROM {item_source()} {where} "
-                f"ORDER BY {observed_at} DESC, {entity_key_expression} DESC, id DESC",
+                "ORDER BY observed_at DESC, entity_key DESC, id DESC",
                 tuple(params),
             )
             while batch := cursor.fetchmany(500):
