@@ -26,6 +26,7 @@ class Decision:
 POLICIES = {
     "identity.read": Policy(ROLES, ()),
     "console.read": Policy(ROLES),
+    "auth.session": Policy(ROLES),
     "auth.reauthenticate": Policy(ROLES),
     "user.read": Policy(ADMIN),
     "user.manage": Policy(ADMIN, step_up=True),
@@ -119,6 +120,26 @@ def visible_source(store, source, allowed_ids):
 
 
 ROUTES = {
+    # Browser session endpoints perform their own authentication. Agents are excluded.
+    "GET /auth/state": "auth.session",
+    "POST /auth/setup": "auth.session",
+    "POST /auth/login": "auth.session",
+    "POST /auth/logout": "auth.session",
+    "GET /collection-templates": "console.read",
+    "GET /collections/{collection_id}/field-suggestions": "console.read",
+    "GET /collections/{collection_id}/versions": "console.read",
+    "GET /collections/{collection_id}/versions/{version_id}": "console.read",
+    "GET /collectors/{collector_id}/collection-migration": "console.read",
+    "GET /collectors/{collector_id}/evidence-bundle": "console.read",
+    "GET /collectors/{collector_id}/lifecycle": "console.read",
+    "GET /collectors/{collector_id}/reassignment": "console.read",
+    "GET /overview": "console.read",
+    "GET /recovery-batches/{batch_id}": "console.read",
+    "GET /runs/{run_id}/recovery": "console.read",
+    "GET /runtime": "console.read",
+    "GET /settings/model": "console.read",
+    "GET /settings/models": "console.read",
+    "GET /settings/platform": "console.read",
     "GET /access-profiles": "profile.read",
     "GET /access-profiles/{profile_id}": "profile.read",
     "POST /access-profiles": "profile.manage",

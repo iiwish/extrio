@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from bs4 import BeautifulSoup, UnicodeDammit
+from bs4 import UnicodeDammit
 from jsonschema import ValidationError
 from soupsieve.util import SelectorSyntaxError
 
+from extrio.adapters.profiles import RESOLUTION, RESOLUTION_V2, RESOLUTION_V3, profile_hosts, supports_resolution
+from extrio.adapters.registry import adapter_for, redirect_upgrade
 from extrio.adaptive_compile import CURRENT_SESSION
 from extrio.config import get_settings
 from extrio.contracts import ContractBundle, sha256_digest
@@ -51,18 +53,10 @@ class SourceSample:
 async def _fetch_source_sample(crawler, network, url: str, config):
     # These publisher templates expose the complete notice DOM over anonymous
     # HTTP. Do not run their analytics/counter POST scripts to read static text.
-    if urlsplit(url).hostname in {'www.bidding.csg.cn', 'czzx.fudan.edu.cn', 'ztb.xmu.edu.cn', 'www.gdebidding.com',
-                                 'search.ccgp.gov.cn', 'www.ccgp.gov.cn'}:
+    if adapter_for(url).prefer_static_http():
         response = (await network.fetch(url, respect_robots=True)).require_success()
         return SourceSample(UnicodeDammit(response.body).unicode_markup or response.body.decode('utf-8', errors='replace'), response.url)
     return await crawler.arun(url=url, config=config)
-
-
-def _requires_pagination_browser(html: str, url: str) -> bool:
-    if urlsplit(url).hostname != 'www.ccgp.gov.cn':
-        return False
-    soup = BeautifulSoup(html, 'html.parser')
-    return bool(soup.select_one('p.pager') and any('Pager(' in node.get_text() for node in soup.select('script:not([src])')))
 
 
 def _validation_feedback(exc: Exception, code: str) -> list[dict]:
@@ -282,26 +276,15 @@ class SourceExplorer:
             page_timeout=30_000,
             delay_before_return_html=3.0,
         )
-        from extrio.official_documents import (
-            RESOLUTION,
-            RESOLUTION_V2,
-            RESOLUTION_V3,
-            OfficialDocuments,
-            profile_hosts,
-            supports_resolution,
-        )
-
         document_profile = repair_spec['collect'].get('detail', {}).get('resolution') if repair_spec else RESOLUTION
-        from extrio.public_pagination import ccgp_search_hosts
-
-        archive_hosts = ccgp_search_hosts(collector['sourceUrl'])
+        archive_hosts = adapter_for(collector['sourceUrl']).archive_hosts(collector['sourceUrl'])
         use_documents = (supports_resolution(collector['sourceUrl']) and self.model_compiler is not None
                          and document_profile in {RESOLUTION, RESOLUTION_V2, RESOLUTION_V3})
         network = SourceNetwork(
             profile_hosts(collector['sourceUrl']) if use_documents else archive_hosts or {urlsplit(collector["sourceUrl"]).hostname or ""},
             allow_localhost=get_settings().allow_http_localhost,
             allow_http=self.allow_http(),
-            upgrade_fudan_original=use_documents, credentials=credentials,
+            redirect_upgrade_hook=redirect_upgrade if use_documents else None, credentials=credentials,
         )
         async with network, RestrictedBrowser(network) as crawler:
             await progress("fetching_list", 10, metrics)
@@ -311,21 +294,18 @@ class SourceExplorer:
             if requires_browser:
                 settled_result = await crawler.arun(url=collector["sourceUrl"], config=config)
                 source_html = settled_result.html
-            requires_browser = requires_browser or _requires_pagination_browser(source_html, collector['sourceUrl'])
+            requires_browser = requires_browser or adapter_for(collector['sourceUrl']).requires_browser(source_html, collector['sourceUrl'])
             effective_url = list_result.redirected_url or collector["sourceUrl"]
             list_html = source_html
-            from extrio.public_pagination import hospital_list_request, hospital_paging_script, validate_hospital_list
-
-            paging_script_url = hospital_paging_script(source_html, effective_url)
+            adapter = adapter_for(effective_url)
+            paging_script_url = adapter.paging_script(source_html, effective_url)
             if paging_script_url:
                 script_response = (await network.fetch(paging_script_url, respect_robots=True)).require_success()
                 script = script_response.body.decode('utf-8')
-                api_url = hospital_list_request(source_html, effective_url, script)
-                if not api_url:
-                    raise ValueError('hospital_public_pagination_script_changed')
+                api_url = adapter.list_request(source_html, effective_url, script)
                 api_response = (await network.fetch(api_url, respect_robots=True)).require_success()
                 list_html = api_response.body.decode('utf-8')
-                validate_hospital_list(api_url, list_html)
+                adapter.list_response_validator(api_url, list_html)
                 (artifact_dir / 'source-shell.html').write_text(source_html, encoding='utf-8')
                 (artifact_dir / 'pagination-source.js').write_text(script, encoding='utf-8')
                 effective_url = api_response.url
@@ -377,11 +357,7 @@ class SourceExplorer:
                                 or (use_documents and any(not r.get('listTitle', r.get('title')) for r in discovered_records))):
                             issues.append({'code': 'LIST_FIELD_MISSING', 'field': 'list.listTitle', 'stage': 'list',
                                            'reason': 'Required listTitle is empty. Read actual rows; do not invent title attributes.'})
-                        if (urlsplit(effective_url).hostname == 'www.bidding.csg.cn'
-                                and any(str(record.get('listTitle', '')).endswith(('...', '…')) for record in discovered_records)
-                                and any(not record.get('publishedAt') for record in discovered_records)):
-                            issues.append({'code': 'LIST_DATE_REQUIRED', 'field': 'list.fields.publishedAt', 'stage': 'list',
-                                           'reason': 'CSG truncated titles require list publishedAt from span.Right span.Gray.'})
+                        issues.extend(adapter_for(effective_url).list_issues(discovered_records))
                         if issues:
                             if not session:
                                 error = ModelCompileError('列表分页规则未通过样本验证。')
@@ -424,9 +400,16 @@ class SourceExplorer:
             if detail_urls:
                 await progress("discovering_details", 45, metrics)
                 await progress("fetching_details", 52, metrics)
-                resolver = (OfficialDocuments(network, collector['sourceUrl'], lambda name, data: (artifact_dir / name).write_bytes(data),
-                                              profile=document_profile)
-                            if use_documents else None)
+                resolver = (
+                    adapter_for(collector["sourceUrl"]).detail_resolver(
+                        network,
+                        collector["sourceUrl"],
+                        lambda name, data: (artifact_dir / name).write_bytes(data),
+                        profile=document_profile,
+                    )
+                    if use_documents
+                    else None
+                )
                 try:
                     for index, detail_url in enumerate(detail_urls[:3], start=1):
                         if resolver:

@@ -12,6 +12,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from bs4 import UnicodeDammit
 from crawlee import Request
 
+from extrio.adapters.profiles import validate_resolution
+from extrio.adapters.registry import adapter_for, redirect_upgrade
 from extrio.config import get_settings
 from extrio.harvest import TITLE_MISMATCH_REASON, discover_records_from_spec, looks_like_dynamic_list_shell, make_item
 from extrio.local_evidence import LocalEvidence
@@ -117,8 +119,6 @@ class CrawleeRuntime:
 
     async def run(self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback, *, credentials=None) -> RunResult:
         spec = collector["candidate"]["gatherSpec"]
-        from extrio.official_documents import validate_resolution
-
         validate_resolution(spec)
         if bool(spec["sourceContext"].get("accessProfileRef")) != bool(credentials):
             raise SourceNetworkError("anonymous_get_only")
@@ -143,7 +143,7 @@ class CrawleeRuntime:
             max_concurrency=int(rate_limit.get("maxConcurrency", 4)),
             requests_per_second=rate_limit.get("rps"),
             max_attempts=int(spec["collect"].get("requestRetry", {}).get("maxAttempts", 3)),
-            upgrade_fudan_original=bool(spec['collect'].get('detail', {}).get('resolution')),
+            redirect_upgrade_hook=redirect_upgrade if spec['collect'].get('detail', {}).get('resolution') else None,
             budget=FetchBudget(
                 max_page_bytes=min(int(request_policy.get("maxResponseBytes", 5_000_000)), 5_000_000),
                 max_total_bytes=int(budget.get("maxTotalBytes", 50_000_000)),
@@ -280,13 +280,12 @@ class CrawleeRuntime:
                 metrics["listPagesFetched"] += 1
                 evidence.write(f"list-{page_index + 1:03d}.html", html)
                 response_url = _network.get().final_urls.get(next_url, next_url)
-                from extrio.public_pagination import public_list_response_issue, validate_hospital_list, verified_empty_public_list
-
-                validate_hospital_list(response_url, html)
-                issue = public_list_response_issue(response_url, html)
+                adapter = adapter_for(response_url)
+                adapter.list_response_validator(response_url, html)
+                issue = adapter.list_issue(response_url, html)
                 discovered, discovered_next_url = ([], None) if issue else discover_records_from_spec(
                     html, response_url, list_spec, retain_self_next=observed)
-                if not discovered and observed and (page_index == 0 or not verified_empty_public_list(response_url, html)):
+                if not discovered and observed and (page_index == 0 or not adapter.verified_empty(response_url, html)):
                     issue = issue or 'source_structure_mismatch'
                 if issue:
                     # No detail requests or unpersisted continuation may follow
@@ -376,27 +375,30 @@ class CrawleeRuntime:
                     stop_reason = "checkpoint_reached" if run.get("executionMode") == "incremental" else "time_window_reached"
                     break
                 if not next_url:
-                    from extrio.public_pagination import ccgp_window_truncated
-
-                    stop_reason = ('source_window_truncated' if observed and oldest_before
-                                   and ccgp_window_truncated(page_url, html, oldest_before, run['windowStart']) else 'next_link_exhausted')
+                    stop_reason = (
+                        "source_window_truncated"
+                        if observed
+                        and oldest_before
+                        and adapter_for(page_url).window_truncated(page_url, html, oldest_before, run["windowStart"])
+                        else "next_link_exhausted"
+                    )
                     break
             if observed:
                 if seeking_anchor:
-                    stop_reason = 'coverage_order_unverified'
-                coverage_complete = stop_reason in {'next_link_exhausted', 'time_window_reached', 'checkpoint_reached'}
-                if coverage_complete or stop_reason not in {'max_items', 'max_pages'}:
+                    stop_reason = "coverage_order_unverified"
+                coverage_complete = stop_reason in {"next_link_exhausted", "time_window_reached", "checkpoint_reached"}
+                if coverage_complete or stop_reason not in {"max_items", "max_pages"}:
                     coverage_progress = None
             detail_records = dict(list(detail_records.items())[:max_items])
             detail_urls = list(detail_records)
             metrics["detailUrlsDiscovered"] = len(detail_urls)
             await progress("discovering_details", 45, metrics)
             _network.get().static_headers = collect["detail"].get("request", {}).get("headers", {})
-            detail_transport = collect['detail'].get('transport', transport)
-            if collect['detail'].get('resolution'):
-                from extrio.official_documents import OfficialDocuments
-
-                resolver = OfficialDocuments(_network.get(), entrypoint, evidence.write, profile=collect['detail']['resolution'])
+            detail_transport = collect["detail"].get("transport", transport)
+            if collect["detail"].get("resolution"):
+                resolver = adapter_for(entrypoint).detail_resolver(
+                    _network.get(), entrypoint, evidence.write, profile=collect["detail"]["resolution"]
+                )
                 pages = {}
                 try:
                     for index, url in enumerate(detail_urls, 1):

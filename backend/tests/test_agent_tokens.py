@@ -353,7 +353,7 @@ def test_authorization_matrix_and_openapi_parity():
             "run.trigger run.cancel run.recover webhook.manage proposal.create"
         ),
         ROLES: (
-            "identity.read console.read auth.reauthenticate collection.read collection.detail collector.read run.read "
+            "identity.read console.read auth.session auth.reauthenticate collection.read collection.detail collector.read run.read "
             "item.read data.export analytics.query delivery.read proposal.read"
         ),
     }

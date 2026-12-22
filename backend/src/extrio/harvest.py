@@ -2,16 +2,19 @@ import copy
 import hashlib
 import json
 import re
-import unicodedata
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from bs4 import BeautifulSoup, CData, NavigableString, Tag
-from bs4.element import PageElement
+from bs4 import BeautifulSoup
 from jsonpath_ng.ext import parse as parse_jsonpath
 
+from extrio.adapters.profiles import profile_hosts, validate_resolution
+from extrio.adapters.registry import adapter_for
 from extrio.contracts import ContractBundle, sha256_digest
+from extrio.extraction import ARTICLE_LIMIT as ARTICLE_LIMIT
+from extrio.extraction import ARTICLE_TRUNCATION as ARTICLE_TRUNCATION
+from extrio.extraction import article_text, bounded_article, selector_value, selector_values, titles_consistent
 from extrio.integrity import calculate_rule_digest
 from extrio.pagination import navigation_url
 
@@ -73,120 +76,6 @@ def detect_profile(html: str) -> dict[str, Any]:
 
 def now_display() -> str:
     return datetime.now(UTC).astimezone().strftime("%Y-%m-%d %H:%M")
-
-
-def selector_value(node: BeautifulSoup | Tag, selector: str, base_url: str) -> str:
-    raw = selector.removeprefix("css:")
-    attribute = None
-    if "::attr(" in raw:
-        raw, attribute = raw.rsplit("::attr(", 1)
-        attribute = attribute.rstrip(")")
-    elif raw.endswith("::text"):
-        raw = raw.removesuffix("::text")
-        attribute = "__text__"
-    elif raw.endswith("::html"):
-        raw = raw.removesuffix("::html")
-        attribute = "__html__"
-    selected = node.select_one(raw)
-    if selected is None:
-        return ""
-    if attribute == "__text__":
-        return selected.get_text(" ", strip=True)
-    if attribute == "__html__":
-        return selected.decode_contents()
-    if attribute:
-        value = str(selected.get(attribute, "")).strip()
-        return urljoin(base_url, value) if attribute in {"href", "src"} else value
-    return selected.get_text(" ", strip=True)
-
-
-ARTICLE_LIMIT = 200_000
-ARTICLE_TRUNCATION = "\n…[正文已截断]"
-_ARTICLE_SKIP = {
-    "script", "style", "noscript", "template", "svg", "nav", "header", "footer", "aside", "iframe", "object", "embed",
-    "input", "select", "button", "textarea", "option", "datalist", "optgroup",
-}
-_ARTICLE_SKIP_CLASSES = {"breadcrumb", "pagination", "footer", "nav", "navbar"}
-_ARTICLE_BLOCKS = {"br", "p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "pre", "blockquote"}
-_HIDDEN_STYLE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.I)
-
-
-def bounded_article(text: str) -> str:
-    text = text.replace("\x00", "").strip()
-    if len(text) <= ARTICLE_LIMIT:
-        return text
-    return text[:ARTICLE_LIMIT - len(ARTICLE_TRUNCATION)] + ARTICLE_TRUNCATION
-
-
-def article_text(node: Tag | None) -> str:
-    """Walk the evidence tree once, skipping noise subtrees without editing siblings."""
-    if node is None:
-        return ""
-    parts: list[str] = []
-    # Plain strings on the stack are closing separators, distinct from BS4 text nodes.
-    stack: list[PageElement | str] = [node]
-    while stack:
-        current = stack.pop()
-        if type(current) is str:
-            parts.append(current)
-            continue
-        if not isinstance(current, Tag):
-            if type(current) in (NavigableString, CData):
-                # Indentation between cells must not split a row into separate lines.
-                if current.parent and current.parent.name == "tr" and not current.strip():
-                    continue
-                parts.append(current.replace("\t", " "))
-            continue
-        attrs = current.attrs
-        if (
-            current.name in _ARTICLE_SKIP or "hidden" in attrs or attrs.get("aria-hidden") == "true"
-            or attrs.get("role") in ("navigation", "contentinfo")
-            or not _ARTICLE_SKIP_CLASSES.isdisjoint(attrs.get("class", ()))
-            or _HIDDEN_STYLE.search(attrs.get("style", ""))
-        ):
-            continue
-        if current.name in _ARTICLE_BLOCKS:
-            parts.append("\n")
-            stack.append("\n")
-        elif current.name in ("td", "th"):
-            stack.append("\t")
-        stack.extend(reversed(current.contents))
-
-    lines = ("\t".join(" ".join(cell.split()) for cell in line.split("\t")).strip()
-             for line in "".join(parts).splitlines())
-    return bounded_article("\n".join(line for line in lines if line))
-
-
-def selector_values(node: BeautifulSoup | Tag, selector: str, base_url: str, *, article=False) -> list[str]:
-    raw = selector.removeprefix("css:")
-    attribute = None
-    if "::attr(" in raw:
-        raw, attribute = raw.rsplit("::attr(", 1)
-        attribute = attribute.rstrip(")")
-    elif raw.endswith("::text"):
-        raw = raw.removesuffix("::text")
-        attribute = "__text__"
-    elif raw.endswith("::html"):
-        raw = raw.removesuffix("::html")
-        attribute = "__html__"
-
-    values: list[str] = []
-    for selected in node.select(raw):
-        if article and attribute in (None, "__text__", "__html__"):
-            value = article_text(selected)
-        elif attribute == "__text__":
-            value = selected.get_text(" ", strip=True)
-        elif attribute == "__html__":
-            value = selected.decode_contents()
-        elif attribute:
-            value = str(selected.get(attribute, "")).strip()
-            if attribute in {"href", "src"}:
-                value = urljoin(base_url, value)
-        else:
-            value = selected.get_text(" ", strip=True)
-        if value:
-            values.append(value)
-    return values
 
 
 def jsonpath_values(node: Any, selector: str) -> list[Any]:
@@ -462,9 +351,7 @@ def build_gather_spec(
     spec["compiler"]["agent"] = {"provider": "local", "model": "local-heuristic", "promptVersion": "1.1", "toolchainVersion": "1.0"}
     spec["sourceContext"]["entrypoints"] = [collector["sourceUrl"]]
     spec["sourceContext"]["allowedHosts"] = [host]
-    from extrio.public_pagination import ccgp_search_hosts
-
-    if archive_hosts := ccgp_search_hosts(collector['sourceUrl']):
+    if archive_hosts := adapter_for(collector['sourceUrl']).archive_hosts(collector['sourceUrl']):
         spec['sourceContext']['allowedHosts'] = sorted(archive_hosts)
     spec["sourceContext"].pop("accessProfileRef", None)
     if collector.get("accessProfileRef"):
@@ -661,8 +548,6 @@ def build_gather_spec_from_plan(
         if detail_plan.get('transport'):
             spec['collect']['detail']['transport'] = detail_plan['transport']
         if detail_plan.get('resolution'):
-            from extrio.official_documents import profile_hosts, validate_resolution
-
             spec['collect']['detail']['resolution'] = detail_plan['resolution']
             spec['sourceContext']['allowedHosts'] = sorted(profile_hosts(collector['sourceUrl']))
             validate_resolution(spec)
@@ -923,9 +808,7 @@ def make_item(
                                               str(bound_value('publishedAt') or ''), source_record or {})
     )
     if title_mismatch and collect.get('detail', {}).get('resolution'):
-        from extrio.official_documents import resolved_title_matches
-
-        title_mismatch = not resolved_title_matches(source_url, json.loads(html), source_record or {})
+        title_mismatch = not adapter_for(source_url).resolved_title_matches(source_url, json.loads(html), source_record or {})
     resolution = None
     if collect.get('detail', {}).get('resolution'):
         resolution = json.loads(html).get('resolution')
@@ -1006,28 +889,7 @@ def make_item(
 
 
 def publisher_truncated_title_match(url: str, html: str, title: str, shown: str, published: str, record: dict) -> bool:
-    """CSG truncates list labels; require three independent document checks."""
-    if urlsplit(url).hostname != 'www.bidding.csg.cn' or record.get('detailUrl') != url or not shown.endswith(('...', '…')):
-        return False
-    prefix = re.sub(r'\s+', '', unicodedata.normalize('NFKC', shown.rstrip('. …')))
-    full = re.sub(r'\s+', '', unicodedata.normalize('NFKC', title))
-    if len(prefix) < 40 or not full.startswith(prefix):
-        return False
-    list_date = re.search(r'\d{4}-\d{2}-\d{2}', str(record.get('listPublishedAt') or record.get('publishedAt') or ''))
-    detail_date = re.search(r'\d{4}-\d{2}-\d{2}', published)
-    crumb = BeautifulSoup(html, 'html.parser').select_one('.W1200.Center.Top18')
-    return bool(list_date and detail_date and list_date[0] == detail_date[0] and crumb
-                and titles_consistent(title, crumb.get_text(' ', strip=True).rsplit('>', 1)[-1].strip()))
-
-
-def titles_consistent(detail_title: str, list_title: str) -> bool:
-    return _normalized_title(detail_title) == _normalized_title(list_title)
-
-
-def _normalized_title(value: str) -> str:
-    normalized = unicodedata.normalize("NFKC", value).strip().casefold()
-    normalized = re.sub(r"^[\[【(（][^\]】)）]{1,20}[\]】)）]", "", normalized).strip()
-    return re.sub(r"[\W_]+", "", normalized, flags=re.UNICODE)
+    return adapter_for(url).truncated_title_match(url, html, title, shown, published, record)
 
 
 def stable_json(value: Any) -> str:

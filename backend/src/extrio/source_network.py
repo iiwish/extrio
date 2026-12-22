@@ -7,6 +7,7 @@ import socket
 import ssl
 import weakref
 import zlib
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
 from dataclasses import dataclass
@@ -158,7 +159,7 @@ class SourceNetwork:
         max_concurrency: int = 4,
         requests_per_second: float | None = None,
         max_attempts: int = 3,
-        upgrade_fudan_original: bool = False,
+        redirect_upgrade_hook: Callable[[str, str], str | None] | None = None,
         credentials: CredentialProvider | None = None,
     ):
         self.credentials = credentials
@@ -175,7 +176,7 @@ class SourceNetwork:
         self.max_redirects = max(0, min(max_redirects, 5))
         self.request_timeout = min(request_timeout, 30)
         self.max_attempts = max(1, min(max_attempts, 3))
-        self.upgrade_fudan_original = upgrade_fudan_original
+        self.redirect_upgrade_hook = redirect_upgrade_hook
         self.redirect_evidence: list[dict] = []
         self.max_concurrency = max(1, min(max_concurrency, 4))
         self.slots = asyncio.Semaphore(self.max_concurrency)
@@ -317,15 +318,11 @@ class SourceNetwork:
                 raise SourceNetworkError("redirect_missing_location")
             next_url = urljoin(url, location)
             if urlsplit(url).scheme == "https" and urlsplit(next_url).scheme != "https":
-                from extrio.official_documents import ccgp_notice, https_original
-
-                if (self.upgrade_fudan_original and urlsplit(url).hostname == "czzx.fudan.edu.cn"
-                        and urlsplit(url).path.startswith("/_redirect") and ccgp_notice(next_url)):
-                    upgraded = https_original(next_url)
-                    self.redirect_evidence.append({"url": url, "status": result.status, "location": next_url, "upgradedTo": upgraded})
-                    next_url = upgraded
-                else:
+                upgraded = self.redirect_upgrade_hook(url, next_url) if self.redirect_upgrade_hook else None
+                if not upgraded or urlsplit(upgraded).scheme != "https":
                     raise SourceNetworkError("redirect_https_downgrade")
+                self.redirect_evidence.append({"url": url, "status": result.status, "location": next_url, "upgradedTo": upgraded})
+                next_url = upgraded
             trusted_chain = trusted_chain and origin(url) == origin(next_url)
             await self.target(next_url)
             if not follow_redirects:

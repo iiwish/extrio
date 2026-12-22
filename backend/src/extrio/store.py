@@ -1,4 +1,5 @@
 import base64
+import copy
 import fcntl
 import hashlib
 import json
@@ -226,6 +227,7 @@ def coverage_metadata(run):
 
 class Store:
     def __init__(self, path: Path, *, database_url: str | None = None):
+        self._connection: DialectConnection | None = None
         self._init_lock = threading.Lock()
         settings = get_settings()
         effective_url = database_url if database_url is not None else settings.database_url
@@ -239,7 +241,21 @@ class Store:
         self.database_url = effective_url or None
         self.path = sqlite_path
 
-    def connect(self) -> DialectConnection:
+    def with_connection(self, connection: DialectConnection) -> "Store":
+        """Share initialized state while leaving transaction ownership with the caller."""
+        bound = copy.copy(self)
+        bound._connection = connection
+        return bound
+
+    @property
+    def conn(self) -> DialectConnection:
+        if self._connection is None:
+            raise RuntimeError("A command transaction is required")
+        return self._connection
+
+    def connect(self) -> AbstractContextManager[DialectConnection]:
+        if self._connection is not None:
+            return nullcontext(self.conn)
         return self.dialect.connect(self.database_url, self.path)
 
     def close(self) -> None:
@@ -247,10 +263,12 @@ class Store:
         self.dialect.close()
 
     def transaction(self) -> AbstractContextManager[DialectConnection]:
+        if self._connection is not None:
+            return nullcontext(self.conn)
         return self.dialect.transaction(self.database_url, self.path)
 
     @contextmanager
-    def command(self, collector_id: str | None = None, *, source_work: bool = False) -> Iterator["CommandStore"]:
+    def command(self, collector_id: str | None = None, *, source_work: bool = False) -> Iterator["Store"]:
         from extrio.collection_workflows import lock_collector
 
         with self.transaction() as conn:
@@ -261,7 +279,7 @@ class Store:
                 lock_control(self, conn)
             if collector_id is not None:
                 lock_collector(self, conn, collector_id)
-            yield CommandStore(self, conn)
+            yield self.with_connection(conn)
 
     @contextmanager
     def read_transaction(self) -> Iterator[DialectConnection]:
@@ -1315,7 +1333,7 @@ class Store:
                 (policy_id, collector_id, version, policy["digest"], self.dialect.json_param(policy), created_at),
             )
             connection.execute("DELETE FROM collector_checkpoints WHERE collector_id=?", (collector_id,))
-            collector.update(activeCollectionPolicyId=policy_id, collectionPolicy=policy, checkpoint=None, updatedAt="刚刚")
+            collector.update(activeCollectionPolicyId=policy_id, collectionPolicy=policy, checkpoint=None, updatedAt=created_at)
             collector.pop('coverageProgress', None)
             self.save_collector(collector, connection)
             return collector
@@ -1412,7 +1430,7 @@ class Store:
                     updated_at,
                 ),
             )
-            collector.update(schedule=schedule, updatedAt="刚刚")
+            collector.update(schedule=schedule, updatedAt=updated_at)
             self.save_collector(collector, connection)
             return collector
 
@@ -2983,6 +3001,11 @@ class Store:
         return self.dialect.decode_json(row["response"]).get("type", "unknown") if row else None
 
     def idempotency_replay(self, scope: str, key: str, request: Any) -> tuple[int, dict[str, Any]] | None:
+        if self._connection is not None:
+            from extrio.collection_workflows import receipt
+
+            found = receipt(self, self.conn, scope, key, request)
+            return (found[0], found[1]) if found else None
         digest = payload_hash(request)
         with self.connect() as connection:
             row = connection.execute("SELECT * FROM idempotency WHERE scope=? AND key=?", (scope, key)).fetchone()
@@ -3702,26 +3725,6 @@ class Store:
         raw = self.get_platform_setting_value("allowAnonymousHttp")
         configured = get_settings().allow_http_public
         return configured and (raw is None or raw.strip().lower() == "true")
-
-
-class CommandStore(Store):
-    """Use one outer transaction for nested Store calls, audit and receipt."""
-
-    def __init__(self, store, conn):
-        self.dialect, self.path, self.database_url = store.dialect, store.path, store.database_url
-        self.conn = conn
-
-    def connect(self):
-        return nullcontext(self.conn)
-
-    def transaction(self):
-        return nullcontext(self.conn)
-
-    def idempotency_replay(self, scope: str, key: str, request: Any) -> tuple[int, dict[str, Any]] | None:
-        from extrio.collection_workflows import receipt
-
-        found = receipt(self, self.conn, scope, key, request)
-        return (found[0], found[1]) if found else None
 
     def lock_model_settings(self) -> None:
         # Both model endpoints replace the same configuration, including on first insert.

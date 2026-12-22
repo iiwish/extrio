@@ -634,14 +634,24 @@ def test_frozen_openapi_paths_match_implemented_api_routes() -> None:
         for method in path_item
         if method in {"get", "post", "put", "patch", "delete"}
     }
+    # Generate from mounted routers, bypassing the frozen app.openapi override.
+    from fastapi.openapi.utils import get_openapi
+
+    actual = get_openapi(title="Extrio", version="test", routes=app_module.app.routes)
     implemented = {
-        (method, path_shape(route.path))
-        for route in app_module.app.routes
-        if getattr(route, "path", "").startswith("/api/v1")
-        for method in (getattr(route, "methods", None) or set())
-        if method in {"GET", "POST", "PUT", "PATCH", "DELETE"}
+        (method.upper(), path_shape(path))
+        for path, operations in actual["paths"].items() if path.startswith("/api/v1")
+        for method in operations if method in {"get", "post", "put", "patch", "delete"}
     }
     assert implemented == contract
+
+    from extrio import authz
+
+    assert set(authz.ROUTES) == {
+        f"{method.upper()} {path.removeprefix('/api/v1')}"
+        for path, operations in actual["paths"].items() if path.startswith("/api/v1")
+        for method in operations if method in {"get", "post", "put", "patch", "delete"}
+    }
 
 
 def test_rule_version_ids_are_unique_across_collectors() -> None:

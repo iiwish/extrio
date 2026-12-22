@@ -25,7 +25,7 @@ from extrio.run_dispatch import RunDispatcher
 from extrio.runtime import CrawleeRuntime
 from extrio.runtime_health import HEARTBEAT_SECONDS, WorkerHeartbeat, deployment_digest
 from extrio.source_network import SourceNetworkError
-from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store
+from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store, utc_now
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("extrio.worker")
@@ -367,7 +367,7 @@ class Worker:
             candidate=result.candidate,
             previewItems=result.preview_items,
             reviewDecisions=None,
-            updatedAt="刚刚",
+            updatedAt=utc_now(),
         )
         if collector.get("collectionMigration"):
             collector["collectionMigration"] = {**collector["collectionMigration"], "status": "ready_review"}
@@ -540,7 +540,7 @@ class Worker:
                 else ("检查拒绝候选的必填字段；如来源结构漂移，重新探索并发布规则。" if rejected else "无需操作。")
             ),
         )
-        collector.update(latestRunId=run_id, previewItems=result.items, activeOperationId=None, updatedAt="刚刚")
+        collector.update(latestRunId=run_id, previewItems=result.items, activeOperationId=None, updatedAt=utc_now())
         with owned_transaction(self.store, job) as connection:
             from extrio.collection_workflows import lock_collector
 

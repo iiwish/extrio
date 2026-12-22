@@ -10,6 +10,7 @@ import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from extrio.adapters.registry import redirect_upgrade
 from extrio.harvest import ARTICLE_LIMIT, ARTICLE_TRUNCATION
 from extrio.official_documents import OfficialDocuments, profile_hosts, validate_resolution
 from extrio.pdf_document import extract
@@ -37,7 +38,7 @@ def resolver(entry, pages):
         status, headers, body = pages[(request.headers['host'], request.url.path)]
         return httpx.Response(status, headers=headers, content=body)
 
-    network = SourceNetwork(profile_hosts(entry), transport=httpx.MockTransport(respond), upgrade_fudan_original=True)
+    network = SourceNetwork(profile_hosts(entry), transport=httpx.MockTransport(respond), redirect_upgrade_hook=redirect_upgrade)
     return OfficialDocuments(network, entry, saved.__setitem__), saved, calls
 
 
@@ -135,7 +136,7 @@ async def test_fudan_redirect_upgrade_never_sends_http_or_unapproved_host(public
         return httpx.Response(200, text='ok')
 
     n = SourceNetwork({'czzx.fudan.edu.cn', 'www.ccgp.gov.cn'}, transport=httpx.MockTransport(respond),
-                      upgrade_fudan_original=enabled)
+                      redirect_upgrade_hook=redirect_upgrade if enabled else None)
     if enabled:
         assert (await n.fetch('https://czzx.fudan.edu.cn/_redirect?x=1')).url == ORIGINAL
         assert n.redirect_evidence[0]['upgradedTo'] == ORIGINAL
@@ -147,7 +148,7 @@ async def test_fudan_redirect_upgrade_never_sends_http_or_unapproved_host(public
 
 @pytest.mark.parametrize('target', ['http://evil.test/notice', 'http://www.ccgp.gov.cn/admin', 'http://127.0.0.1/a'])
 async def test_fudan_upgrade_does_not_allow_arbitrary_downgrades(public_dns, target):
-    n = SourceNetwork({'czzx.fudan.edu.cn', 'www.ccgp.gov.cn'}, upgrade_fudan_original=True,
+    n = SourceNetwork({'czzx.fudan.edu.cn', 'www.ccgp.gov.cn'}, redirect_upgrade_hook=redirect_upgrade,
                       transport=httpx.MockTransport(lambda _: httpx.Response(302, headers={'location': target})))
     with pytest.raises(SourceNetworkError, match='redirect_https_downgrade'):
         await n.fetch('https://czzx.fudan.edu.cn/_redirect?x=1')

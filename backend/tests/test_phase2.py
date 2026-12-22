@@ -19,7 +19,7 @@ from extrio import analytics, app, user_cli
 from extrio.auth import hash_password
 from extrio.harvest import build_candidate
 from extrio.run_dispatch import RunDispatcher
-from extrio.store import DEFAULT_COLLECTION_POLICY, DEFAULT_COLLECTOR_SCHEDULE, CommandStore, payload_hash
+from extrio.store import DEFAULT_COLLECTION_POLICY, DEFAULT_COLLECTOR_SCHEDULE, Store, payload_hash
 
 API = "/api/v1"
 P = API + "/proposals"
@@ -604,7 +604,7 @@ def test_sink_and_receipt_rollback_together_off_event_loop(admin, monkeypatch):
     body = {"url": "https://example.com/test"}
     loop_thread = admin.portal.call(threading.get_ident)
     session = app.store.get_auth_session
-    record = CommandStore.record
+    record = Store.record
 
     def check_session(token):
         assert threading.get_ident() != loop_thread
@@ -617,7 +617,7 @@ def test_sink_and_receipt_rollback_together_off_event_loop(admin, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(app.store, "get_auth_session", check_session)
-        patch.setattr(CommandStore, "record", fail_before_commit)
+        patch.setattr(Store, "record", fail_before_commit)
         with pytest.raises(RuntimeError, match="receipt rollback"):
             admin.post(path, headers=headers, json=body)
     assert not app.store.list_sinks_for_collector(source["id"])
@@ -799,7 +799,7 @@ def test_failed_receipt_rolls_back_batch_user_password_and_configuration(admin, 
     def fail_record(*args):
         raise RuntimeError("receipt failed")
 
-    monkeypatch.setattr(CommandStore, "record", fail_record)
+    monkeypatch.setattr(Store, "record", fail_record)
     headers = {"Idempotency-Key": "receipt-rollback-test"}
     with pytest.raises(RuntimeError, match="receipt failed"):
         admin.patch(API + "/users/" + user["id"], headers=headers, json={"role": "reviewer", "password": "changed-test"})
@@ -814,3 +814,14 @@ def test_failed_receipt_rolls_back_batch_user_password_and_configuration(admin, 
             "collectionName": "Batch", "intent": "Collect", "sources": [{"entryUrl": f"https://example.com/{i}"} for i in range(2)],
         })
     assert not store.list_collectors() and not store.list_collections()
+
+
+def test_transaction_store_shares_initialized_state(tmp_path):
+    store = Store(tmp_path / "bound.sqlite", database_url="")
+    marker = store.extension_state = object()
+    with store.transaction() as conn:
+        bound = store.with_connection(conn)
+        assert bound.extension_state is marker
+        with bound.connect() as read, bound.transaction() as write:
+            assert read is write is conn
+    assert store._connection is None

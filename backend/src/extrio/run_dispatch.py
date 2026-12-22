@@ -14,7 +14,7 @@ from extrio.collection_workflows import lock_collector
 from extrio.collector_lifecycle import LifecycleError, source_execution_digest
 from extrio.contracts import ContractBundle
 from extrio.integrity import IntegrityError, verify_rule_attestation
-from extrio.store import Store, payload_hash, stable_id
+from extrio.store import Store, payload_hash, stable_id, utc_now
 from extrio.store_dialect import DialectConnection
 
 logger = logging.getLogger(__name__)
@@ -194,7 +194,7 @@ class RunDispatcher:
             "collectorName": collector["name"],
             "collectionMode": collector["candidate"]["mode"],
             "status": "queued",
-            "startedAt": "刚刚",
+            "startedAt": utc_now(),
             "duration": "—",
             "acceptedCount": 0,
             "rejectedCount": 0,
