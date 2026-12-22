@@ -17,6 +17,7 @@ from extrio.adapters.registry import adapter_for, redirect_upgrade
 from extrio.config import get_settings
 from extrio.harvest import TITLE_MISMATCH_REASON, discover_records_from_spec, looks_like_dynamic_list_shell, make_item
 from extrio.local_evidence import LocalEvidence
+from extrio.pdf_extraction import extract_pdf, is_pdf
 from extrio.source_clients import BrowserSnapshotConfig, RestrictedBrowser, SourceHttpClient
 from extrio.source_network import FetchBudget, SourceNetwork, SourceNetworkError
 from extrio.source_requests import Retrieval, prepare, validate_requests
@@ -62,11 +63,12 @@ class CrawleeRuntime:
         transport: str = "http",
         browser_policy: dict[str, Any] | None = None,
         retrieval: Retrieval | None = None,
-    ) -> dict[str, str]:
+    ) -> dict[str, str | bytes]:
         if transport == "browser":
-            pages: dict[str, str] = {}
+            pages: dict[str, str | bytes] = {}
             policy = browser_policy or {}
             config = BrowserSnapshotConfig(
+                capture_pdf=True,
                 click_selectors=retrieval.clicks if retrieval else (),
                 page_timeout=int(policy.get("pageLoadTimeoutMs", 30_000)),
                 wait_until=str(policy.get("waitUntil", "domcontentloaded")),
@@ -75,13 +77,11 @@ class CrawleeRuntime:
             async with RestrictedBrowser(_network.get()) as crawler:
                 for requested_url in urls:
                     result = await crawler.arun(url=requested_url, config=config)
-                    html = result.html
-                    if looks_like_dynamic_list_shell(html):
-                        settled_result = await crawler.arun(url=requested_url, config=config)
-                        html = settled_result.html
-                    pages[requested_url] = html
+                    if getattr(result, "pdf", None) is None and looks_like_dynamic_list_shell(result.html):
+                        result = await crawler.arun(url=requested_url, config=config)
+                    pages[requested_url] = result.pdf if getattr(result, "pdf", None) is not None else result.html
             return pages
-        pages: dict[str, str] = {}
+        pages = {}
         network = _network.get()
         http_client = SourceHttpClient(network)
         pending = iter(urls)
@@ -100,7 +100,10 @@ class CrawleeRuntime:
                     else:
                         # Preserve publisher markup as seen during onboarding.
                         body = await result.http_response.read()
-                        pages[url] = UnicodeDammit(body).unicode_markup or body.decode("utf-8", errors="replace")
+                        if is_pdf(request.loaded_url or url, result.http_response.headers.get("content-type", "")):
+                            pages[url] = body
+                        else:
+                            pages[url] = UnicodeDammit(body).unicode_markup or body.decode("utf-8", errors="replace")
                         break
 
         tasks = [asyncio.create_task(consume()) for _ in range(min(len(urls), network.max_concurrency))]
@@ -299,6 +302,8 @@ class CrawleeRuntime:
                     if html is None:
                         stop_reason = "empty_page"
                         break
+                    if isinstance(html, bytes):
+                        raise SourceNetworkError("pdf_list_unsupported")
                     metrics["listPagesFetched"] += 1
                     evidence.write(f"list-{metrics['listPagesFetched']:03d}.html", html)
                     response_url = _network.get().final_urls.get(next_url, next_url)
@@ -470,22 +475,26 @@ class CrawleeRuntime:
                 coverage_progress, coverage_complete = None, False
             await progress("fetching_details", 75, metrics)
 
+        async def build_item(response_url, page, index, record):
+            pdf = await extract_pdf(page, get_settings()) if isinstance(page, bytes) else None
+            return make_item(collector, run, response_url, "" if pdf else page, index, source_record=record, pdf=pdf)
+
         items = []
         resolution = collect.get("detail", {}).get("resolution")
         for index, (url, html, source_record) in enumerate(detail_pages, start=1):
             response_url = url if resolution else _network.get().final_urls.get(url, url)
-            item = make_item(collector, run, response_url, html, index, source_record=source_record)
+            item = await build_item(response_url, html, index, source_record)
             # Raw HTML cannot replace the resolver's JSON envelope and identity proof.
             if item["rejectionReason"] == TITLE_MISMATCH_REASON and not resolution:
                 stage = collect.get("detail", list_spec)
                 recovered_page = (await self._fetch_stage([url], stage.get("transport", transport), browser_policy, stage)).get(url)
                 if recovered_page is not None:
                     response_url = _network.get().final_urls.get(url, url)
-                    recovered_item = make_item(collector, run, response_url, recovered_page, index, source_record=source_record)
+                    recovered_item = await build_item(response_url, recovered_page, index, source_record)
                     if recovered_item["rejectionReason"] != TITLE_MISMATCH_REASON:
                         html = recovered_page
                         item = recovered_item
-            evidence.write(f"detail-{index:03d}.html", html)
+            evidence.write(f"document-{index:03d}-1.pdf" if isinstance(html, bytes) else f"detail-{index:03d}.html", html)
             if evidence.mode == "metadata_only":
                 item["lineage"]["artifactId"] = None
             items.append(item)

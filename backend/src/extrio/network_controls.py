@@ -111,11 +111,7 @@ def resolve_route(store, conn, policy, authenticated, *, for_write=False):
     return available
 
 
-def save_routing(store, conn, source, body):
-    config = routing(store, conn, source["id"])
-    config.update({k: body[k] for k in ROUTING_KEYS if k in body})
-    policy, override = config["egressPolicy"], config["rateLimitOverride"]
-    resolve_route(store, conn, policy, bool(access_profiles.collector_ref(source)), for_write=True)
+def validate_override(override):
     if override is not None:
         try:
             parsed = Override.model_validate(override).model_dump(exclude_none=True)
@@ -123,6 +119,14 @@ def save_routing(store, conn, source, body):
             raise NetworkError() from None
         if not parsed or parsed != override:
             raise NetworkError()
+
+
+def save_routing(store, conn, source, body):
+    config = routing(store, conn, source["id"])
+    config.update({k: body[k] for k in ROUTING_KEYS if k in body})
+    policy, override = config["egressPolicy"], config["rateLimitOverride"]
+    resolve_route(store, conn, policy, bool(access_profiles.collector_ref(source)), for_write=True)
+    validate_override(override)
     encode = store.dialect.json_param
     conn.execute(
         "UPDATE collectors SET egress_policy_json=?,rate_limit_override_json=? WHERE id=?",

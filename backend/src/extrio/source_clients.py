@@ -12,6 +12,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
 from extrio.access_profiles import AuthExpired, ProfileError, origin
+from extrio.pdf_extraction import is_pdf
 from extrio.source_network import SourceNetwork, SourceNetworkError, SourceResponse
 from extrio.worker_slots import browser_stage
 
@@ -77,6 +78,7 @@ class BrowserSnapshotConfig:
     wait_until: str = 'domcontentloaded'
     delay_before_return_html: float = 3.0
     click_selectors: tuple[str, ...] = ()
+    capture_pdf: bool = False
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,7 @@ class BrowserSnapshot:
     html: str
     redirected_url: str
     status_code: int
+    pdf: bytes | None = None
 
 
 class RestrictedBrowser:
@@ -254,6 +257,9 @@ class RestrictedBrowser:
         self.failures.clear()
         initial = (await self.network.fetch(url, respect_robots=True)).require_success()
         await self.network.check_robots(initial.url)
+        if config.capture_pdf and is_pdf(initial.url, initial.headers.get("content-type", "")):
+            self.network.final_urls[url] = initial.url
+            return BrowserSnapshot("", initial.url, initial.status, initial.body)
         try:
             result = await self._snapshot(initial.url, config, initial)
         except PlaywrightError as exc:

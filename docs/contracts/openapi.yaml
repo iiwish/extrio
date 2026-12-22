@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.22.0
+  version: 1.23.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -9,6 +9,82 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /sites:
+    get:
+      operationId: listSites
+      description: Administrator or engineer session. Active sources grouped by normalized host in ascending order. Use windowHours 168 for seven days.
+      parameters:
+        - {in: query, name: host, description: Case-insensitive substring., schema: {type: string, maxLength: 253}}
+        - {in: query, name: health, schema: {enum: [all, healthy, degraded, failing, idle], default: all}}
+        - {$ref: '#/components/parameters/WindowHours'}
+        - {$ref: '#/components/parameters/NumberedPage'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Host statistics for runs created in the selected window.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SiteList'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /failure-clusters:
+    get:
+      operationId: listFailureClusters
+      description: Administrator or engineer session. Failed, partially succeeded, timed out and auth expired runs by latest update in the selected window.
+      parameters:
+        - {in: query, name: host, description: Exact normalized host., schema: {type: string, maxLength: 253}}
+        - {in: query, name: errorCode, schema: {type: string, maxLength: 100}}
+        - {$ref: '#/components/parameters/WindowHours'}
+      responses:
+        '200':
+          description: Failure clusters ordered by descending failure count.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FailureClusterList'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /sites/{host}/pause-schedules:
+    post:
+      operationId: pauseSiteSchedules
+      description: Administrator or engineer session. Pause all enabled schedules.
+      parameters:
+        - {in: path, name: host, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Applied to the exact normalized host.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SitePauseResult'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /sites/{host}/resume-schedules:
+    post:
+      operationId: resumeSiteSchedules
+      description: Administrator or engineer session. Resume recorded pauses or previously triggered legacy schedules. Skip unverified authentication failures and unavailable or stale profile bindings.
+      parameters:
+        - {in: path, name: host, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Applied to the exact normalized host.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SiteResumeResult'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /sites/{host}/network-policy:
+    post:
+      operationId: updateSiteNetworkPolicy
+      description: Administrator or engineer session. Apply routing changes atomically to active sources. Authentication conflicts reject the whole request.
+      parameters:
+        - {in: path, name: host, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SiteNetworkInput'}
+      responses:
+        '200':
+          description: Applied to the exact normalized host.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SiteNetworkResult'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /proxy-pools:
     get:
       operationId: listProxyPools
@@ -2400,6 +2476,10 @@ components:
       in: cookie
       name: extrio_session
   parameters:
+    WindowHours:
+      name: windowHours
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 168, default: 24}
     NumberedPage:
       name: page
       in: query
@@ -2629,6 +2709,99 @@ components:
         lastErrorCode: {type: [string, 'null']}
         createdAt: {type: string}
         updatedAt: {type: string}
+    SiteList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination, windowHours]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Site'}}
+        pagination: {$ref: '#/components/schemas/NumberedPagination'}
+        windowHours: {type: integer, minimum: 1, maximum: 168}
+    Site:
+      type: object
+      additionalProperties: false
+      required: [host, health, collectorCount, activeScheduleCount, pausedScheduleCount, authenticatedCollectorCount, rateLimitOverrideCount, egressSummary, recentRuns, failedRuns, lastRunAt, successRate]
+      properties:
+        host: {type: string}
+        health:
+          description: Healthy for successes only, degraded for both successes and failures, failing for failures only, idle for neither.
+          enum: [healthy, degraded, failing, idle]
+        collectorCount: {type: integer, minimum: 1}
+        activeScheduleCount: {type: integer, minimum: 0}
+        pausedScheduleCount:
+          description: Disabled schedules with a recorded pause or legacy evidence of a prior trigger.
+          type: integer
+          minimum: 0
+        authenticatedCollectorCount: {type: integer, minimum: 0}
+        rateLimitOverrideCount: {type: integer, minimum: 0}
+        egressSummary:
+          type: string
+          description: direct, mixed or the common proxy pool name including fixed endpoints.
+        recentRuns: {type: integer, minimum: 0}
+        failedRuns:
+          type: integer
+          minimum: 0
+          description: Includes partial success, timeout and expired authentication. Excludes cancellation.
+        successRate:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: Successes divided by successes plus failedRuns, null if neither.
+        lastRunAt: {type: [string, 'null'], format: date-time}
+    SitePauseResult:
+      type: object
+      additionalProperties: false
+      required: [host, pausedCount]
+      properties:
+        host: {type: string}
+        pausedCount: {type: integer, minimum: 0}
+    SiteResumeResult:
+      type: object
+      additionalProperties: false
+      required: [host, resumedCount, skippedAuthExpiredCount]
+      properties:
+        host: {type: string}
+        resumedCount: {type: integer, minimum: 0}
+        skippedAuthExpiredCount: {type: integer, minimum: 0}
+    SiteNetworkInput:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        egressPolicy: {$ref: '#/components/schemas/EgressPolicy'}
+        rateLimitOverride: {$ref: '#/components/schemas/RateLimitOverride'}
+    SiteNetworkResult:
+      type: object
+      additionalProperties: false
+      required: [host, updatedCount]
+      properties:
+        host: {type: string}
+        updatedCount: {type: integer, minimum: 0}
+    FailureClusterList:
+      type: object
+      additionalProperties: false
+      required: [items, windowHours]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/FailureCluster'}}
+        windowHours: {type: integer, minimum: 1, maximum: 168}
+    FailureCluster:
+      type: object
+      additionalProperties: false
+      required: [host, errorCode, failureCount, affectedCollectorCount, affectedCollectorIds, latestFailedAt, sampleRunId, sampleErrorMessage]
+      properties:
+        host: {type: string}
+        errorCode: {type: string, maxLength: 100}
+        failureCount: {type: integer, minimum: 1}
+        affectedCollectorCount: {type: integer, minimum: 1}
+        affectedCollectorIds:
+          description: Most recently affected sources first.
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: {type: string}
+        latestFailedAt: {type: string, format: date-time}
+        sampleRunId: {type: string}
+        sampleErrorMessage: {type: string, description: Safe worker message or redaction marker.}
     EgressPolicy:
       description: Administrator or engineer session. A bound access profile requires direct access or one static endpoint.
       oneOf:
@@ -2748,8 +2921,16 @@ components:
     RuntimeDiagnostics:
       type: object
       additionalProperties: false
-      required: [ready, reason, liveWorkers, mismatchedWorkers, workers, queue, heartbeatMaxAgeSeconds, checkedAt]
+      required: [ready, reason, liveWorkers, mismatchedWorkers, workers, queue, heartbeatMaxAgeSeconds, checkedAt, ocr]
       properties:
+        ocr:
+          type: object
+          readOnly: true
+          additionalProperties: false
+          required: [enabled, configured]
+          properties:
+            configured: {type: boolean, description: An OCR endpoint was supplied.}
+            enabled: {type: boolean, description: Endpoint passes local validation. Does not indicate service availability.}
         slots:
           description: Combined limits and usage reported by live workers. Administrator or engineer only.
           type: object
@@ -5288,6 +5469,10 @@ components:
           minimum: 1
         enabled:
           type: boolean
+        paused:
+          type: boolean
+          readOnly: true
+          description: A previously enabled schedule is paused. Legacy records may omit this flag.
         cronExpression:
           type: string
         timezone:

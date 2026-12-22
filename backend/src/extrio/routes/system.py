@@ -3,6 +3,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from extrio import authz
 from extrio.metrics import METRICS_CONTENT_TYPE, render_metrics
+from extrio.pdf_extraction import ocr_status
 from extrio.routes import dependencies as deps
 from extrio.runtime_health import runtime_status
 
@@ -31,6 +32,7 @@ def readiness(request: Request):
 @router.get("/api/v1/runtime")
 def runtime_diagnostics(request: Request):
     result = runtime_status(deps.services.store, request.app.state.deployment_digest, deps.services.settings)
+    result["ocr"] = ocr_status(deps.services.settings)
     if not authz.authorize(request.state.auth_user, "network.read").allowed:
         result.pop("slots")
         result.pop("proxyHealth")

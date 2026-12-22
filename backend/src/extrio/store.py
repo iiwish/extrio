@@ -1407,6 +1407,10 @@ class Store:
                 "collectorId": collector_id,
                 "revision": revision,
                 **normalized,
+                # Saving a disabled cron for the first time does not opt the source into site-wide resume.
+                "paused": bool(not normalized["enabled"] and existing and (
+                    existing["enabled"] or existing.get("paused", existing.get("lastTriggeredAt"))
+                )),
                 "lastTriggeredAt": existing.get("lastTriggeredAt") if existing else None,
                 "nextRunAt": self.next_schedule_time(normalized["cronExpression"], normalized["timezone"])
                 if normalized["enabled"]

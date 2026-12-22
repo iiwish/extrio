@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     auth_login_limit: str = "5/minute"
     metrics_enabled: bool = False
     trusted_proxy_count: int = Field(0, ge=0)
+    ocr_endpoint: str = Field("", repr=False)
+    ocr_api_key: SecretStr | None = Field(None, repr=False)
+    ocr_timeout_seconds: float = Field(30, gt=0, le=60)
     model_provider: str = "openai"
     model_base_url: str = "https://api.openai.com/v1"
     model_name: str = ""

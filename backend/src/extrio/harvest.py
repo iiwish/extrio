@@ -17,6 +17,7 @@ from extrio.extraction import ARTICLE_TRUNCATION as ARTICLE_TRUNCATION
 from extrio.extraction import article_text, bounded_article, selector_value, selector_values, titles_consistent
 from extrio.integrity import calculate_rule_digest
 from extrio.pagination import navigation_url
+from extrio.pdf_extraction import PdfContent
 
 FIELD_RULES = {
     "title": ("项目名称", "css:h1.notice-title::text", True),
@@ -739,6 +740,28 @@ def build_candidate(
     }
 
 
+def _pdf_values(pdf, fields, bindings, record, url):
+    # Only project the body and actual list metadata. Missing required fields
+    # still pass through the same quality gate as HTML and JSON documents.
+    body_key = bindings.get("content", "").partition(".")[2] or ("body" if "body" in fields and "content" not in fields else "content")
+    values = {}
+    for key, field in fields.items():
+        value = record.get(key)
+        if key == body_key:
+            value = pdf.text
+        elif key in ("title", "publishedAt"):
+            value = value or record.get("list" + key[0].upper() + key[1:])
+        if value is not None:
+            transforms = [t for t in field.get("transforms", []) if t not in ("strip_html", "collapse_whitespace")]
+            value = _apply_transforms(value, transforms, url)
+            try:
+                value = _coerce_value(str(value), field.get("valueType", "string")) if value is not None else None
+            except (ValueError, TypeError):
+                value = None
+        values[key] = value
+    return values
+
+
 def make_item(
     collector: dict[str, Any],
     run: dict[str, Any],
@@ -747,12 +770,14 @@ def make_item(
     index: int,
     *,
     source_record: dict[str, str] | None = None,
+    pdf: PdfContent | None = None,
 ) -> dict[str, Any]:
     gather_spec = collector["candidate"]["gatherSpec"]
     collect = gather_spec["collect"]
     field_specs = collect["detail"]["fields"] if "detail" in collect else collect["list"]["fields"]
-    values = contract_field_values(html, source_url, field_specs)
     bindings = gather_spec.get("contract", {}).get("fieldBindings", {})
+    values = (_pdf_values(pdf, field_specs, bindings, source_record or {}, source_url)
+              if pdf else contract_field_values(html, source_url, field_specs))
     extracted_data = _merge_stage_fields(source_record or {}, values, bindings) if "detail" in collect else dict(values)
     if source_record and "content" in source_record and isinstance(extracted_data.get("content"), str):
         extracted_data["content"] = bounded_article(extracted_data["content"])
@@ -827,6 +852,8 @@ def make_item(
             contract_error = "正文仅含标题或存在过多乱码"
         elif re.fullmatch(r"https?://\S+", content):
             contract_error = "正文仅包含链接"
+    if pdf and pdf.error:
+        contract_error = pdf.error
     decision = "rejected" if required_missing or title_mismatch or contract_error else "accepted"
     identity_fields = gather_spec.get("contract", {}).get("identityFields", [])
     identity_payload = {key: extracted_data.get(key) for key in identity_fields if not _missing(extracted_data.get(key))}
@@ -838,13 +865,15 @@ def make_item(
         detail_title
         or bound_value("title")
         or list_title
-        or next((value for value in values.values() if isinstance(value, str) and value), None)
+        or (None if pdf else next((value for value in values.values() if isinstance(value, str) and value), None))
         or "未提取标题"
     )
     list_title = list_title or title
     if not isinstance(content, str):
         fallback = bound_value("content") or values.get("body") or values.get("description") or values.get("contentHtml")
         content = bounded_article(fallback) if isinstance(fallback, str) else ""
+    if pdf:
+        content = pdf.text
     return {
         "id": item_id,
         "collectorId": collector["id"],
@@ -862,7 +891,7 @@ def make_item(
         "decision": decision,
         "changeType": "new" if decision == "accepted" else None,
         "rejectionReason": (
-            contract_error if resolution and contract_error else f"必填字段 {required_missing} 未通过非空质量门"
+            contract_error if (resolution or pdf) and contract_error else f"必填字段 {required_missing} 未通过非空质量门"
             if required_missing
             else TITLE_MISMATCH_REASON
             if title_mismatch

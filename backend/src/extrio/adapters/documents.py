@@ -1,10 +1,8 @@
 """Signed publisher profiles. Envelopes are derived evidence, never original DOM."""
 
-import asyncio
 import hashlib
 import json
 import re
-import sys
 import unicodedata
 from urllib.parse import urljoin, urlsplit
 
@@ -23,6 +21,7 @@ from extrio.adapters.profiles import (
     supports_resolution,
 )
 from extrio.extraction import article_text, bounded_article, selector_value, titles_consistent
+from extrio.pdf_extraction import text_layer
 from extrio.source_network import SourceNetworkError
 
 
@@ -227,38 +226,4 @@ class OfficialDocuments(EpsResolver):
         if self.profile in ORIGINAL_DATE_PROFILES:
             value['resolution'].update(originalPublishedAt=published, publisherPublishedAt=landing_date)
 
-    @staticmethod
-    async def pdf(data: bytes, *, allow_footer=False) -> dict:
-        process = await asyncio.create_subprocess_exec(sys.executable, "-m", "extrio.pdf_document",
-                                                      *(['--allow-known-footer'] if allow_footer else []),
-                                                      stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                      stderr=asyncio.subprocess.DEVNULL)
-        pending = asyncio.create_task(process.communicate(data))
-        try:
-            async with asyncio.timeout(25):
-                while not pending.done():
-                    await asyncio.wait({pending}, timeout=0.25)
-                    if sys.platform == 'darwin' and not pending.done():
-                        # Darwin does not enforce RLIMIT_AS. Bound resident memory
-                        # independently while keeping CPU and wall-clock limits.
-                        monitor = await asyncio.create_subprocess_exec(
-                            '/bin/ps', '-o', 'rss=', '-p', str(process.pid), stdout=asyncio.subprocess.PIPE)
-                        rss, _ = await monitor.communicate()
-                        if rss.strip().isdigit() and int(rss) > 512_000:
-                            raise ValueError('pdf_memory_limit_exceeded')
-                stdout, _ = await pending
-        except (TimeoutError, asyncio.CancelledError, ValueError) as exc:
-            if process.returncode is None:
-                process.kill()
-            await process.wait()
-            await pending
-            if isinstance(exc, TimeoutError):
-                raise ValueError('pdf_parser_timed_out') from exc
-            raise
-        try:
-            result = json.loads(stdout)
-        except ValueError as exc:
-            raise ValueError("pdf_parser_failed") from exc
-        if result.get("error"):
-            raise ValueError(result["error"])
-        return result
+    pdf = staticmethod(text_layer)

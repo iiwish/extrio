@@ -51,6 +51,7 @@ from extrio.routes.settings import provider_credentials as provider_credentials
 from extrio.routes.settings import router as settings_router
 from extrio.routes.sinks import list_deliveries as list_deliveries
 from extrio.routes.sinks import router as sinks_router
+from extrio.routes.sites import router as sites_router
 from extrio.routes.system import router as system_router
 from extrio.run_dispatch import RunStartError as RunStartError
 from extrio.runtime_health import deployment_digest
@@ -319,6 +320,7 @@ app.include_router(proxy_pools_router)
 app.include_router(settings_router)
 app.include_router(auth_router)
 app.include_router(system_router)
+app.include_router(sites_router)
 app.include_router(access_profiles_router)
 app.include_router(collections_router)
 app.include_router(collectors_router)

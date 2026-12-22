@@ -36,6 +36,8 @@ def deployment_digest(settings):
             "contracts_path",
             "allow_http_localhost",
             "worker_lease_seconds",
+            "ocr_endpoint",
+            "ocr_timeout_seconds",
         )
     }
     contracts = hashlib.sha256()

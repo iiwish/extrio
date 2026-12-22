@@ -633,7 +633,7 @@ def test_openapi_external_gather_schema_is_served() -> None:
     with TestClient(app_module.app) as client:
         openapi = client.get("/openapi.json")
         schema = client.get("/gather-spec.schema.json")
-        assert app_module.app.version == openapi.json()["info"]["version"] == "1.22.0"
+        assert app_module.app.version == openapi.json()["info"]["version"] == "1.23.0"
         assert openapi.json()["x-contract-id"] == "extrio.control-plane.v1"
         assert schema.json()["$id"] == "https://schemas.extrio.dev/gather-spec.v1.schema.json"
 
