@@ -12,3 +12,13 @@ it('shows deployment mismatch and real queue counts without exposing paths', asy
   expect(screen.getByText('worker_test')).toBeInTheDocument()
   expect(screen.getByText('42 秒')).toBeInTheDocument()
 })
+
+it('reports live slot use and proxy cooldowns', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.endsWith('/proxy-pools') ? { items: [{}] } : {
+    ready: true, slots: { http: { used: 2, limit: 8 }, browser: { used: 1, limit: 2 }, ai: { used: 0, limit: 2 } },
+    proxyHealth: { degraded: 1, tripped: 3 },
+  })))
+  render(<QueryClientProvider client={new QueryClient()}><RuntimeDiagnosticsSection /></QueryClientProvider>)
+  expect(await screen.findByText(/HTTP 2\/8 · 浏览器 1\/2 · AI 0\/2/)).toBeVisible()
+  expect(screen.getByText(/降级 1 · 熔断冷却 3/)).toBeVisible()
+})

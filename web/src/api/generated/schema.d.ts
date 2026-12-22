@@ -4,6 +4,112 @@
  */
 
 export interface paths {
+    "/proxy-pools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator or engineer session. */
+        get: operations["listProxyPools"];
+        put?: never;
+        /** @description Administrator session. */
+        post: operations["createProxyPool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy-pools/{pool_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Administrator session. */
+        delete: operations["deleteProxyPool"];
+        options?: never;
+        head?: never;
+        /** @description Administrator session. */
+        patch: operations["updateProxyPool"];
+        trace?: never;
+    };
+    "/proxy-pools/{pool_id}/endpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session. */
+        post: operations["createProxyEndpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/proxy-endpoints/{endpoint_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Administrator session. */
+        delete: operations["deleteProxyEndpoint"];
+        options?: never;
+        head?: never;
+        /** @description Administrator session. */
+        patch: operations["updateProxyEndpoint"];
+        trace?: never;
+    };
+    "/proxy-endpoints/{endpoint_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session. TCP/TLS connectivity only. Inspect state and lastErrorCode. */
+        post: operations["testProxyEndpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator or engineer session. */
+        get: operations["getNetworkSettings"];
+        /** @description Administrator session. */
+        put: operations["updateNetworkSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/access-profiles": {
         parameters: {
             query?: never;
@@ -1248,6 +1354,109 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        NetworkSettings: {
+            /** @default 8 */
+            httpSlots: number;
+            /** @default 2 */
+            browserSlots: number;
+            /** @default 2 */
+            aiSlots: number;
+            /** @default 4 */
+            defaultHostMaxConcurrency: number;
+            /** @default 4 */
+            defaultHostMaxRps: number;
+        };
+        WorkerSlot: {
+            used: number;
+            limit: number;
+        };
+        ProxyPoolList: {
+            items: components["schemas"]["ProxyPool"][];
+        };
+        ProxyPoolPatch: {
+            name?: string;
+            /** @enum {unknown} */
+            mode?: "tunnel" | "static_pool";
+            /** @default true */
+            enabled: boolean;
+            /** @default 2 */
+            defaultRpsPerEgress: number;
+            /** @default 2 */
+            maxConcurrencyPerEgress: number;
+            /** @default 300 */
+            stickyTtlSeconds: number;
+        };
+        ProxyPoolInput: components["schemas"]["ProxyPoolPatch"] & Record<string, never>;
+        ProxyPool: {
+            id: string;
+            name: string;
+            /** @enum {unknown} */
+            mode: "tunnel" | "static_pool";
+            enabled: boolean;
+            defaultRpsPerEgress: number;
+            maxConcurrencyPerEgress: number;
+            stickyTtlSeconds: number;
+            createdAt: string;
+            updatedAt: string;
+            endpoints: components["schemas"]["ProxyEndpoint"][];
+        };
+        ProxyEndpointPatch: {
+            /** @enum {unknown} */
+            scheme?: "http" | "https" | "socks5";
+            host?: string;
+            port?: number;
+            /** @default true */
+            enabled: boolean;
+            regionTag?: string | null;
+            /** @description Omit to retain, set null to clear. Changing address requires explicit replacement or removal. */
+            auth?: {
+                username: string;
+                password: string;
+            } | null;
+        };
+        ProxyEndpointInput: components["schemas"]["ProxyEndpointPatch"] & Record<string, never>;
+        ProxyEndpoint: {
+            id: string;
+            poolId: string;
+            /** @enum {unknown} */
+            scheme: "http" | "https" | "socks5";
+            host: string;
+            port: number;
+            regionTag: string | null;
+            hasAuth: boolean;
+            /** @enum {unknown} */
+            state: "healthy" | "degraded" | "tripped" | "disabled";
+            cooldownUntil: string | null;
+            consecutiveTransportErrors: number;
+            lastCheckedAt: string | null;
+            lastErrorCode: string | null;
+            createdAt: string;
+            updatedAt: string;
+        };
+        /** @description Administrator or engineer session. A bound access profile requires direct access or one static endpoint. */
+        EgressPolicy: {
+            /** @constant */
+            mode: "direct";
+        } | {
+            /** @constant */
+            mode: "pool";
+            poolId: string;
+        } | {
+            /** @constant */
+            mode: "endpoint";
+            endpointId: string;
+        };
+        RateLimitOverride: {
+            maxConcurrency?: number;
+            requestsPerSecond?: number;
+        } | null;
+        EgressSummary: {
+            /** @enum {unknown} */
+            mode: "direct" | "pool" | "endpoint";
+            poolId?: string;
+            endpointId?: string;
+            regionTag?: string | null;
+        };
         ProfileBinding: {
             profileId: string;
             version: number;
@@ -1314,6 +1523,16 @@ export interface components {
             modelExposure: components["schemas"]["AccessProfileInput"]["modelExposure"];
         };
         RuntimeDiagnostics: {
+            /** @description Combined limits and usage reported by live workers. Administrator or engineer only. */
+            slots?: {
+                http: components["schemas"]["WorkerSlot"];
+                browser: components["schemas"]["WorkerSlot"];
+                ai: components["schemas"]["WorkerSlot"];
+            };
+            proxyHealth?: {
+                degraded: number;
+                tripped: number;
+            };
             ready: boolean;
             /** @enum {unknown} */
             reason: "worker_unavailable" | "worker_deployment_mismatch" | "credential_key_unavailable" | "signing_key_unavailable" | "signing_key_mismatch" | "signing_key_not_trusted" | null;
@@ -2294,6 +2513,8 @@ export interface components {
             updatedAt: string;
         };
         CollectorDetail: components["schemas"]["Collector"] & {
+            egressPolicy?: components["schemas"]["EgressPolicy"];
+            rateLimitOverride?: components["schemas"]["RateLimitOverride"];
             activeRule?: Record<string, never>;
             /** @description Fields frozen in the pending migration target, or the source binding when no migration is pending. Never the mutable requirement draft. */
             collectionFields?: components["schemas"]["CollectionField"][];
@@ -2324,6 +2545,8 @@ export interface components {
             page: components["schemas"]["PageMeta"];
         };
         CreateCollectorInput: {
+            egressPolicy?: components["schemas"]["EgressPolicy"];
+            rateLimitOverride?: components["schemas"]["RateLimitOverride"];
             accessProfileRef?: components["schemas"]["ProfileBinding"];
             /** @description Attach to an active collection and inherit its intent and field contract. */
             collectionId?: string;
@@ -2342,6 +2565,8 @@ export interface components {
             intent: string;
         };
         UpdateCollectorInput: {
+            egressPolicy?: components["schemas"]["EgressPolicy"];
+            rateLimitOverride?: components["schemas"]["RateLimitOverride"];
             managementRevision: number;
             name: string;
             /**
@@ -2622,6 +2847,7 @@ export interface components {
             resumePage: number;
         };
         Run: {
+            egressSummary?: components["schemas"]["EgressSummary"];
             accessProfileRef?: components["schemas"]["ProfileBinding"];
             redacted?: boolean;
             /** @constant */
@@ -3507,6 +3733,244 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listProxyPools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Network configuration without credentials. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyPoolList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createProxyPool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyPoolInput"];
+            };
+        };
+        responses: {
+            /** @description Network configuration without credentials. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyPool"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    deleteProxyPool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateProxyPool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyPoolPatch"];
+            };
+        };
+        responses: {
+            /** @description Network configuration without credentials. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyPool"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createProxyEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pool_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyEndpointInput"];
+            };
+        };
+        responses: {
+            /** @description Network configuration without credentials. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyEndpoint"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    deleteProxyEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateProxyEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyEndpointPatch"];
+            };
+        };
+        responses: {
+            /** @description Network configuration without credentials. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyEndpoint"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    testProxyEndpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                endpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Network configuration without credentials. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyEndpoint"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getNetworkSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Network configuration without credentials. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkSettings"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateNetworkSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NetworkSettings"];
+            };
+        };
+        responses: {
+            /** @description Network configuration without credentials. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NetworkSettings"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
     listAccessProfiles: {
         parameters: {
             query?: never;

@@ -1,7 +1,7 @@
 import i18next from 'i18next'
 
 import type {
-  AccessProfile, AccessProfileInput,
+  AccessProfile, AccessProfileInput, NetworkSettings, ProxyPool, ProxyEndpoint, ProxyPoolInput, ProxyEndpointInput,
   Proposal,
   ProposalList,
   AgentToken,
@@ -61,7 +61,7 @@ import type {
   Operation,
   RuntimeDiagnostics,
   RunEvidenceStatus,
-  PlatformError,
+  PlatformError, NetworkError,
   PlatformSettings,
   PlatformSettingsInput,
   RepairInput,
@@ -91,7 +91,7 @@ export class ApiRequestError extends Error {
   pointer?: string | null
   readonly status?: number
 
-  constructor(error: PlatformError, status?: number) {
+  constructor(error: PlatformError | NetworkError, status?: number) {
     super(error.message)
     this.status = status
     this.name = 'ApiRequestError'
@@ -133,7 +133,7 @@ async function request<T>(path: string, init?: RequestInit, retried = false): Pr
     if (response.status === 401 && !path.startsWith('/auth/')) {
       window.dispatchEvent(new Event('extrio:auth-required'))
     }
-    const error = (await response.json().catch(() => null)) as PlatformError | null
+    const error = (await response.json().catch(() => null)) as PlatformError | NetworkError | null
     // Replay only an explicitly rejected command, once, with the original idempotency key.
     if (!retried && response.status === 403 && error?.code === 'STEP_UP_REQUIRED' &&
       !path.startsWith('/auth/') && await confirmPassword?.()) {
@@ -347,6 +347,20 @@ export const api = {
   proposal: (id: string) => request<Proposal>(`/proposals/${encodeURIComponent(id)}`),
   decideProposal: (id: string, action: 'approve' | 'reject', note: string) =>
     command<Proposal>(`/proposals/${encodeURIComponent(id)}/${action}`, { body: JSON.stringify({ note }) }),
+  proxyPools: () => request<{ items: ProxyPool[] }>('/proxy-pools').then(result => result.items),
+  savePool: (input: ProxyPoolInput, id?: string) =>
+    command<ProxyPool>(id ? '/proxy-pools/' + encodeURIComponent(id) : '/proxy-pools', {
+      method: id ? 'PATCH' : 'POST', body: JSON.stringify(input),
+    }),
+  deletePool: (id: string) => command<void>('/proxy-pools/' + encodeURIComponent(id), { method: 'DELETE' }),
+  saveEndpoint: (poolId: string, input: ProxyEndpointInput, id?: string) =>
+    command<ProxyEndpoint>(id ? '/proxy-endpoints/' + encodeURIComponent(id) : '/proxy-pools/' + encodeURIComponent(poolId) + '/endpoints', {
+      method: id ? 'PATCH' : 'POST', body: JSON.stringify(input),
+    }),
+  deleteEndpoint: (id: string) => command<void>('/proxy-endpoints/' + encodeURIComponent(id), { method: 'DELETE' }),
+  testEndpoint: (id: string) => command<ProxyEndpoint>('/proxy-endpoints/' + encodeURIComponent(id) + '/test'),
+  networkSettings: () => request<NetworkSettings>('/settings/network'),
+  saveNetwork: (input: NetworkSettings) => command<NetworkSettings>('/settings/network', { method: 'PUT', body: JSON.stringify(input) }),
   accessProfiles: () => request<{ items: AccessProfile[] }>('/access-profiles').then(result => result.items),
   saveProfile: (input: AccessProfileInput, id?: string) =>
     command<AccessProfile>(id ? '/access-profiles/' + encodeURIComponent(id) : '/access-profiles', {

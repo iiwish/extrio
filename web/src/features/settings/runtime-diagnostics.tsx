@@ -1,3 +1,5 @@
+import { useAuth } from '@/features/auth/auth-gate'
+import { usePools } from './use-pools'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Check, RefreshCw, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -9,8 +11,10 @@ import { DetailPanel } from '@/components/detail-panel'
 
 export function RuntimeDiagnosticsSection() {
   const { t, i18n } = useTranslation('settings')
-  const query = useQuery({ queryKey: ['runtime'], queryFn: api.runtime, refetchInterval: 5000 })
+  const { user } = useAuth()
+  const query = useQuery({ queryKey: ['runtime', user.id, user.role], queryFn: api.runtime, refetchInterval: 5000 })
   const state = query.data
+  const pools = usePools(Boolean(state?.proxyHealth))
   return <DetailPanel className="settings-runtime" aria-label={t('runtime.title')}>
     <header><h2><Server />{t('runtime.title')}</h2><Button variant="ghost" size="icon-sm" aria-label={t('runtime.refresh')} title={t('runtime.refresh')} disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw className={query.isFetching ? 'animate-spin' : ''} /></Button></header>
     <QueryError error={query.error} onRetry={() => void query.refetch()} retrying={query.isFetching} />
@@ -24,6 +28,11 @@ export function RuntimeDiagnosticsSection() {
         <div><dt>{t('runtime.running')}</dt><dd>{state.queue?.runningJobs ?? '-'}</dd></div>
         <div><dt>{t('runtime.oldest')}</dt><dd>{t('runtime.seconds', { count: state.queue?.oldestDueSeconds ?? 0 })}</dd></div>
       </dl>
+      {state.slots && <p className="my-2 text-sm">{t('network.usage')} · {(['http', 'browser', 'ai'] as const).map(key => {
+        const slot = state.slots![key]
+        return t('network.' + key) + ' ' + slot.used + '/' + slot.limit
+      }).join(' · ')}</p>}
+      {state.proxyHealth && <p className="my-2 text-sm">{pools.data?.length === 0 ? t('network.empty') : t('network.health', state.proxyHealth)}</p>}
       {(state.workers ?? []).map((worker) => <div className="runtime-worker" key={worker.id}><code>{worker.id}</code><span>{t(worker.deploymentMatches ? 'runtime.matched' : 'runtime.mismatched')}</span><time>{new Date(worker.lastSeen).toLocaleString(i18n.language)}</time></div>)}
     </>}
   </DetailPanel>

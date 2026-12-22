@@ -45,7 +45,11 @@ export type UserPage = Schemas['UserPage']
 export type CreateUserInput = Schemas['CreateUserInput']
 export type UpdateUserInput = Schemas['UpdateUserInput']
 
+// NetworkError codes returned by G1-A but missing from the 1.21.0 error enum.
+type NetworkErrorCode = 'NETWORK_DATABASE_CAPACITY' | 'NETWORK_CONFIG_INVALID' | 'ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT'
+  | 'PROXY_ADDRESS_BLOCKED' | 'PROXY_AUTH_REQUIRED' | 'PROXY_IN_USE' | 'PROXY_NOT_FOUND' | 'PROXY_UNAVAILABLE'
 export type PlatformError = Schemas['PlatformError']
+export type NetworkError = Omit<PlatformError, 'code'> & { code: NetworkErrorCode }
 export type Operation = Schemas['Operation']
 export type RuntimeDiagnostics = Schemas['RuntimeDiagnostics']
 export type RunEvidenceStatus = Schemas['RunEvidence']
@@ -117,3 +121,12 @@ export type DeliverySummary = Schemas['DeliverySummary']
 export type DeliveryDetail = Schemas['DeliveryDetail']
 export type DeliveryPage = Schemas['DeliveryPage']
 export type ExportFormat = 'csv' | 'jsonl' | 'duckdb' | 'parquet'
+
+export type NetworkSettings = Schemas['NetworkSettings']
+export type ProxyPool = Schemas['ProxyPool']
+export type ProxyEndpoint = Schemas['ProxyEndpoint']
+export type EgressPolicy = Schemas['EgressPolicy']
+export type RateLimitOverride = Schemas['RateLimitOverride']
+// Required-only allOf branches generate Record<string, never>. Restore their required keys.
+export type ProxyPoolInput = Partial<Schemas['ProxyPoolPatch']> & Pick<ProxyPool, 'name' | 'mode'>
+export type ProxyEndpointInput = Partial<Schemas['ProxyEndpointPatch']> & Pick<ProxyEndpoint, 'scheme' | 'host' | 'port'>

@@ -1,3 +1,4 @@
+import { boundProfile, SourceNetwork, validRates } from './source-network'
 import type { TFunction } from 'i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CalendarRange, CalendarClock, Copy, ExternalLink, Globe2, Layers3, LockKeyhole, LoaderCircle, Pencil, RefreshCw, Save, WandSparkles } from 'lucide-react'
@@ -98,7 +99,8 @@ export function CollectorConfiguration({
                     <option value="">{t('settings:access.choose')}</option>
                     {profiles.data?.filter(item => item.secretState === 'configured').map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
                   </select>
-                  <Button size="sm" variant="outline" disabled={disabled || binding || !selected || (ref?.profileId === selected.id && ref.version === selected.version)}
+                  {collector.egressPolicy?.mode === 'pool' && <p>{t('settings:network.beforeBind')}</p>}
+                  <Button size="sm" variant="outline" disabled={disabled || binding || collector.egressPolicy?.mode === 'pool' || !selected || (ref?.profileId === selected.id && ref.version === selected.version)}
                     onClick={() => selected && collector.candidate && onBind({ ...candidateInput(collector.candidate, t), accessProfileRef: { profileId: selected.id, version: selected.version, shapeDigest: selected.shapeDigest } })}>
                     {t('settings:access.bind')}
                   </Button>
@@ -107,6 +109,10 @@ export function CollectorConfiguration({
             </dd>
           </div>}
         </dl>
+        {['administrator', 'engineer'].includes(user.role) && <p className="my-2 text-sm">{t('settings:network.source')} · {t('settings:network.' + (collector.egressPolicy?.mode ?? 'direct'))} · {t('settings:network.summary', {
+          concurrency: collector.rateLimitOverride?.maxConcurrency ?? t('settings:network.inherit'),
+          rps: collector.rateLimitOverride?.requestsPerSecond ?? t('settings:network.inherit'),
+        })}</p>}
         <details className="source-contract-details"><summary><LockKeyhole size={14} />{t('config.definition.dataContract')}</summary><code>{collector.collectionVersion}</code></details>
       </article>
     </section>
@@ -121,6 +127,8 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
   onRegenerate: (input?: ExplorationInput) => Promise<void>
 }) {
   const { t } = useTranslation('collectorDetail')
+  const { user } = useAuth()
+  const network = ['administrator', 'engineer'].includes(user.role)
   const displayName = collectorDisplayName(collector.name)
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
@@ -139,9 +147,12 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
   })
   const pending = saving || reload.isPending
   const [action, setAction] = useState<'save' | 'regenerate' | null>(null)
-  const changed = draft.name.trim() !== displayName || draft.intent.trim() !== collector.intent || draft.sourceUrl.trim() !== collector.sourceUrl
+  const changed = draft.egressPolicy !== undefined || draft.rateLimitOverride !== undefined || draft.name.trim() !== displayName || draft.intent.trim() !== collector.intent || draft.sourceUrl.trim() !== collector.sourceUrl
   const ruleInputChanged = draft.intent.trim() !== collector.intent || draft.sourceUrl.trim() !== collector.sourceUrl
-  const valid = Boolean(draft.name.trim() && draft.intent.trim() && draft.sourceUrl.trim())
+  const rates = draft.rateLimitOverride
+  const valid = !(boundProfile(collector) && (draft.egressPolicy ?? collector.egressPolicy)?.mode === 'pool')
+    && validRates(rates)
+    && Boolean(draft.name.trim() && draft.intent.trim() && draft.sourceUrl.trim())
 
   function handleOpenChange(nextOpen: boolean) {
     if (pending) return
@@ -157,7 +168,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
     setAction(regenerate ? 'regenerate' : 'save')
     setError(null)
     try {
-      const input = { ...draft, name: draft.name.trim(), intent: draft.intent.trim(), sourceUrl: draft.sourceUrl.trim() }
+      const input = { ...draft, name: draft.name.trim() === displayName ? collector.name : draft.name.trim(), intent: draft.intent.trim(), sourceUrl: draft.sourceUrl.trim() }
       const body = JSON.stringify(input)
       if (submission.current?.body !== body) submission.current = { body, key: crypto.randomUUID() }
       await onSave(input, submission.current.key)
@@ -178,6 +189,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
         <label><span>{t('overview.facts.sourceUrl')}</span><Input disabled={pending} type="url" className="selector-input" value={draft.sourceUrl} onChange={event => setDraft(current => ({ ...current, sourceUrl: event.target.value }))} /></label>
         <label><span>{t('config.definition.name')}</span><Input disabled={pending} value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></label>
         <label><span>{t('config.definition.intent')}</span><Textarea disabled={pending} rows={5} value={draft.intent} onChange={event => setDraft(current => ({ ...current, intent: event.target.value }))} /></label>
+        {network && open && <SourceNetwork key={draft.managementRevision} collector={collector} draft={draft} disabled={pending} change={patch => setDraft(current => ({ ...current, ...patch }))} />}
       </div>
       {ruleInputChanged && <Alert><RefreshCw /><AlertTitle>{t('config.definition.newRuleTitle')}</AlertTitle><AlertDescription>{t('config.definition.newRuleDescription')}</AlertDescription></Alert>}
       <ManagementError error={error} />
