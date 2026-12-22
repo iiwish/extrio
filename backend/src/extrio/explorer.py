@@ -447,6 +447,7 @@ class SourceExplorer:
             session.feedback = []
         while True:
             compiled = None
+            fixed = False
             try:
                 if self.model_compiler and (discovery_plan or repair_spec is not None):
                     await progress("compiling_rule", 70, metrics)
@@ -457,6 +458,7 @@ class SourceExplorer:
                     if requires_browser:
                         compiled.plan["transport"] = "browser"
                     if use_documents:
+                        fixed = compiled.agent.get("toolchainVersion") == "2.0-official"
                         compiled.plan['detail'].update(resolution=document_profile, transport='http')
                 await progress("validating", 85, metrics)
                 result = self._validate_candidate(collector, rule_collector, operation_id, effective_url, list_html,
@@ -467,8 +469,11 @@ class SourceExplorer:
                                if use_documents else result.preview_items)
                     # Fixed official JSON mappings can legitimately lack optional notice values.
                     # Model-authored selectors still need feedback on every missing field.
-                    fixed = use_documents and compiled.agent.get("toolchainVersion") == "2.0-official"
                     issues = _sample_issues(result.candidate, checked, check_optional=not fixed)
+                    if fixed and issues:
+                        error = ModelCompileError(f"官方原文规则未通过样本验证：{issues[0]['code']}")
+                        error.issues = issues
+                        raise error
                     session.validate_feedback(issues)
                     await session.notify()
                     if issues:
@@ -479,6 +484,11 @@ class SourceExplorer:
                 if not session:
                     raise
                 code = "TITLE_MISMATCH" if "标题不一致" in str(exc) else "RULE_VALIDATION_FAILED"
+                if fixed:
+                    # A fixed projection cannot change on retry. Keep its original failure and diagnostics.
+                    session.feedback = _validation_feedback(exc, code)
+                    session.validated = False
+                    raise
                 session.validate_feedback(_validation_feedback(exc, code))
                 await session.notify()
                 session.budget.check()

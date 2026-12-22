@@ -70,7 +70,6 @@ def test_create_bounded_source_in_existing_collection(admin):
 
     for limits in (None, {"maxPages": True}, {"maxItems": 301}, {"maxPages": 0}, {"checkpointMode": "observed"}):
         assert submit(limits=limits).status_code == 422
-    assert submit(collectionId="missing").status_code == 404
     assert submit(collectionId=" ").status_code == 422
     assert not app.store.list_collectors()
     response = submit()
@@ -81,6 +80,24 @@ def test_create_bounded_source_in_existing_collection(admin):
     assert not source["schedule"]["enabled"]
     assert submit().json()["id"] == source["id"]
     assert len(app.store.list_collections()) == len(app.store.list_collectors()) == 1
+
+
+@pytest.mark.parametrize("code,status", [("COLLECTION_NOT_FOUND", 404), ("COLLECTION_ARCHIVED", 409)])
+def test_create_source_points_to_unavailable_collection(admin, code, status):
+    collection_id = "missing"
+    if code == "COLLECTION_ARCHIVED":
+        collection = app.store.create_collection("标讯", "采集公告")
+        collection_id = collection["id"]
+        app.store.change_collection(collection_id, collection["revision"], {"status": "archived"})
+    _, bearer = create(admin, scopes=["collectors:write"])
+    response = admin.post(
+        "/api/v1/collectors", headers={**bearer, "Idempotency-Key": "unavailable-collection"},
+        json={"name": "公告", "intent": "采集公告", "sourceUrl": "https://example.org/notices", "collectionId": collection_id},
+    )
+    assert response.status_code == status
+    assert response.json()["code"] == code
+    assert response.json()["pointer"] == "/collectionId"
+    assert not app.store.list_collectors()
 
 
 def test_semantic_views_and_projection(admin):

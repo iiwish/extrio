@@ -407,10 +407,12 @@ class CrawleeRuntime:
             await progress("fetching_details", 75, metrics)
 
         items = []
+        resolution = collect.get("detail", {}).get("resolution")
         for index, (url, html, source_record) in enumerate(detail_pages, start=1):
-            response_url = url if collect.get('detail', {}).get('resolution') else _network.get().final_urls.get(url, url)
+            response_url = url if resolution else _network.get().final_urls.get(url, url)
             item = make_item(collector, run, response_url, html, index, source_record=source_record)
-            if item["rejectionReason"] == TITLE_MISMATCH_REASON:
+            # Raw HTML cannot replace the resolver's JSON envelope and identity proof.
+            if item["rejectionReason"] == TITLE_MISMATCH_REASON and not resolution:
                 recovered_page = (await self._fetch_many([url], transport, browser_policy)).get(url)
                 if recovered_page is not None:
                     response_url = _network.get().final_urls.get(url, url)

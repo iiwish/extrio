@@ -2060,10 +2060,12 @@ async def create_collector(request: Request, response: Response, idempotency_key
             audit=request_audit(request),
         )
     except ValueError as exc:
-        if str(exc) not in COLLECTION_ERRORS:
+        code = str(exc)
+        if code not in COLLECTION_ERRORS:
             raise
-        status, message = COLLECTION_ERRORS[str(exc)]
-        return platform_error(request, str(exc), message, status)
+        status, message = COLLECTION_ERRORS[code]
+        pointer = "/collectionId" if code in {"COLLECTION_NOT_FOUND", "COLLECTION_ARCHIVED"} else None
+        return platform_error(request, code, message, status, pointer=pointer)
     response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
     remember(scope, idempotency_key, body, 201, collector)
     return collector

@@ -140,12 +140,17 @@ def original_identity_v2(title, original_title, url, soup, host, landing_body):
     return {'identityMethod': 'publisher_link_buyer_exact_project', 'identityBuyer': buyer, 'identityProjectName': project}
 
 
+def _list_title(record: dict) -> str:
+    # Frozen tender rules use title. A separate listTitle takes precedence even when empty.
+    return record["listTitle"] if "listTitle" in record else record.get("title", "")
+
+
 def resolved_title_matches(url: str, envelope: dict, record: dict) -> bool:
     proof = envelope.get('resolution') or {}
     return bool(urlsplit(url).hostname == 'eps.gdebidding.com' and record.get('detailUrl') == url
                 and proof.get('kind') == 'eps_public_template_render' and not proof.get('error')
                 and proof.get('renderedTitle') == envelope.get('title') and any(
-                    titles_consistent(record.get('listTitle', ''), label) for label in proof.get('identityListTitles', [])))
+                    titles_consistent(_list_title(record), label) for label in proof.get('identityListTitles', [])))
 
 
 class OfficialDocuments:
@@ -181,10 +186,7 @@ class OfficialDocuments:
         return response, UnicodeDammit(response.body).unicode_markup or response.body.decode("utf-8", errors="replace")
 
     async def resolve(self, record: dict, index: int) -> str:
-        # A frozen tender contract can expose the list heading as title.
-        # Never override a separate listTitle, including a failed extraction.
-        if "listTitle" not in record and "title" in record:
-            record = {**record, "listTitle": record["title"]}
+        list_title = _list_title(record)
         docs = []
         prefix = f"document-{index:03d}"
         value = {"schemaVersion": "extrio.official-document.v1", "title": "", "publishedAt": "", "content": "",
@@ -199,7 +201,7 @@ class OfficialDocuments:
                 final = response.url
                 if ccgp_notice(final):
                     published = date_text(str(record.get('listPublishedAt') or record.get('publishedAt') or ''))
-                    await self.original(value, final, html, record.get("listTitle", ""),
+                    await self.original(value, final, html, list_title,
                                         published if self.profile in ORIGINAL_DATE_PROFILES else None)
                 else:
                     if urlsplit(final).hostname != self.host:
@@ -248,7 +250,7 @@ class OfficialDocuments:
                         raise ValueError("missing_or_unsupported_notice_body")
             if not value["title"] or not value["publishedAt"] or len(value["content"].strip()) < 60:
                 raise ValueError("incomplete_official_document")
-            if not titles_consistent(value["title"], record.get("listTitle", "")) and not resolved_title_matches(url, value, record):
+            if not titles_consistent(value["title"], list_title) and not resolved_title_matches(url, value, record):
                 raise ValueError("publisher_list_detail_identity_mismatch")
         except ValueError as exc:
             resolution["error"] = str(exc)[:200]

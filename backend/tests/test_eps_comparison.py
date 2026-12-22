@@ -8,7 +8,9 @@ from test_official_documents import resolver
 from extrio.official_documents import resolved_title_matches
 
 
-@pytest.mark.parametrize('case', ['valid', 'v1', 'v2', 'guid', 'scope', 'temporary', 'type', 'frame', 'endpoint', 'title', 'query'])
+@pytest.mark.parametrize('case', [
+    'valid', 'frozen', 'v1', 'v2', 'guid', 'scope', 'temporary', 'type', 'frame', 'endpoint', 'title', 'query',
+])
 async def test_comparison_procurement_requires_signed_exact_public_template(public_dns, monkeypatch, case):
     guid = '09922b06-6f58-4e2f-9e0c-3f035009a7d4'
     name = '广东医院后勤保障物资采购长期供货商项目'
@@ -34,9 +36,10 @@ async def test_comparison_procurement_requires_signed_exact_public_template(publ
     url = f'https://eps.gdebidding.com/gg/cmsGGDetailcg?guid={guid}&pageName=xbcg'
     if case == 'query':
         url += '&guid=other'
-    record = {'detailUrl': url, 'listTitle': name}
+    title_key = 'title' if case == 'frozen' else 'listTitle'
+    record = {'detailUrl': url, title_key: name}
     result = json.loads(await r.resolve(record, 1))
-    if case == 'valid':
+    if case in {'valid', 'frozen'}:
         assert not result['resolution']['error'] and result['content']
         assert result['publishedAt'] == '2026-10-15'
         assert result['resolution']['procurementType'] == 'comparison'
