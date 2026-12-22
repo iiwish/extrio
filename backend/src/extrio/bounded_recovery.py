@@ -225,9 +225,10 @@ def continuation_verified(store, connection, source, batch, run):
         return (checkpoint.get('kind') == 'coverage' and checkpoint.get('policyVersionId') == batch['policyVersion']
                 and checkpoint.get('ruleDigest') == batch['ruleDigest']
                 and store.get_checkpoint(source['id'], connection) == checkpoint and not source.get('coverageProgress'))
+    expected = batch['expectedProgress']
     return (valid_progress(after, batch['ruleDigest'], batch['policyVersion']) and after['windowStart'] == batch['windowStart']
-            and after != batch['expectedProgress'] and after == source.get('coverageProgress')
-            and after['pageIndex'] >= batch['expectedProgress']['pageIndex']
+            and after != expected and after == source.get('coverageProgress')
+            and (after.get('variantIndex', 0), after['pageIndex']) >= (expected.get('variantIndex', 0), expected['pageIndex'])
             and (urlsplit(after['resumeUrl']).hostname or '').lower() in batch['hosts'])
 
 

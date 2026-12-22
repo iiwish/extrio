@@ -90,6 +90,23 @@ def test_persistent_cooldown_idempotency_and_one_resumed_run(client):
     assert store.get_run(old['id']) == before
 
 
+@pytest.mark.parametrize(('before', 'after', 'verified'), [
+    ({'variantIndex': 0, 'pageIndex': 98}, {'variantIndex': 1, 'pageIndex': 0}, True),
+    ({'pageIndex': 98}, {'variantIndex': 1, 'pageIndex': 0}, True),
+    ({'variantIndex': 1, 'pageIndex': 1}, {'variantIndex': 0, 'pageIndex': 99}, False),
+    ({'variantIndex': 1, 'pageIndex': 2}, {'variantIndex': 1, 'pageIndex': 1}, False),
+])
+def test_continuation_orders_variants_before_pages(before, after, verified):
+    progress = {'ruleDigest': 'digest', 'policyVersionId': 'policy', 'windowStart': '2026-09-19',
+                'resumeUrl': 'https://example.com/list'}
+    batch = {'ruleDigest': 'digest', 'policyVersion': 'policy', 'windowStart': '2026-09-19',
+             'hosts': ['example.com'], 'expectedProgress': {**progress, **before}}
+    source = {'coverageProgress': {**progress, **after}}
+    run = {'status': 'succeeded', 'paginationStopReason': 'max_pages', 'listPagesFetched': 3,
+           'detailPagesFetched': 0, 'items': [], 'coverageProgressAfter': source['coverageProgress']}
+    assert recovery.continuation_verified(None, None, source, batch, run) is verified
+
+
 @pytest.mark.parametrize('key_status', ['retired', 'compromised'])
 def test_untrusted_signing_key_stops_recovery_without_reserving_a_run(client, key_status):
     store, cid, old = seed(client)

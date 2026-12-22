@@ -429,9 +429,10 @@
       "type": "object",
       "maxProperties": 4,
       "propertyNames": {
+        "not": {"pattern": "[^ -~]"},
         "pattern": "^([Aa][Cc][Cc][Ee][Pp][Tt](-[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee])?|[Xx]-[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Ee][Dd]-[Ww][Ii][Tt][Hh]|[Rr][Ee][Ff][Ee][Rr][Ee][Rr])$"
       },
-      "additionalProperties": {"type": "string", "pattern": "^[ -~]+$", "maxLength": 4096}
+      "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 4096, "not": {"pattern": "[^ -~]"}}
     },
     "queryParams": {
       "description": "Public retrieval parameters only. Maximum 8192 encoded bytes after overrides.",

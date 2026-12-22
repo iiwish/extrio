@@ -8,10 +8,82 @@ from test_users import user_store as user_store
 
 from extrio import app, network_controls
 from extrio.job_control import finish_resources
+from extrio.routes import intake
+from extrio.store_dialect import DialectConnection
 
 BASE = "/api/v1/intake-batches"
 HEADERS = {"Idempotency-Key": "intake-create-test-0001"}
 BODY = {"collectionName": "采购", "intent": "公告", "sources": [{"entryUrl": "https://example.com/list"}]}
+
+
+def test_public_entry_requires_an_absolute_http_url_without_userinfo():
+    for entry in (["https://example.com/list"], None, "user:secret@example.com/list", "http:user:secret@example.com/list",
+                  "ftp://example.com/list", "https:///list", "https://@example.com/list", "https://user:@example.com/list"):
+        assert not intake.public_entry(entry)
+    assert intake.public_entry("http://example.com/list")
+    assert intake.public_entry("https://example.com/list?area=west")
+
+
+@pytest.mark.parametrize("endpoint", [BASE, "/api/v1/collectors/batch"])
+def test_invalid_entry_urls_are_redacted_before_storage_and_replay(collector_store, endpoint):
+    entries = [
+        "user:secret@example.com/list", "http:user:secret@example.com/list", "//user:secret@example.com/list",
+        "https://user:secret@example.com/list", "https://@example.com/list", "https:///user:secret@example.com/list",
+        "ftp://example.com/secret", "https://example.com:secret/list", "https://example.com/list?token=secret",
+        ["https://user:secret@example.com/list"], {"url": "secret"}, None, 42,
+    ]
+    body = {**BODY, "sources": [{"entryUrl": entry} for entry in entries]}
+    with TestClient(app.app) as client:
+        response = client.post(endpoint, headers=HEADERS, json=body)
+        assert response.status_code == (201 if endpoint == BASE else 200)
+        batch = response.json()
+        rows = batch["items" if endpoint == BASE else "results"]
+        assert len(rows) == len(entries)
+        assert all(row["sourceUrl"] == "" and row["status"] in {"invalid", "rejected"} for row in rows)
+        assert "secret" not in response.text
+        replay = client.post(endpoint, headers=HEADERS, json=body)
+        assert replay.headers["Idempotency-Replayed"] == "true" and replay.json() == batch
+        assert client.post(endpoint, headers=HEADERS, json=BODY).status_code == 409
+        with collector_store.read_transaction() as conn:
+            snapshot = conn.execute("SELECT response FROM idempotency WHERE key=?", (HEADERS["Idempotency-Key"],)).fetchone()
+            assert snapshot and "secret" not in str(snapshot["response"])
+            if endpoint == BASE:
+                items = conn.execute("SELECT source_url FROM intake_batch_items WHERE batch_id=?", (batch["id"],)).fetchall()
+                assert [row["source_url"] for row in items] == [""] * len(entries)
+        assert collector_store.claim_job(60) is None
+
+
+def test_retry_locks_in_collector_order_and_updates_batch_once(collector_store, monkeypatch):
+    sources = [{"entryUrl": f"https://example.com/{i}"} for i in range(3)]
+    with TestClient(app.app) as client:
+        batch = client.post(BASE, headers=HEADERS, json={**BODY, "sources": sources, "autoExplore": False}).json()
+        ids = sorted(item["collectorId"] for item in batch["items"])
+        with collector_store.transaction() as conn:
+            for position, cid in enumerate(reversed(ids), start=len(ids)):
+                conn.execute("UPDATE intake_batch_items SET status='failed',position=? WHERE collector_id=?", (position, cid))
+
+        locked, updates = [], []
+        lock, execute = intake.lock_collector, DialectConnection.execute
+
+        def track_lock(db, conn, cid):
+            locked.append(cid)
+            return lock(db, conn, cid)
+
+        def track_execute(conn, sql, params=()):
+            if sql.strip().lower().startswith("update intake_batches "):
+                updates.append(params)
+            return execute(conn, sql, params)
+
+        monkeypatch.setattr(intake, "lock_collector", track_lock)
+        monkeypatch.setattr(DialectConnection, "execute", track_execute)
+        retry = BASE + "/" + batch["id"] + "/retry-failed"
+        result = client.post(retry, headers=HEADERS).json()
+        assert result["counts"]["exploring"] == len(ids)
+        assert [row["collectorId"] for row in result["items"]] == ids[::-1]
+        assert locked == ids
+        assert len(updates) == 1
+        assert client.post(retry, headers={"Idempotency-Key": "retry-with-no-failures"}).json() == result
+        assert locked == ids and len(updates) == 1
 
 
 def test_intake_queue_status_retry_and_replay(collector_store):

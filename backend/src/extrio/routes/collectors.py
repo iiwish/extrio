@@ -402,19 +402,21 @@ def _import_sources(request, raw_body, idempotency_key, *, intake_batch):
         collection_version = "tender_notice_v4"
         # Acquire every URL lock before any collection row, even for batches in opposite order.
         allow_http_public = db.effective_allow_http_public()
-        entries = {}
+        entries = []
         for raw in sources:
-            if isinstance(raw, dict):
-                url = str(raw.get("entryUrl", "")).strip()
-                try:
-                    if intake_batch and not intake.public_entry(url):
-                        raise SourceUrlError("INVALID_URL", "请使用不含凭据的公开列表网址")
-                    entries[url] = normalize_source_url(
-                        url, allow_http_localhost=deps.services.settings.allow_http_localhost, allow_http_public=allow_http_public
-                    )
-                except SourceUrlError as exc:
-                    entries[url] = exc
-        for url in sorted({entry[0] for entry in entries.values() if not isinstance(entry, SourceUrlError)}):
+            value = raw.get("entryUrl") if isinstance(raw, dict) else None
+            url = value.strip() if isinstance(value, str) else ""
+            try:
+                if not intake.public_entry(url):
+                    raise SourceUrlError("INVALID_URL", "请使用不含凭据的公开列表网址")
+                entry = normalize_source_url(
+                    url, allow_http_localhost=deps.services.settings.allow_http_localhost, allow_http_public=allow_http_public
+                )
+                entries.append((url, entry))
+            except SourceUrlError as exc:
+                # Both batch endpoints persist their response as an idempotency receipt.
+                entries.append(("", exc))
+        for url in sorted({entry[0] for _, entry in entries if not isinstance(entry, SourceUrlError)}):
             lock_source_url(db, db.conn, url)
         if requested_collection_id:
             try:
@@ -434,7 +436,7 @@ def _import_sources(request, raw_body, idempotency_key, *, intake_batch):
         results = []
         for index, raw in enumerate(sources):
             source_input = raw if isinstance(raw, dict) else {}
-            raw_url = str(source_input.get("entryUrl", "")).strip()
+            raw_url, entry = entries[index]
             pointer = f"/sources/{index}/entryUrl"
             try:
                 allowed_fields = {"entryUrl", "mode", "name", "scopeHint"}
@@ -447,7 +449,6 @@ def _import_sources(request, raw_body, idempotency_key, *, intake_batch):
                     pointer = f"/sources/{index}/mode"
                     raise SourceUrlError("UNSUPPORTED_SOURCE_MODE", "当前版本仅支持 exact 模式")
                 pointer = f"/sources/{index}/entryUrl"
-                entry = entries[raw_url]
                 if isinstance(entry, SourceUrlError):
                     raise entry
                 source_url, source_host = entry

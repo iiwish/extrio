@@ -19,11 +19,15 @@ router = APIRouter()
 
 def public_entry(url):
     """Never retain credentials in rejected-row receipts or queue credential-bearing URLs."""
+    if not isinstance(url, str) or len(url) > 8192:
+        return False
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
-    return (len(url) <= 8192 and parts.username is None and not parts.fragment and "\\" not in url
+    return (parts.scheme in {"http", "https"} and bool(parts.hostname)
+            and parts.username is None and parts.password is None and "@" not in parts.netloc
+            and not parts.fragment and "\\" not in url
             and not any(ord(char) < 32 for char in url)
             and not any(SENSITIVE.search(key) for key, _ in parse_qsl(parts.query, keep_blank_values=True)))
 
@@ -172,9 +176,9 @@ def retry_failed(request: Request, batch_id: str, raw_body: RequestBody,
         batch = _detail(db, batch_id)
         if not batch:
             return platform_error(request, "INTAKE_BATCH_NOT_FOUND", "导入批次不存在", 404)
-        for item in batch["items"]:
-            if item["status"] != "failed" or not item["collectorId"]:
-                continue
+        failed = (item for item in batch["items"] if item["status"] == "failed" and item["collectorId"])
+        updated_at = None
+        for item in sorted(failed, key=lambda item: item["collectorId"]):
             try:
                 lock_collector(db, db.conn, item["collectorId"])
             except LifecycleError:
@@ -184,12 +188,13 @@ def retry_failed(request: Request, batch_id: str, raw_body: RequestBody,
                     or collector.get("activeRuleVersion") or collector.get("candidate")):
                 continue
             status, run_id, error = _enqueue(db, request, collector)
-            now = utc_now()
+            updated_at = utc_now()
             db.conn.execute(
                 "UPDATE intake_batch_items SET status=?,ai_run_id=?,error_message=?,updated_at=? WHERE id=?",
-                (status, run_id, error, now, item["id"]),
+                (status, run_id, error, updated_at, item["id"]),
             )
-            db.conn.execute("UPDATE intake_batches SET updated_at=? WHERE id=?", (now, batch_id))
+        if updated_at is not None:
+            db.conn.execute("UPDATE intake_batches SET updated_at=? WHERE id=?", (updated_at, batch_id))
         result = _detail(db, batch_id)
         db.record(scope, idempotency_key, {}, 200, result)
         return result

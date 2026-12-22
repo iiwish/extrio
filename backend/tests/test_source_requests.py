@@ -6,7 +6,7 @@ from urllib.parse import parse_qsl
 
 import httpx
 import pytest
-from jsonschema import ValidationError
+from jsonschema import Draft202012Validator, ValidationError
 from test_integrity import ROOT, collector
 from test_runtime import runtime_spec
 from test_source_network import public_dns as public_dns
@@ -37,6 +37,16 @@ def test_unsafe_headers(contracts, header):
     with pytest.raises(ValidationError):
         contracts.validate_gather_spec(spec)
     with pytest.raises(ValueError):
+        validate_requests(spec)
+
+
+@pytest.mark.parametrize("headers", [{"Accept\n": "text/html"}, {"Accept": "text/html\n"}])
+def test_trailing_newline_in_header_rejected_by_schema_and_runtime(contracts, headers):
+    spec = contracts.gather_template()
+    spec["collect"]["list"]["request"] = {**POST, "headers": headers}
+    with pytest.raises(ValidationError):
+        Draft202012Validator(contracts.gather_schema).validate(spec)
+    with pytest.raises(ValueError, match="invalid_source_request"):
         validate_requests(spec)
 
 
@@ -181,6 +191,7 @@ async def test_filter_resume_does_not_certify_unvisited_variants(tmp_path, monke
     run = {"id": "run1", "ruleVersion": "v1", "ruleDigest": "digest", "windowStart": "2026-08-01"}
     first = await runtime.run(source, run, AsyncMock())
     assert not first.coverage_complete and first.coverage_progress["variantIndex"] == 1
+    assert first.coverage_progress["pageIndex"] == 0
     assert first.metrics["recordsOutsideWindow"] == 1 and first.pagination_stop_reason == "max_pages"
     second = await runtime.run(source, {**run, "id": "run2", "coverageProgressBefore": first.coverage_progress}, AsyncMock())
     assert second.coverage_complete and second.coverage_progress is None and areas == ["a", "b"]
