@@ -125,3 +125,5 @@ def run_keys():
     except Exception as exc:
         print(f"key operation failed: {exc}", file=sys.stderr)
         raise SystemExit(1) from None
+    finally:
+        store.close()

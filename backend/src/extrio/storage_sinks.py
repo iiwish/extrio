@@ -168,7 +168,15 @@ def upload(url, secret, path):
             result.raise_for_status()
 
 
-def publish(fd, path, *, immutable):
+def _generation(fd, name):
+    try:
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_ctime_ns
+
+
+def publish(fd, path, *, immutable, expected=None):
     staging = "." + uuid.uuid4().hex
     descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
     try:
@@ -189,8 +197,15 @@ def publish(fd, path, *, immutable):
                     if hashlib.file_digest(old, "sha256").digest() != hashlib.file_digest(new, "sha256").digest():
                         raise ValueError("Immutable partition mismatch") from None
         else:
-            os.replace(staging, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+            _lock_directory(fd)
+            try:
+                if _generation(fd, path.name) != expected:
+                    return False
+                os.replace(staging, path.name, src_dir_fd=fd, dst_dir_fd=fd)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
         os.fsync(fd)
+        return True
     finally:
         try:
             os.unlink(staging, dir_fd=fd)
@@ -235,12 +250,19 @@ def deliver(store, sink, event, *, test=False):
                     os.unlink(probe, dir_fd=fd)
                     return
                 snapshot = kind == "duckdb_snapshot_sink"
-                _lock_directory(fd)
                 path = Path(scratch) / (f"{sink['id']}-{collection_id}.duckdb" if snapshot else f"{rid}.parquet")
-                write_snapshot(
-                    store, path, collection_id=collection_id, collector_id=collector, run_id=None if snapshot else rid
-                )
-                return publish(fd, path, immutable=not snapshot)
+                # A concurrent snapshot may publish newer data while we build.
+                # Rebuild against its generation instead of overwriting blindly.
+                # Immutable Run partitions use atomic link without a directory lock.
+                for _ in range(3):
+                    expected = _generation(fd, path.name) if snapshot else None
+                    write_snapshot(
+                        store, path, collection_id=collection_id, collector_id=collector, run_id=None if snapshot else rid
+                    )
+                    if publish(fd, path, immutable=not snapshot, expected=expected):
+                        return
+                    path.unlink()
+                raise RuntimeError("snapshot changed repeatedly during publication")
         path = Path(scratch) / ("_extrio_probe" if test else f"{rid}.parquet")
         if test:
             path.touch()

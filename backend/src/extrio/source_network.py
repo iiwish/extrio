@@ -7,6 +7,7 @@ import ssl
 import weakref
 import zlib
 from contextlib import asynccontextmanager
+from contextvars import Context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -80,11 +81,35 @@ class _HostGate:
         self.in_flight = 0
         self.last_start: float | None = None
         self.changed = asyncio.Event()
+        self.cooldown: asyncio.TimerHandle | None = None
+
+    def defer(self, seconds: int) -> None:
+        # The scheduled callback keeps this weakly indexed gate alive even
+        # after the last Run closes, but only until Retry-After expires.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        if self.cooldown is not None:
+            if self.cooldown.when() >= deadline:
+                return
+            self.cooldown.cancel()
+        self.cooldown = loop.call_at(deadline, self._expire, context=Context())
+        self.changed.set()
+
+    def _expire(self) -> None:
+        self.cooldown = None
+        self.changed.set()
 
     async def acquire(self, network: "SourceNetwork") -> None:
         # Recheck caps and actual start times after each wake. Delayed tasks
         # must not start in a burst, or reserve future slots on cancellation.
         while True:
+            if network not in self.policies:
+                raise SourceNetworkError("source_network_closed")
+            if self.cooldown is not None:
+                remaining = self.cooldown.when() - asyncio.get_running_loop().time()
+                if remaining > 0:
+                    network.retry_after = max(network.retry_after or 0, ceil(remaining))
+                    raise SourceNetworkError("source_rate_limited")
             self.changed.clear()
             if self.in_flight >= min(limit for _, limit in self.policies.values()):
                 await self.changed.wait()
@@ -142,6 +167,7 @@ class SourceNetwork:
         self.redirect_evidence: list[dict] = []
         self.max_concurrency = max(1, min(max_concurrency, 4))
         self.slots = asyncio.Semaphore(self.max_concurrency)
+        self.closed = False
         self.host_gates: dict[str, _HostGate] = {}
         self.spacing = 1 / requests_per_second if requests_per_second else 0
         self.next_request_at = 0.0
@@ -150,6 +176,7 @@ class SourceNetwork:
         self.retry_after: int | None = None
 
     def close(self) -> None:
+        self.closed = True
         for gate in self.host_gates.values():
             gate.policies.pop(self, None)
             gate.changed.set()
@@ -163,6 +190,8 @@ class SourceNetwork:
 
     @asynccontextmanager
     async def _host_turn(self, host: str):
+        if self.closed:
+            raise SourceNetworkError('source_network_closed')
         if host not in self.host_gates:
             key = (asyncio.get_running_loop(), host)
             gate = _host_gates.setdefault(key, _HostGate())
@@ -171,7 +200,7 @@ class SourceNetwork:
         gate = self.host_gates[host]
         await gate.acquire(self)
         try:
-            yield
+            yield gate
         finally:
             gate.in_flight -= 1
             gate.changed.set()
@@ -232,7 +261,7 @@ class SourceNetwork:
             if respect_robots:
                 await self.check_robots(url, within_slot=True)
             pinned_url, host_header, tls_name = await self.target(url)
-            async with self._host_turn(tls_name):
+            async with self._host_turn(tls_name) as gate:
                 if self.rate_limit_response is not None:
                     raise SourceNetworkError("source_rate_limited")
                 try:
@@ -244,6 +273,8 @@ class SourceNetwork:
             if hint is not None:
                 self.retry_after = max(self.retry_after or 0, hint)
             if result.status == 429:
+                if hint:
+                    gate.defer(hint)
                 self.rate_limit_response = result
                 raise SourceNetworkError('source_rate_limited')
             if result.status not in {301, 302, 303, 307, 308}:

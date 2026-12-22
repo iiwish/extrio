@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 from test_collection_migration import command
 from test_collection_versions import client  # noqa: F401, F811 - pytest fixture registration
@@ -64,6 +66,7 @@ async def test_suggestion_is_persistent_reviewable_and_only_selected_fields_are_
             return FIELDS + [{**FIELDS[0], "key": "summary", "identity": False, "required": False}]
 
     worker = Worker.__new__(Worker)
+    worker.stop_event = asyncio.Event()
     worker.store = app_module.store
     worker.model_compiler = Compiler()
     await worker.process(job)
@@ -265,3 +268,34 @@ async def test_real_gateway_path_records_usage_and_cancelled_calls_truthfully(cl
 
 # ruff: noqa: F811
 # Pytest injects the imported fixtures by parameter name.
+
+
+async def test_stopped_suggestion_is_cancelled_and_requeued(client):
+    from extrio.field_suggestions import claim_suggestion
+
+    col = requirement(client)
+    enqueue(client, col)
+    worker = Worker.__new__(Worker)
+    worker.store = app_module.store
+    worker.stop_event = asyncio.Event()
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class Compiler:
+        async def suggest_fields(self, *_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+    worker.model_compiler = Compiler()
+    job = claim_suggestion(worker.store)
+    task = asyncio.create_task(worker.process(job))
+    await asyncio.wait_for(started.wait(), 1)
+    worker.stop_event.set()
+    await asyncio.wait_for(task, 1)
+    assert cancelled.is_set()
+    retry = claim_suggestion(worker.store)
+    assert retry["id"] == job["id"] and retry["payload"]["attempt"] == 2
+    await worker.process(retry)
+    assert claim_suggestion(worker.store)["payload"]["attempt"] == 2

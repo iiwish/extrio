@@ -1,3 +1,4 @@
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -7,13 +8,9 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import uuid4
 
 from bs4 import UnicodeDammit
-from crawlee import ConcurrencySettings, Request
-from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
-from crawlee.storage_clients import MemoryStorageClient
-from crawlee.storages import RequestQueue
+from crawlee import Request
 
 from extrio.config import get_settings
 from extrio.harvest import TITLE_MISMATCH_REASON, discover_records_from_spec, looks_like_dynamic_list_shell, make_item
@@ -80,35 +77,35 @@ class CrawleeRuntime:
                     pages[requested_url] = html
             return pages
         pages: dict[str, str] = {}
-        http_client = SourceHttpClient(_network.get())
-        # Crawlee caches the unnamed queue across crawlers in the process.
-        storage_client = MemoryStorageClient()
-        request_queue = await RequestQueue.open(alias=f"extrio-fetch-{uuid4().hex}", storage_client=storage_client)
+        network = _network.get()
+        http_client = SourceHttpClient(network)
+        pending = iter(urls)
+
+        # Only the Worker owns signals. A bounded set of consumers needs no
+        # crawler lifecycle, request queue or process-wide storage registry.
+        async def consume() -> None:
+            for url in pending:
+                request = Request.from_url(url)
+                for attempt in range(network.max_attempts):
+                    try:
+                        result = await http_client.crawl(request)
+                    except SourceNetworkError:
+                        if request.no_retry or attempt + 1 == network.max_attempts:
+                            raise
+                    else:
+                        # Preserve publisher markup as seen during onboarding.
+                        body = await result.http_response.read()
+                        pages[url] = UnicodeDammit(body).unicode_markup or body.decode("utf-8", errors="replace")
+                        break
+
+        tasks = [asyncio.create_task(consume()) for _ in range(min(len(urls), network.max_concurrency))]
         try:
-            crawler = ParselCrawler(
-                http_client=http_client,
-                max_requests_per_crawl=max(1, len(urls)),
-                max_request_retries=_network.get().max_attempts - 1,
-                storage_client=storage_client,
-                request_manager=request_queue,
-                concurrency_settings=ConcurrencySettings(min_concurrency=1, desired_concurrency=4, max_concurrency=4),
-            )
-
-            @crawler.router.default_handler
-            async def handler(context: ParselCrawlingContext) -> None:
-                # Preserve the response source. Serializing Parsel's lxml tree can
-                # rewrite invalid-but-common publisher markup, so selectors proven
-                # against onboarding evidence would otherwise execute against a
-                # different DOM shape at runtime.
-                body = await context.http_response.read()
-                pages[context.request.url] = UnicodeDammit(body).unicode_markup or body.decode("utf-8", errors="replace")
-
-            requests = [Request.from_url(url, always_enqueue=True) for url in urls]
-            await crawler.run(requests)
-        finally:
-            await request_queue.drop()
-        if http_client.failures:
-            raise next(iter(http_client.failures.values()))
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
         return pages
 
     @staticmethod

@@ -110,9 +110,12 @@ def main(argv=None):
     settings = get_settings()
     with instance_lock(settings.artifact_path, exclusive=True):
         store = Store(settings.database_path)
-        _assert_stopped(store)
-        store.initialize(migrate=False)
-        print(json.dumps(archive(store, args.output, before, apply=args.apply)))
+        try:
+            _assert_stopped(store)
+            store.initialize(migrate=False)
+            print(json.dumps(archive(store, args.output, before, apply=args.apply)))
+        finally:
+            store.close()
 
 
 if __name__ == "__main__":

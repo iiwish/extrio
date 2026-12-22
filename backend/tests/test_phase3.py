@@ -479,7 +479,7 @@ def test_storage_failure_classification(admin, monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("kind", ["parquet_directory_sink", "duckdb_snapshot_sink"])
-def test_concurrent_local_deliveries_wait_for_directory_lock(admin, monkeypatch, tmp_path, kind):
+def test_concurrent_local_deliveries_build_outside_directory_lock(admin, monkeypatch, tmp_path, kind):
     source, path = setup()
     monkeypatch.setenv("EXTRIO_EXPORT_ROOT", str(tmp_path))
     sink = post(admin, path, type=kind, url="shared").json()
@@ -488,30 +488,27 @@ def test_concurrent_local_deliveries_wait_for_directory_lock(admin, monkeypatch,
     for rid in ("run_old", "run_new"):
         store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id=f"run:{rid}")
     first, second = store.claim_due_deliveries(2)
-    writing, contended = threading.Event(), threading.Event()
+    writing, published = threading.Event(), threading.Event()
     write = storage_sinks.write_snapshot
-    flock = storage_sinks.fcntl.flock
+    builds = []
 
     def slow_write(*args, **kwargs):
-        writing.set()
-        assert contended.wait(5)
-        return write(*args, **kwargs)
-
-    def observe_contention(fd, flags):
-        try:
-            return flock(fd, flags)
-        except BlockingIOError:
-            contended.set()
-            raise
+        builds.append(args[1])
+        write(*args, **kwargs)
+        if not writing.is_set():
+            writing.set()
+            assert published.wait(5), "another delivery could not publish during a slow build"
 
     monkeypatch.setattr(storage_sinks, "write_snapshot", slow_write)
-    monkeypatch.setattr(storage_sinks.fcntl, "flock", observe_contention)
     with ThreadPoolExecutor(max_workers=2) as executor:
         active = executor.submit(dispatcher.process, first)
         assert writing.wait(5)
-        other = executor.submit(dispatcher.process, second)
-        assert [active.result(), other.result()] == ["delivered", "delivered"]
-    assert contended.is_set()
+        try:
+            assert executor.submit(dispatcher.process, second).result(timeout=5) == "delivered"
+        finally:
+            published.set()
+        assert active.result(timeout=5) == "delivered"
+    assert len(builds) == (3 if kind == "duckdb_snapshot_sink" else 2)
     if kind == "duckdb_snapshot_sink":
         with duckdb.connect(str(next((tmp_path / "shared").glob("*.duckdb"))), read_only=True) as db:
             assert db.execute("SELECT COUNT(*) FROM observations").fetchone() == (206,)

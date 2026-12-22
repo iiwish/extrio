@@ -7,7 +7,7 @@ import re
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -249,7 +249,13 @@ class Store:
             connection.execute("BEGIN" if self.dialect.name == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             try:
                 yield connection
-            finally:
+            except BaseException:
+                # A disconnected session may also reject ROLLBACK. Preserve
+                # the query failure, but report cleanup errors on a clean read.
+                with suppress(Exception):
+                    connection.rollback()
+                raise
+            else:
                 connection.rollback()
 
     def describe_target(self) -> str:
@@ -710,8 +716,8 @@ class Store:
 
         with self.transaction() as connection:
             groups: dict[str, dict[str, Any]] = {}
-            rows = (row for batch in record_batches(self, "collectors", active_sources=True) for row in batch)
-            for row in rows:
+            batches = record_batches(self, "collectors", active_sources=True, connection=connection)
+            for row in (row for batch in batches for row in batch):
                 source = self._decode(row)
                 collection_id = source.get("collectionId", DEFAULT_COLLECTION_ID)
                 summary = {key: source[key] for key in ("collectionName", "collectionVersion") if key in source}
@@ -2064,6 +2070,15 @@ class Store:
             )
             return job
 
+    def release_unstarted_job(self, job: dict[str, Any]) -> None:
+        # No handler has seen this attempt, so refund its retry budget.
+        with self.transaction() as connection:
+            connection.execute(
+                "UPDATE jobs SET status='queued', attempts=attempts-1, lease_until=NULL "
+                "WHERE id=? AND status='processing' AND attempts=?",
+                (job["id"], job["attempts"]),
+            )
+
     def finish_job(self, job_id: int, connection: DialectConnection | None = None) -> None:
         with nullcontext(connection) if connection is not None else self.transaction() as connection:
             connection.execute("UPDATE jobs SET status='completed', lease_until=NULL WHERE id=?", (job_id,))
@@ -3057,6 +3072,7 @@ class Store:
         now_iso = instant.isoformat().replace("+00:00", "Z")
         lease_until = (instant + timedelta(seconds=lease_seconds)).isoformat().replace("+00:00", "Z")
         claimed: list[dict[str, Any]] = []
+        lock = " FOR UPDATE OF d SKIP LOCKED" if self.dialect.name == "postgresql" else ""
         with self.transaction() as connection:
             rows = connection.execute(
                 f"""
@@ -3066,7 +3082,7 @@ class Store:
                 WHERE (d.status IN ('pending', 'failed') AND d.next_attempt_at IS NOT NULL AND d.next_attempt_at<=?)
                    OR (d.status='delivering' AND d.lease_until IS NOT NULL AND d.lease_until<?)
                 ORDER BY d.next_attempt_at, d.id
-                LIMIT ?{self.dialect.row_lock_clause()}
+                LIMIT ?{lock}
                 """,
                 (now_iso, now_iso, limit),
             ).fetchall()
@@ -3082,9 +3098,35 @@ class Store:
                 view["sinkUrl"] = row["sink_url"]
                 view["secretEncrypted"] = row["sink_secret_encrypted"]
                 view["leaseToken"] = claimed_row["lease_token"]
+                view["previousStatus"] = row["status"]
                 view["cycleAttempts"] = int(claimed_row["cycle_attempts"])
                 claimed.append(view)
         return claimed
+
+    def renew_delivery_leases(self, deliveries: list[dict[str, Any]], lease_seconds: int) -> None:
+        # Completed rows have already cleared their token. Never revive an
+        # expired lease or overwrite a replacement claim.
+        with self.transaction() as connection:
+            now = datetime.now(UTC)
+            until = (now + timedelta(seconds=lease_seconds)).isoformat().replace("+00:00", "Z")
+            now_iso = now.isoformat().replace("+00:00", "Z")
+            for delivery in deliveries:
+                connection.execute(
+                    "UPDATE deliveries SET lease_until=? WHERE id=? AND status='delivering' AND lease_token=? AND lease_until>?",
+                    (until, delivery["id"], delivery["leaseToken"], now_iso),
+                )
+
+    def release_unstarted_deliveries(self, deliveries: list[dict[str, Any]]) -> None:
+        with self.transaction() as connection:
+            now = utc_now()
+            for delivery in deliveries:
+                status = "failed" if delivery["previousStatus"] == "failed" else "pending"
+                connection.execute(
+                    "UPDATE deliveries SET status=?, lease_until=NULL, lease_token=NULL, cycle_attempts=cycle_attempts-1, "
+                    "next_attempt_at=COALESCE(next_attempt_at, ?), updated_at=? "
+                    "WHERE id=? AND status='delivering' AND lease_token=?",
+                    (status, now, now, delivery["id"], delivery["leaseToken"]),
+                )
 
     def check_delivery_lease(self, delivery: dict[str, Any], connection: DialectConnection | None = None) -> None:
         from extrio.job_control import JobLeaseLost

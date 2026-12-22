@@ -1,5 +1,7 @@
 """Versioned, restartable compatibility work for the offline migration command."""
 
+from contextlib import nullcontext
+
 from extrio.collector_history import attribution, rule_attribution, save_attribution
 from extrio.store import DEFAULT_COLLECTION_ID, DEFAULT_COLLECTION_NAME, empty_operation_metrics, utc_now
 
@@ -7,14 +9,14 @@ BATCH_SIZE = 200
 MIGRATION_ID = "runtime_compatibility_v1"
 
 
-def record_batches(store, table, *, active_sources=False):
+def record_batches(store, table, *, active_sources=False, connection=None):
     if table not in {"collectors", "operations", "runs", "items", "ai_runs"}:
         raise ValueError("unsupported backfill table")
     last_id = ""
     predicate = " AND id NOT IN (SELECT id FROM deleted_collectors)" if active_sources else ""
     while True:
-        with store.connect() as connection:
-            rows = connection.execute(
+        with nullcontext(connection) if connection is not None else store.connect() as reader:
+            rows = reader.execute(
                 f"SELECT * FROM {table} WHERE id>?{predicate} ORDER BY id LIMIT ?", (last_id, BATCH_SIZE),
             ).fetchall()
         if not rows:

@@ -224,6 +224,21 @@ def claim_suggestion(store):
         }
 
 
+def release_suggestion(store, job, *, unstarted=False):
+    with store.transaction() as connection:
+        suffix = " FOR UPDATE" if store.dialect.name == "postgresql" else ""
+        row = connection.execute("SELECT * FROM field_suggestions WHERE id=?" + suffix, (job["id"],)).fetchone()
+        if row is None or row["status"] != "running" or row["attempt"] != job["payload"]["attempt"]:
+            return
+        value = store._decode(row)
+        attempt = row["attempt"] - int(unstarted)
+        value.update(status="queued", attempt=attempt)
+        connection.execute(
+            "UPDATE field_suggestions SET status='queued', attempt=?, lease_until=NULL, data=? WHERE id=?",
+            (attempt, store.dialect.json_param(value), job["id"]),
+        )
+
+
 def finish_suggestion(store, job, *, fields=None, error=None):
     if error is None:
         validate_field_draft({"fields": fields})

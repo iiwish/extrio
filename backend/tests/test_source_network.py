@@ -428,3 +428,44 @@ async def test_concurrent_runtime_crawls_share_host_pacing(public_dns):
     times = sorted(at for _, at in starts)
     assert len(times) >= 6
     assert all(b - a >= 0.15 for a, b in zip(times, times[1:], strict=False))
+
+
+async def test_close_wakes_host_waiter_without_reopening_gate():
+    network = SourceNetwork({"127.0.0.1"}, max_concurrency=1)
+
+    async def wait_for_slot():
+        async with network._host_turn("127.0.0.1"):
+            pytest.fail("a closed network started another request")
+
+    async with network._host_turn("127.0.0.1"):
+        waiter = asyncio.create_task(wait_for_slot())
+        await asyncio.sleep(0)
+        assert not waiter.done()
+        network.close()
+        with pytest.raises(SourceNetworkError, match="source_network_closed"):
+            await asyncio.wait_for(waiter, 1)
+    with pytest.raises(SourceNetworkError, match="source_network_closed"):
+        await wait_for_slot()
+
+
+async def test_retry_after_survives_run_close_then_expires():
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.host)
+        return httpx.Response(429, headers={"Retry-After": "1"}) if len(requests) == 1 else httpx.Response(200)
+
+    def run():
+        return SourceNetwork({"127.0.0.1", "127.0.0.2"}, allow_localhost=True, transport=httpx.MockTransport(respond))
+
+    async with run() as first:
+        with pytest.raises(SourceNetworkError, match="source_rate_limited"):
+            await first.fetch("http://127.0.0.1/a")
+    async with run() as second:
+        with pytest.raises(SourceNetworkError, match="source_rate_limited"):
+            await second.fetch("http://127.0.0.1/b")
+        assert second.retry_after == 1 and second.requests_used == 0
+        await second.fetch("http://127.0.0.2/doc")
+        await asyncio.sleep(1.05)
+        await second.fetch("http://127.0.0.1/c")
+    assert requests == ["127.0.0.1", "127.0.0.2", "127.0.0.1"]

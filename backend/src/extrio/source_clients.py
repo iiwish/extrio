@@ -34,14 +34,12 @@ class SourceHttpClient(HttpClient):
     def __init__(self, network: SourceNetwork):
         super().__init__(persist_cookies_per_session=False)
         self.network = network
-        self.failures: dict[str, SourceNetworkError] = {}
 
     async def crawl(self, request, *, statistics=None, **_kwargs):
         try:
             await self.network.check_robots(request.url)
             response = (await self.network.fetch(request.url, respect_robots=True)).require_success()
         except SourceNetworkError as exc:
-            self.failures[request.url] = exc
             request.no_retry = str(exc) not in {
                 "source_connection_failed",
                 "source_request_timed_out",
@@ -53,7 +51,6 @@ class SourceHttpClient(HttpClient):
                 "http_status_504",
             }
             raise
-        self.failures.pop(request.url, None)
         request.loaded_url = response.url
         if statistics:
             statistics.register_status_code(response.status)

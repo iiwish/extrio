@@ -213,10 +213,13 @@ def create_backup(
         raise RuntimeError("backup output must be outside the artifact directory")
     archive.parent.mkdir(parents=True, exist_ok=True)
     with instance_lock(settings.artifact_path, exclusive=True) if full else nullcontext():
-        store = Store(sqlite_path, database_url=effective_url or "")
         if full:
-            _assert_stopped(store)
-            _validate_keys(settings, store)
+            store = Store(sqlite_path, database_url=effective_url or "")
+            try:
+                _assert_stopped(store)
+                _validate_keys(settings, store)
+            finally:
+                store.close()
         with tempfile.TemporaryDirectory(prefix=".extrio-backup-", dir=archive.parent) as temporary:
             staged = Path(temporary) / "archive"
             staged.mkdir(mode=0o700)

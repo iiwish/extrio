@@ -1,4 +1,6 @@
+import asyncio
 import json
+import signal
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -6,10 +8,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
+from crawlee import service_locator
 
 from extrio.config import Settings
-from extrio.runtime import CrawleeRuntime
+from extrio.runtime import CrawleeRuntime, _network
+from extrio.source_network import SourceNetwork
 
 
 @pytest.fixture(autouse=True)
@@ -559,3 +564,76 @@ async def test_runtime_refetches_a_transient_list_detail_title_mismatch(tmp_path
     assert runtime.detail_fetches == 2
     assert result.items[0]["title"] == "Expected A"
     assert result.items[0]["decision"] == "accepted"
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_fetch_preserves_signals_and_drains_cancelled_requests(tmp_path, cancel):
+    started, drained = asyncio.Event(), asyncio.Event()
+
+    async def respond(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        started.set()
+        try:
+            if cancel:
+                await asyncio.Event().wait()
+            return httpx.Response(200, text="document")
+        finally:
+            drained.set()
+
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGINT, signal.SIGTERM)
+    previous = {sig: signal.getsignal(sig) for sig in signals}
+    for sig in signals:
+        loop.add_signal_handler(sig, lambda: None)
+    url = "http://127.0.0.1/doc"
+    async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, transport=httpx.MockTransport(respond)) as network:
+        token = _network.set(network)
+        try:
+            task = asyncio.create_task(CrawleeRuntime(tmp_path)._fetch_many([url]))
+            await asyncio.wait_for(started.wait(), 2)
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                assert await task == {url: "document"}
+            assert drained.is_set()
+        finally:
+            _network.reset(token)
+            registered = [loop.remove_signal_handler(sig) for sig in signals]
+            for sig in signals:
+                signal.signal(sig, previous[sig])
+        assert all(registered)
+
+
+async def test_http_batches_do_not_grow_global_storage_or_skip_retries(tmp_path):
+    cache = service_locator.storage_instance_manager._cache
+
+    def keys():
+        return [
+            {kind: {name: set(entries) for name, entries in names.items()} for kind, names in index.items()}
+            for index in (cache.by_id, cache.by_alias, cache.by_name)
+        ]
+
+    calls = 0
+
+    def respond(request):
+        nonlocal calls
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        calls += 1
+        return httpx.Response(503 if calls % 2 else 200, text="ok")
+
+    before = keys()
+    runtime = CrawleeRuntime(tmp_path)
+    async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, transport=httpx.MockTransport(respond), max_attempts=2) as network:
+        token = _network.set(network)
+        try:
+            for i in range(12):
+                url = f"http://127.0.0.1/{i}"
+                assert await runtime._fetch_many([url]) == {url: "ok"}
+        finally:
+            _network.reset(token)
+    assert calls == 24
+    assert keys() == before

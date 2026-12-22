@@ -14,9 +14,9 @@ from extrio.store_backfills import MIGRATION_ID
 def diagnose(settings):
     store = Store(settings.database_path, database_url=settings.database_url or "")
     report = {"ready": False, "reason": "database_unavailable", "database": store.dialect.name}
-    if store.dialect.name == "sqlite" and not store.path.is_file():
-        return report
     try:
+        if store.dialect.name == "sqlite" and not store.path.is_file():
+            return report
         with store.connect() as connection:
             applied = {row["id"] for row in connection.execute("SELECT id FROM schema_migrations").fetchall()}
         expected = set(store._migration_paths())
@@ -29,6 +29,8 @@ def diagnose(settings):
         report.update(runtime_status(store, deployment_digest(settings), settings))
     except Exception:
         return {**report, "ready": False, "reason": "database_unavailable"}
+    finally:
+        store.close()
     path = settings.artifact_path
     report["artifactWritable"] = path.is_dir() and not path.is_symlink() and os.access(path, os.R_OK | os.W_OK | os.X_OK)
     report["artifactFreeBytes"] = shutil.disk_usage(path).free if path.is_dir() else None

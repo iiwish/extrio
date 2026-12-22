@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     database_auto_migrate: bool = False
     # PostgreSQL connection pool per process (API, Worker). Ignored on SQLite.
     database_pool_min_size: int = Field(1, ge=0, le=100)
-    database_pool_max_size: int = Field(10, ge=1, le=100)
+    database_pool_max_size: int = Field(12, ge=1, le=100)
     database_pool_timeout_seconds: float = Field(30.0, gt=0, le=600)
     artifact_path: Path = Path("data/artifacts")
     signing_private_key_path: Path = Path("data/keys/dev-rule-signing-key.pem")
@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     allow_http_public: bool = False
     seed_demo: bool = False
     worker_poll_seconds: float = 0.25
-    worker_lease_seconds: int = 120
+    worker_lease_seconds: int = Field(120, ge=1)
     worker_concurrency: int = Field(4, ge=1, le=32)
     delivery_batch_limit: int = Field(8, ge=1, le=100)
     schedule_poll_seconds: float = 30.0
@@ -73,6 +73,16 @@ class Settings(BaseSettings):
         user, password, database = (quote(os.environ[field], safe="") for field in ("PGUSER", "PGPASSWORD", "PGDATABASE"))
         self.database_url = f"postgresql://{user}:{password}@{host}:{port}/{database}"
         return self
+
+    def validate_worker_pool(self) -> None:
+        # Job execution and renewal can overlap. Reserve capacity for the
+        # heartbeat, claiming, outbox and analytics even at peak concurrency.
+        minimum = 2 * self.worker_concurrency + 4
+        if self.database_pool_max_size < minimum:
+            raise ValueError(
+                f"EXTRIO_DATABASE_POOL_MAX_SIZE must be at least {minimum} for "
+                f"EXTRIO_WORKER_CONCURRENCY={self.worker_concurrency}"
+            )
 
     @property
     def cors_origin_list(self) -> list[str]:

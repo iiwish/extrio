@@ -792,3 +792,60 @@ def test_pool_token_and_read_snapshot_leave_same_session_clean(pg_store: Store, 
         assert returned and set(returned) == {psycopg.pq.TransactionStatus.IDLE}
     finally:
         store.close()
+
+
+def test_migrate_with_one_pool_connection(pg_store, monkeypatch):
+    from extrio.config import get_settings
+
+    source = pg_store.create_collector("Single", "Collect", "https://example.org", "example.org")
+    with pg_store.transaction() as connection:
+        connection.execute("DELETE FROM data_migrations")
+    monkeypatch.setattr(get_settings(), "database_pool_max_size", 1)
+    monkeypatch.setattr(get_settings(), "database_pool_timeout_seconds", 2)
+    store = Store(pg_store.path, database_url=pg_store.database_url)
+    try:
+        store.initialize(migrate=True)
+        assert store.get_collection(source["collectionId"])
+        assert store.dialect._get_pool().max_size == 1
+    finally:
+        store.close()
+
+
+def test_delivery_claim_skips_only_locked_deliveries(pg_store, tmp_path):
+    from test_delivery import make_delivery_chain
+
+    store, _, source, sink, first = make_delivery_chain(tmp_path, store_override=pg_store)
+    second = store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id="test_second")
+    with store.transaction() as other:
+        other.execute("SELECT id FROM sinks WHERE id=? FOR UPDATE", (sink["id"],))
+        other.execute("SELECT id FROM deliveries WHERE id=? FOR UPDATE", (first["id"],))
+        claimed = store.claim_due_deliveries(2)
+        assert [row["id"] for row in claimed] == [second["id"]]
+    store.renew_delivery_leases(claimed, 60)
+    store.release_unstarted_deliveries(claimed)
+    assert len(store.claim_due_deliveries(2)) == 2
+
+
+def test_broken_read_preserves_original_exception(pg_store):
+    with pytest.raises(psycopg.OperationalError, match="original read error"):
+        with pg_store.read_transaction() as connection:
+            connection.raw.close()
+            raise psycopg.OperationalError("original read error")
+    with pg_store.connect() as connection:
+        assert connection.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+
+
+def test_pool_closed_between_lookup_and_checkout_uses_new_owner(pg_store, monkeypatch):
+    old = pg_store.dialect._get_pool()
+    original = old.getconn
+
+    def racing_checkout():
+        pg_store.close()
+        return original()
+
+    monkeypatch.setattr(old, "getconn", racing_checkout)
+    with pg_store.connect() as connection:
+        assert connection.execute("SELECT 1 AS ok").fetchone()["ok"] == 1
+    new = pg_store.dialect._get_pool()
+    assert new is not old and old.closed
+    assert new.get_stats()["pool_available"] >= 1

@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -145,16 +146,24 @@ class WebhookDispatcher:
         self.transport = transport
         self.timeout = timeout
 
-    def process_batch(self, deliveries: list[dict[str, Any]]) -> list[str]:
+    def process_batch(self, deliveries: list[dict[str, Any]], *, should_stop: Callable[[], bool]) -> list[str]:
         """Deliver a claimed batch over one shared HTTP client."""
 
         outcomes: list[str] = []
         if not deliveries:
             return outcomes
-        with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
-            for delivery in deliveries:
-                outcomes.append(self.process(delivery, client=client))
-        return outcomes
+        started = 0
+        try:
+            with self._new_client() as client:
+                for delivery in deliveries:
+                    if should_stop():
+                        break
+                    started += 1
+                    outcomes.append(self.process(delivery, client=client))
+            return outcomes
+        finally:
+            if started < len(deliveries):
+                self.store.release_unstarted_deliveries(deliveries[started:])
 
     def process(self, delivery: dict[str, Any], *, client: httpx.Client | None = None) -> str:
         """Deliver exactly one claimed delivery; never raises."""

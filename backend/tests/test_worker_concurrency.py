@@ -3,13 +3,18 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from test_collection_versions import client as client
 from test_collection_versions import command
-from test_job_recovery import DETAIL_HTML, LIST_HTML, result_for
+from test_delivery import make_delivery_chain
+from test_job_recovery import DETAIL_HTML, LIST_HTML, make_worker, prepared_run, result_for
 
 import extrio.app as app_module
+from extrio.delivery import WebhookDispatcher
 from extrio.harvest import build_candidate
+from extrio.runtime import CrawleeRuntime
+from extrio.source_clients import SourceHttpClient
 from extrio.worker import Worker
 
 
@@ -182,10 +187,94 @@ async def test_delivery_poll_uses_configured_batch_limit():
     worker.store = SimpleNamespace(claim_due_deliveries=lambda limit, lease_seconds: [(lease_seconds, i) for i in range(limit)])
     batches = []
 
-    def process_batch(batch):
+    worker.stop_event = asyncio.Event()
+
+    def process_batch(batch, *, should_stop):
+        assert not should_stop()
         batches.append(batch)
         return ["delivered"] * len(batch)
 
     worker.dispatcher = SimpleNamespace(process_batch=process_batch)
     assert await worker.process_due_deliveries() == 3
     assert batches == [[(30, 0), (30, 1), (30, 2)]]
+
+
+async def test_slow_delivery_renews_entire_batch_and_stop_refunds_tail(tmp_path):
+    store, cipher, source, sink, first = make_delivery_chain(tmp_path)
+    second = store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id="test_second")
+    started, release = threading.Event(), threading.Event()
+    sent = []
+
+    def post(request):
+        sent.append(request.headers["Idempotency-Key"])
+        started.set()
+        assert release.wait(5)
+        return httpx.Response(200)
+
+    worker = Worker.__new__(Worker)
+    worker.store = store
+    worker.stop_event = asyncio.Event()
+    worker.settings = SimpleNamespace(delivery_batch_limit=8, worker_lease_seconds=1)
+    worker.dispatcher = WebhookDispatcher(store, cipher, transport=httpx.MockTransport(post))
+    cycle = asyncio.create_task(worker.process_due_deliveries())
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        await asyncio.sleep(1.2)
+        assert store.claim_due_deliveries(8) == []
+        worker.stop_event.set()
+    finally:
+        release.set()
+    assert await asyncio.wait_for(cycle, 2) == 1
+    assert sent == [first["id"]]
+    assert store.get_delivery(first["id"])["status"] == "delivered"
+    remaining = store.claim_due_deliveries(8)
+    assert [(row["id"], row["cycleAttempts"]) for row in remaining] == [(second["id"], 1)]
+
+
+async def test_stop_during_claim_refunds_job_without_dispatch(client):
+    _, operation = queued_run(client, "stop-during-claim")
+    worker = Worker.__new__(Worker)
+    worker.store = app_module.store
+    worker.settings = SimpleNamespace(worker_concurrency=1, worker_poll_seconds=0.01, worker_lease_seconds=60)
+    worker.stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def claim():
+        job = worker.store.claim_job(60)
+        loop.call_soon_threadsafe(worker.stop_event.set)
+        return job
+
+    invoked = []
+
+    async def process(job):
+        invoked.append(job)
+
+    worker._claim_next_job = claim
+    worker.process = process
+    await asyncio.wait_for(worker._serve_jobs(), 2)
+    assert invoked == []
+    reclaimed = worker.store.claim_job(60)
+    assert reclaimed["operationId"] == operation["id"] and reclaimed["attempts"] == 1
+
+
+async def test_shutdown_during_http_crawl_leaves_run_for_recovery(client, tmp_path, monkeypatch):
+    store, _, operation, job = prepared_run(client)
+    started, drained = asyncio.Event(), asyncio.Event()
+
+    async def slow_request(self, request):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            drained.set()
+
+    monkeypatch.setattr(SourceHttpClient, "crawl", slow_request)
+    worker = make_worker(store, CrawleeRuntime(tmp_path))
+    worker.stop_event = asyncio.Event()
+    work = asyncio.create_task(worker._run_claimed(job))
+    await asyncio.wait_for(started.wait(), 2)
+    worker.stop_event.set()
+    await asyncio.wait_for(work, 2)
+    assert drained.is_set()
+    assert store.get_run(operation["resourceId"])["status"] == "running"
+    assert store.get_operation(operation["id"])["status"] == "running"

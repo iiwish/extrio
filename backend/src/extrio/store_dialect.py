@@ -47,7 +47,7 @@ from urllib.parse import unquote, urlparse
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolClosed
 
 SQLITE_PRAGMAS = (
     "PRAGMA journal_mode=WAL",
@@ -56,7 +56,7 @@ SQLITE_PRAGMAS = (
 )
 POSTGRES_URL_SCHEMES = ("postgresql", "postgres")
 DEFAULT_POOL_MIN_SIZE = 1
-DEFAULT_POOL_MAX_SIZE = 10
+DEFAULT_POOL_MAX_SIZE = 12
 DEFAULT_POOL_TIMEOUT_SECONDS = 30.0
 MIGRATION_ID_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -272,8 +272,7 @@ class PostgresDialect(Dialect):
         self.pool_min_size = pool_min_size
         self.pool_max_size = pool_max_size
         self.pool_timeout = pool_timeout
-        self._pool: ConnectionPool | None = None
-        self._pool_pid: int | None = None
+        self._pool_state: tuple[int, ConnectionPool] | None = None
         self._pool_finalizer: weakref.finalize | None = None
         self._pool_lock = threading.Lock()
 
@@ -281,43 +280,48 @@ class PostgresDialect(Dialect):
         # Open lazily so importing modules (and forking servers) never inherit
         # live sockets; a forked child builds its own pool instead of sharing
         # the parent's connections.
-        pool, pid = self._pool, os.getpid()
-        if pool is not None and self._pool_pid == pid:
-            return pool
+        state, pid = self._pool_state, os.getpid()
+        if state is not None and state[0] == pid:
+            return state[1]
         with self._pool_lock:
-            if self._pool is None or self._pool_pid != pid:
-                self._pool = ConnectionPool(
+            state = self._pool_state
+            if state is None or state[0] != pid:
+                pool = ConnectionPool(
                     self.database_url,
                     min_size=self.pool_min_size,
                     max_size=self.pool_max_size,
                     timeout=self.pool_timeout,
-                    kwargs={"row_factory": dict_row, "autocommit": True},
+                    kwargs={"row_factory": dict_row, "autocommit": True, "connect_timeout": 5},
                     check=ConnectionPool.check_connection,
                     name="extrio",
                     open=True,
                 )
-                self._pool_pid = pid
-                self._pool_finalizer = weakref.finalize(self, _close_pool, self._pool, pid)
-            return self._pool
+                self._pool_finalizer = weakref.finalize(self, _close_pool, pool, pid)
+                self._pool_state = state = (pid, pool)
+            return state[1]
 
     def connect(self, database_url: str | None, path: Path) -> DialectConnection:
         pool = self._get_pool()
-        return DialectConnection(pool.getconn(), self, release=pool.putconn)
+        try:
+            raw = pool.getconn()
+        except PoolClosed:
+            # close() raced with checkout. Bind release to the replacement.
+            pool = self._get_pool()
+            raw = pool.getconn()
+        return DialectConnection(raw, self, release=pool.putconn)
 
     def connect_dedicated(self, database_url: str | None, path: Path) -> DialectConnection:
-        connection = psycopg.connect(self.database_url, row_factory=dict_row, autocommit=True)
+        connection = psycopg.connect(self.database_url, row_factory=dict_row, autocommit=True, connect_timeout=5)
         return DialectConnection(connection, self)
 
     def close(self) -> None:
         with self._pool_lock:
-            pool, self._pool = self._pool, None
-            owned = self._pool_pid == os.getpid()
-            self._pool_pid = None
+            state, self._pool_state = self._pool_state, None
             finalizer, self._pool_finalizer = self._pool_finalizer, None
         if finalizer is not None:
             finalizer.detach()
-        if pool is not None and owned:
-            pool.close()
+        if state is not None and state[0] == os.getpid():
+            state[1].close()
 
     @contextmanager
     def transaction(self, database_url: str | None, path: Path) -> Iterator[DialectConnection]:

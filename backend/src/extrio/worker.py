@@ -168,6 +168,8 @@ class Worker:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.store = Store(self.settings.database_path, database_url=self.settings.database_url or "")
+        if self.store.dialect.name == "postgresql":
+            self.settings.validate_worker_pool()
         self.contracts = ContractBundle(self.settings.contracts_path)
         self.cipher = CredentialCipher(self.settings.credential_encryption_key_path)
         compiler = ModelRuleCompiler(self.store, self.cipher)
@@ -223,12 +225,26 @@ class Worker:
 
     async def process(self, job: dict[str, Any]) -> None:
         if job["kind"] == "field_suggestion":
-            from extrio.field_suggestions import finish_suggestion
+            from extrio.field_suggestions import finish_suggestion, release_suggestion
 
-            fields = await asyncio.wait_for(
-                self.model_compiler.suggest_fields(job["payload"]["snapshot"], job["id"], job["payload"]["attempt"]), timeout=95
+            if self.stop_event.is_set():
+                await _in_thread(release_suggestion, self.store, job, unstarted=True)
+                return
+            suggestion = asyncio.create_task(
+                self.model_compiler.suggest_fields(job["payload"]["snapshot"], job["id"], job["payload"]["attempt"])
             )
-            await _in_thread(finish_suggestion, self.store, job, fields=fields)
+            stop = asyncio.create_task(self.stop_event.wait())
+            try:
+                async with asyncio.timeout(95):
+                    await asyncio.wait({suggestion, stop}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (suggestion, stop):
+                    task.cancel()
+                await asyncio.gather(suggestion, stop, return_exceptions=True)
+            if suggestion.cancelled() and self.stop_event.is_set():
+                await _in_thread(release_suggestion, self.store, job)
+                return
+            await _in_thread(finish_suggestion, self.store, job, fields=suggestion.result())
             return
         await _in_thread(renew_job, self.store, job)
         finalizing = threading.Event()
@@ -628,9 +644,27 @@ class Worker:
         )
         if not claimed:
             return 0
-        outcomes = await _in_thread(self.dispatcher.process_batch, claimed)
+        # Renew the whole batch on one clock, including rows waiting behind
+        # slow I/O. The dispatcher stops between deliveries and refunds the tail.
+        lease = self.settings.worker_lease_seconds
+        abort = threading.Event()
+
+        def should_stop() -> bool:
+            return self.stop_event.is_set() or abort.is_set()
+
+        batch = asyncio.create_task(_in_thread(self.dispatcher.process_batch, claimed, should_stop=should_stop))
+        try:
+            while not batch.done():
+                await asyncio.wait({batch}, timeout=lease / 3)
+                if not batch.done():
+                    await _in_thread(self.store.renew_delivery_leases, claimed, lease)
+        finally:
+            # A renewal error also stops new sends. Drain any in-flight I/O
+            # before the next cycle can reclaim work.
+            abort.set()
+            outcomes = await batch
         logger.info("Delivery cycle claimed=%s delivered=%s", len(claimed), outcomes.count(OUTCOME_DELIVERED))
-        return len(claimed)
+        return len(outcomes)
 
     def fail(self, job: dict[str, Any], exc: Exception) -> None:
         if job["kind"] == "field_suggestion":
@@ -745,13 +779,15 @@ class Worker:
             await asyncio.sleep(3600)
 
     async def _heartbeat_loop(self) -> None:
-        while not self.stop_event.is_set():
-            await asyncio.sleep(HEARTBEAT_SECONDS)
-            try:
-                await _in_thread(self.heartbeat.pulse)
-            except Exception:
-                logger.error("Worker heartbeat persistence failed")
-                self.stop_event.set()
+        # A saturated job executor must not queue the heartbeat behind jobs.
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="heartbeat") as executor:
+            while not self.stop_event.is_set():
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+                try:
+                    await asyncio.get_running_loop().run_in_executor(executor, self.heartbeat.pulse)
+                except Exception:
+                    logger.error("Worker heartbeat persistence failed")
+                    self.stop_event.set()
 
     async def _delivery_loop(self):
         while not self.stop_event.is_set():
@@ -804,6 +840,14 @@ class Worker:
                 while len(active) < concurrency and not self.stop_event.is_set():
                     job = await _in_thread(self._claim_next_job)
                     if job is None:
+                        break
+                    if self.stop_event.is_set():
+                        if job["kind"] == "field_suggestion":
+                            from extrio.field_suggestions import release_suggestion
+
+                            await _in_thread(release_suggestion, self.store, job, unstarted=True)
+                        else:
+                            await _in_thread(self.store.release_unstarted_job, job)
                         break
                     active.add(asyncio.create_task(self._run_claimed(job)))
                 if self.stop_event.is_set():
