@@ -63,3 +63,26 @@ def test_production_defaults_are_safe(monkeypatch) -> None:
     assert settings.trusted_proxy_count == 0
     with pytest.raises(ValueError):
         Settings(trusted_proxy_count=-1, _env_file=None)
+
+
+def test_worker_concurrency_and_pool_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.worker_concurrency == 4
+    assert settings.delivery_batch_limit == 8
+    assert (settings.database_pool_min_size, settings.database_pool_max_size) == (1, 10)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"worker_concurrency": 0},
+        {"delivery_batch_limit": 0},
+        {"worker_concurrency": 33},
+        {"database_pool_max_size": 0},
+        {"database_pool_min_size": 5, "database_pool_max_size": 4},
+        {"database_pool_timeout_seconds": 0},
+    ],
+)
+def test_worker_concurrency_and_pool_bounds_fail_closed(overrides) -> None:
+    with pytest.raises(ValueError):
+        Settings(_env_file=None, **overrides)

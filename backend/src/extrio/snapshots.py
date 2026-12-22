@@ -81,8 +81,7 @@ def write_selection(
         sql = f"""SELECT * FROM items WHERE {" AND ".join(clauses) or "TRUE"}
                   ORDER BY {field("data", "observedAt")} DESC, {field("data", "entityKey")} DESC, id DESC"""
     count = size = 0
-    with store.connect() as conn, pq.ParquetWriter(staging, schema, compression="zstd") as writer:
-        conn.execute("BEGIN" if store.dialect.name == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with store.read_transaction() as conn, pq.ParquetWriter(staging, schema, compression="zstd") as writer:
 
         @lru_cache(maxsize=64)
         def run_info(rid):

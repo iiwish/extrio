@@ -3,6 +3,7 @@ import gzip
 import socket
 import ssl
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -279,3 +280,151 @@ async def test_gzip_response_is_decoded_with_bounded_output(public_dns):
     network = SourceNetwork({"example.test"}, budget=FetchBudget(max_page_bytes=100), transport=httpx.MockTransport(respond))
     with pytest.raises(SourceNetworkError, match="page_bytes_exceeded"):
         await network.fetch("https://example.test/")
+
+
+def _recording_transport(starts, *, delay=0.0, active=None):
+    async def respond(request):
+        starts.append((request.headers["host"], time.monotonic()))
+        if active is not None:
+            active[request.headers["host"]] = active.get(request.headers["host"], 0) + 1
+            active["max"] = max(active.get("max", 0), active[request.headers["host"]])
+        await asyncio.sleep(delay)
+        if active is not None:
+            active[request.headers["host"]] -= 1
+        return httpx.Response(200)
+
+    return httpx.MockTransport(respond)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_share_the_strictest_rate_for_one_host(public_dns):
+    starts = []
+    transport = _recording_transport(starts)
+    strict = SourceNetwork({"example.test"}, requests_per_second=5, transport=transport)
+    relaxed = SourceNetwork({"example.test"}, requests_per_second=100, transport=transport)
+
+    async def crawl(network, prefix):
+        for index in range(4):
+            await network.fetch(f"https://example.test/{prefix}/{index}")
+
+    async with strict, relaxed:
+        await asyncio.gather(crawl(strict, "a"), crawl(relaxed, "b"))
+    times = sorted(at for _, at in starts)
+    assert len(times) == 8
+    # Spacing is reserved start-to-start; allow for client setup jitter.
+    assert all(b - a >= 0.15 for a, b in zip(times, times[1:], strict=False))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_share_the_smallest_concurrency_for_one_host(public_dns):
+    starts = []
+    active = {}
+    transport = _recording_transport(starts, delay=0.03, active=active)
+    narrow = SourceNetwork({"example.test"}, max_concurrency=1, transport=transport)
+    wide = SourceNetwork({"example.test"}, max_concurrency=4, transport=transport)
+    # The narrow Run registers first so the wide Run's burst is capped.
+    async with narrow, wide:
+        await narrow.fetch("https://example.test/warmup")
+        await asyncio.gather(*(wide.fetch(f"https://example.test/w/{i}") for i in range(4)), narrow.fetch("https://example.test/n"))
+    assert active["max"] == 1
+
+
+@pytest.mark.asyncio
+async def test_host_gate_policy_is_released_when_a_run_closes(public_dns):
+    starts = []
+    transport = _recording_transport(starts)
+    async with SourceNetwork({"example.test"}, requests_per_second=2, transport=transport) as strict:
+        await strict.fetch("https://example.test/strict")
+    relaxed = SourceNetwork({"example.test"}, transport=transport)
+    began = time.monotonic()
+    await asyncio.gather(*(relaxed.fetch(f"https://example.test/{index}") for index in range(3)))
+    relaxed.close()
+    assert time.monotonic() - began < 0.4
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_on_different_hosts_do_not_throttle_each_other(public_dns):
+    starts = []
+    transport = _recording_transport(starts)
+    slow = SourceNetwork({"slow.test"}, requests_per_second=1, transport=transport)
+    fast = SourceNetwork({"fast.test"}, transport=transport)
+
+    async def crawl(network, host, count):
+        for index in range(count):
+            await network.fetch(f"https://{host}/{index}")
+
+    async with slow, fast:
+        began = time.monotonic()
+        slow_task = asyncio.create_task(crawl(slow, "slow.test", 2))
+        await crawl(fast, "fast.test", 5)
+        fast_elapsed = time.monotonic() - began
+        await slow_task
+    assert fast_elapsed < 0.5
+    slow_times = [at for host, at in starts if host == "slow.test"]
+    assert slow_times[1] - slow_times[0] >= 0.9
+
+
+@pytest.mark.asyncio
+async def test_unpaced_run_is_not_delayed_on_other_hosts_by_a_busy_host(public_dns):
+    starts = []
+    transport = _recording_transport(starts)
+    strict = SourceNetwork({"busy.test"}, requests_per_second=1, transport=transport)
+    mixed = SourceNetwork({"busy.test", "free.test"}, transport=transport)
+    async with strict, mixed:
+        await strict.fetch("https://busy.test/first")
+        busy = asyncio.create_task(mixed.fetch("https://busy.test/second"))
+        await asyncio.sleep(0)
+        began = time.monotonic()
+        await mixed.fetch("https://free.test/")
+        assert time.monotonic() - began < 0.5
+        await busy
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runtime_fetches_keep_private_request_queues(public_dns):
+    from extrio.runtime import CrawleeRuntime, _network
+
+    async def respond(request):
+        # Staggered latency so concurrent crawls interleave their queue reads.
+        await asyncio.sleep(0.01 + (sum(request.url.path.encode()) % 7) / 100)
+        return httpx.Response(200, text=f"page {request.url.path}")
+
+    async def fetch(prefix):
+        network = SourceNetwork({"example.test"}, transport=httpx.MockTransport(respond))
+        token = _network.set(network)
+        mismatches = []
+        try:
+            for round_index in range(4):
+                urls = [f"https://example.test/{prefix}/{round_index}"]
+                pages = await CrawleeRuntime(Path("unused"))._fetch_many(urls)
+                if set(pages) != set(urls):
+                    mismatches.append((urls, sorted(pages)))
+        finally:
+            _network.reset(token)
+            network.close()
+        return mismatches
+
+    results = await asyncio.gather(*(fetch(prefix) for prefix in "abcd"))
+    assert results == [[], [], [], []]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runtime_crawls_share_host_pacing(public_dns):
+    from extrio.runtime import CrawleeRuntime, _network
+
+    starts = []
+    transport = _recording_transport(starts)
+
+    async def crawl(prefix, rps):
+        network = SourceNetwork({"example.test"}, requests_per_second=rps, transport=transport)
+        token = _network.set(network)
+        try:
+            await CrawleeRuntime(Path("unused"))._fetch_many([f"https://example.test/{prefix}/{index}" for index in range(3)])
+        finally:
+            _network.reset(token)
+            network.close()
+
+    await asyncio.gather(crawl("a", 5), crawl("b", 5))
+    times = sorted(at for _, at in starts)
+    assert len(times) >= 6
+    assert all(b - a >= 0.15 for a, b in zip(times, times[1:], strict=False))

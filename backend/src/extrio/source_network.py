@@ -4,7 +4,9 @@ import asyncio
 import ipaddress
 import socket
 import ssl
+import weakref
 import zlib
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -70,6 +72,43 @@ class SourceResponse:
         return self
 
 
+class _HostGate:
+    """Pace normal traffic on the Worker loop. bounded_recovery persists 429 cooldowns across processes."""
+
+    def __init__(self):
+        self.policies: weakref.WeakKeyDictionary[SourceNetwork, tuple[float, int]] = weakref.WeakKeyDictionary()
+        self.in_flight = 0
+        self.last_start: float | None = None
+        self.changed = asyncio.Event()
+
+    async def acquire(self, network: "SourceNetwork") -> None:
+        # Recheck caps and actual start times after each wake. Delayed tasks
+        # must not start in a burst, or reserve future slots on cancellation.
+        while True:
+            self.changed.clear()
+            if self.in_flight >= min(limit for _, limit in self.policies.values()):
+                await self.changed.wait()
+                continue
+            start = network.next_request_at
+            if self.last_start is not None:
+                start = max(start, self.last_start + max(spacing for spacing, _ in self.policies.values()))
+            now = monotonic()
+            if start <= now:
+                self.last_start = now
+                network.next_request_at = now + network.spacing
+                self.in_flight += 1
+                return
+            try:
+                async with asyncio.timeout(start - now):
+                    await self.changed.wait()
+            except TimeoutError:
+                pass
+
+
+# Each Worker runs one event loop. Never share asyncio waiters across loops.
+_host_gates: weakref.WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], _HostGate] = weakref.WeakValueDictionary()
+
+
 class SourceNetwork:
     def __init__(
         self,
@@ -101,13 +140,41 @@ class SourceNetwork:
         self.max_attempts = max(1, min(max_attempts, 3))
         self.upgrade_fudan_original = upgrade_fudan_original
         self.redirect_evidence: list[dict] = []
-        self.slots = asyncio.Semaphore(max(1, min(max_concurrency, 4)))
-        self.rate_lock = asyncio.Lock()
+        self.max_concurrency = max(1, min(max_concurrency, 4))
+        self.slots = asyncio.Semaphore(self.max_concurrency)
+        self.host_gates: dict[str, _HostGate] = {}
         self.spacing = 1 / requests_per_second if requests_per_second else 0
         self.next_request_at = 0.0
         self.requests_used = 0
         self.rate_limit_response: SourceResponse | None = None
         self.retry_after: int | None = None
+
+    def close(self) -> None:
+        for gate in self.host_gates.values():
+            gate.policies.pop(self, None)
+            gate.changed.set()
+        self.host_gates.clear()
+
+    async def __aenter__(self) -> "SourceNetwork":
+        return self
+
+    async def __aexit__(self, *_exc) -> None:
+        self.close()
+
+    @asynccontextmanager
+    async def _host_turn(self, host: str):
+        if host not in self.host_gates:
+            key = (asyncio.get_running_loop(), host)
+            gate = _host_gates.setdefault(key, _HostGate())
+            gate.policies[self] = (self.spacing, self.max_concurrency)
+            self.host_gates[host] = gate
+        gate = self.host_gates[host]
+        await gate.acquire(self)
+        try:
+            yield
+        finally:
+            gate.in_flight -= 1
+            gate.changed.set()
 
     async def target(self, url: str) -> tuple[httpx.URL, str, str]:
         try:
@@ -165,14 +232,14 @@ class SourceNetwork:
             if respect_robots:
                 await self.check_robots(url, within_slot=True)
             pinned_url, host_header, tls_name = await self.target(url)
-            async with self.rate_lock:
-                await asyncio.sleep(max(0, self.next_request_at - monotonic()))
-                self.next_request_at = monotonic() + self.spacing
-            try:
-                async with asyncio.timeout(self.request_timeout):
-                    result = await self._request(url, pinned_url, host_header, tls_name)
-            except TimeoutError as exc:
-                raise SourceNetworkError("source_request_timed_out") from exc
+            async with self._host_turn(tls_name):
+                if self.rate_limit_response is not None:
+                    raise SourceNetworkError("source_rate_limited")
+                try:
+                    async with asyncio.timeout(self.request_timeout):
+                        result = await self._request(url, pinned_url, host_header, tls_name)
+                except TimeoutError as exc:
+                    raise SourceNetworkError("source_request_timed_out") from exc
             hint = retry_after_seconds(result.headers.get('retry-after'))
             if hint is not None:
                 self.retry_after = max(self.retry_after or 0, hint)

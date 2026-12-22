@@ -220,16 +220,37 @@ def coverage_metadata(run):
 class Store:
     def __init__(self, path: Path, *, database_url: str | None = None):
         self._init_lock = threading.Lock()
-        effective_url = database_url if database_url is not None else get_settings().database_url
-        self.dialect, sqlite_path = resolve_database(effective_url, path)
+        settings = get_settings()
+        effective_url = database_url if database_url is not None else settings.database_url
+        self.dialect, sqlite_path = resolve_database(
+            effective_url,
+            path,
+            pool_min_size=settings.database_pool_min_size,
+            pool_max_size=settings.database_pool_max_size,
+            pool_timeout=settings.database_pool_timeout_seconds,
+        )
         self.database_url = effective_url or None
         self.path = sqlite_path
 
     def connect(self) -> DialectConnection:
         return self.dialect.connect(self.database_url, self.path)
 
+    def close(self) -> None:
+        """Release pooled database connections (PostgreSQL); a no-op on SQLite."""
+        self.dialect.close()
+
     def transaction(self) -> AbstractContextManager[DialectConnection]:
         return self.dialect.transaction(self.database_url, self.path)
+
+    @contextmanager
+    def read_transaction(self) -> Iterator[DialectConnection]:
+        """Keep one consistent snapshot, including during streaming exports."""
+        with self.connect() as connection:
+            connection.execute("BEGIN" if self.dialect.name == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            try:
+                yield connection
+            finally:
+                connection.rollback()
 
     def describe_target(self) -> str:
         """Credential-free description of the connected store, for logs.
@@ -265,7 +286,9 @@ class Store:
     def _initialization_connection(self) -> Iterator[DialectConnection]:
         # Serialize before schema discovery, including the first SQLite WAL setup.
         if self.dialect.name == "postgresql":
-            with self.connect() as connection:
+            # Session-level advisory lock: use an unpooled connection so closing
+            # it releases the lock instead of parking it inside the pool.
+            with self.dialect.connect_dedicated(self.database_url, self.path) as connection:
                 connection.execute("SELECT pg_advisory_lock(?)", (0x65787472696F0001,))
                 yield connection
             return
@@ -2101,8 +2124,7 @@ class Store:
         bounds = " UNION ALL ".join("SELECT ? AS bucket, ? AS start_at, ? AS end_at" for _ in periods)
         params = tuple(value for p in periods for value in (p["key"], p["start"][:-1], p["end"][:-1]))
         aggregates = ", ".join(f"COALESCE(SUM({expression}), 0) AS {key}" for key, expression in columns.items())
-        with self.connect() as connection:
-            connection.execute("BEGIN" if self.dialect.name == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with self.read_transaction() as connection:
             rows = connection.execute(
                 f"WITH periods AS ({bounds}) SELECT p.bucket, COUNT(r.id) AS runs, {aggregates} "
                 "FROM periods p LEFT JOIN runs r ON r.created_at >= p.start_at AND r.created_at < p.end_at GROUP BY p.bucket",
@@ -2125,7 +2147,6 @@ class Store:
                 "WHERE recorded.created_at >= ? AND recorded.created_at < ?",
                 (month_bounds["start"][:-1], month_bounds["end"][:-1]),
             ).fetchone()
-            connection.rollback()
         by_key = {}
         for row in rows:
             counts = {key: int(row[key]) for key in ("runs", *columns)}
@@ -2550,9 +2571,7 @@ class Store:
                 "run_id IN (SELECT resource_id FROM source_history_ownership WHERE resource_type='run' AND collection_id=?)"
             )
             params.append(collection_id)
-        connection = self.connect()
-        try:
-            connection.execute("BEGIN")
+        with self.read_transaction() as connection:
             cursor = connection.export_cursor(
                 f"SELECT data, collection_attribution, collector_deleted_at FROM {source} {where} "
                 f"ORDER BY {observed_at} DESC, {entity_key_expression} DESC, id DESC",
@@ -2562,8 +2581,6 @@ class Store:
                 for row in batch:
                     item = self._decode(row)
                     yield project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
-        finally:
-            connection.close()
 
     def has_active_run(self, collector_id: str, connection: DialectConnection | None = None) -> bool:
         query = "SELECT data FROM runs WHERE collector_id=?"

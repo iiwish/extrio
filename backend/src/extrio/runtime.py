@@ -7,11 +7,13 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from uuid import uuid4
 
 from bs4 import UnicodeDammit
 from crawlee import ConcurrencySettings, Request
 from crawlee.crawlers import ParselCrawler, ParselCrawlingContext
 from crawlee.storage_clients import MemoryStorageClient
+from crawlee.storages import RequestQueue
 
 from extrio.config import get_settings
 from extrio.harvest import TITLE_MISMATCH_REASON, discover_records_from_spec, looks_like_dynamic_list_shell, make_item
@@ -79,25 +81,32 @@ class CrawleeRuntime:
             return pages
         pages: dict[str, str] = {}
         http_client = SourceHttpClient(_network.get())
-        crawler = ParselCrawler(
-            http_client=http_client,
-            max_requests_per_crawl=max(1, len(urls)),
-            max_request_retries=_network.get().max_attempts - 1,
-            storage_client=MemoryStorageClient(),
-            concurrency_settings=ConcurrencySettings(min_concurrency=1, desired_concurrency=4, max_concurrency=4),
-        )
+        # Crawlee caches the unnamed queue across crawlers in the process.
+        storage_client = MemoryStorageClient()
+        request_queue = await RequestQueue.open(alias=f"extrio-fetch-{uuid4().hex}", storage_client=storage_client)
+        try:
+            crawler = ParselCrawler(
+                http_client=http_client,
+                max_requests_per_crawl=max(1, len(urls)),
+                max_request_retries=_network.get().max_attempts - 1,
+                storage_client=storage_client,
+                request_manager=request_queue,
+                concurrency_settings=ConcurrencySettings(min_concurrency=1, desired_concurrency=4, max_concurrency=4),
+            )
 
-        @crawler.router.default_handler
-        async def handler(context: ParselCrawlingContext) -> None:
-            # Preserve the response source. Serializing Parsel's lxml tree can
-            # rewrite invalid-but-common publisher markup, so selectors proven
-            # against onboarding evidence would otherwise execute against a
-            # different DOM shape at runtime.
-            body = await context.http_response.read()
-            pages[context.request.url] = UnicodeDammit(body).unicode_markup or body.decode("utf-8", errors="replace")
+            @crawler.router.default_handler
+            async def handler(context: ParselCrawlingContext) -> None:
+                # Preserve the response source. Serializing Parsel's lxml tree can
+                # rewrite invalid-but-common publisher markup, so selectors proven
+                # against onboarding evidence would otherwise execute against a
+                # different DOM shape at runtime.
+                body = await context.http_response.read()
+                pages[context.request.url] = UnicodeDammit(body).unicode_markup or body.decode("utf-8", errors="replace")
 
-        requests = [Request.from_url(url, always_enqueue=True) for url in urls]
-        await crawler.run(requests)
+            requests = [Request.from_url(url, always_enqueue=True) for url in urls]
+            await crawler.run(requests)
+        finally:
+            await request_queue.drop()
         if http_client.failures:
             raise next(iter(http_client.failures.values()))
         return pages
@@ -172,6 +181,7 @@ class CrawleeRuntime:
             raise
         finally:
             _network.reset(token)
+            network.close()
 
     async def _run(self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback, evidence: LocalEvidence,
                    metrics: dict[str, int] | None = None) -> RunResult:

@@ -359,8 +359,11 @@ def run_restore() -> None:
 def run_migrate() -> None:
     settings = get_settings()
     store = Store(settings.database_path, database_url=settings.database_url)
-    with instance_lock(settings.artifact_path, exclusive=True):
-        if store.dialect.name != "sqlite" or store.path.exists():
-            _assert_stopped(store)
-        store.initialize(migrate=True)
+    try:
+        with instance_lock(settings.artifact_path, exclusive=True):
+            if store.dialect.name != "sqlite" or store.path.exists():
+                _assert_stopped(store)
+            store.initialize(migrate=True)
+    finally:
+        store.close()
     print(f"migration complete: {store.describe_target()}")

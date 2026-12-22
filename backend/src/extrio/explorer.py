@@ -301,7 +301,7 @@ class SourceExplorer:
             allow_http=self.allow_http(),
             upgrade_fudan_original=use_documents,
         )
-        async with RestrictedBrowser(network) as crawler:
+        async with network, RestrictedBrowser(network) as crawler:
             await progress("fetching_list", 10, metrics)
             list_result = await _fetch_source_sample(crawler, network, collector['sourceUrl'], config)
             source_html = list_result.html

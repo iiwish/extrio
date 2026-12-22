@@ -156,14 +156,15 @@ def authenticate(store: Store, token: str):
     now = datetime.now(UTC)
     threshold = now - timedelta(minutes=1)
     if not row["last_used_at"] or datetime.fromisoformat(row["last_used_at"]) < threshold:
-        # Use a single autocommit UPDATE. A normal SQLite transaction takes
+        # Keep SQLite in autocommit mode. A normal SQLite transaction takes
         # BEGIN IMMEDIATE before we can reduce the connection's busy timeout.
         try:
-            with store.connect() as conn:
-                if store.dialect.name == "sqlite":
+            sqlite = store.dialect.name == "sqlite"
+            with (store.connect() if sqlite else store.transaction()) as conn:
+                if sqlite:
                     conn.execute("PRAGMA busy_timeout=0")
                 else:
-                    conn.execute("SET lock_timeout = '50ms'")
+                    conn.execute("SET LOCAL lock_timeout = '50ms'")
                 conn.execute("UPDATE agent_tokens SET last_used_at=? WHERE id=? AND revoked_at IS NULL "
                              "AND (last_used_at IS NULL OR last_used_at<?)",
                              (utc_now(), row["id"], threshold.isoformat().replace("+00:00", "Z")))

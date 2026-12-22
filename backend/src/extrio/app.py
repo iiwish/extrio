@@ -589,8 +589,11 @@ async def active_lifespan(_app: FastAPI):
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     with instance_lock(settings.artifact_path):
-        async with active_lifespan(_app):
-            yield
+        try:
+            async with active_lifespan(_app):
+                yield
+        finally:
+            store.close()
 
 
 class ScopeDenied(Exception):

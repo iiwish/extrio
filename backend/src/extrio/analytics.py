@@ -253,8 +253,7 @@ def snapshot(store, folder, temp, incremental):
     manifest = folder / "manifest.json"
     prior = load_manifest(folder).model_dump()["partitions"] if incremental and manifest.exists() else {}
     parts = {}
-    with store.connect() as conn:
-        conn.execute("BEGIN" if store.dialect.name == "sqlite" else "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with store.read_transaction() as conn:
         runs = conn.execute(
             """SELECT r.data, o.data AS owner FROM runs r JOIN source_history_ownership o
             ON o.resource_type='run' AND o.resource_id=r.id WHERE o.collection_id=?

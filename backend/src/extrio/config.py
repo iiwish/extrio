@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     database_url: str | None = None
     database_from_pg_env: bool = False
     database_auto_migrate: bool = False
+    # PostgreSQL connection pool per process (API, Worker). Ignored on SQLite.
+    database_pool_min_size: int = Field(1, ge=0, le=100)
+    database_pool_max_size: int = Field(10, ge=1, le=100)
+    database_pool_timeout_seconds: float = Field(30.0, gt=0, le=600)
     artifact_path: Path = Path("data/artifacts")
     signing_private_key_path: Path = Path("data/keys/dev-rule-signing-key.pem")
     credential_encryption_key_path: Path = Path("data/keys/dev-credential-encryption.key")
@@ -32,6 +36,8 @@ class Settings(BaseSettings):
     seed_demo: bool = False
     worker_poll_seconds: float = 0.25
     worker_lease_seconds: int = 120
+    worker_concurrency: int = Field(4, ge=1, le=32)
+    delivery_batch_limit: int = Field(8, ge=1, le=100)
     schedule_poll_seconds: float = 30.0
     auth_enabled: bool = True
     auth_cookie_name: str = "extrio_session"
@@ -47,6 +53,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def configure_postgres(self) -> "Settings":
+        if self.database_pool_min_size > self.database_pool_max_size:
+            raise ValueError("EXTRIO_DATABASE_POOL_MIN_SIZE must not exceed EXTRIO_DATABASE_POOL_MAX_SIZE")
         if not self.database_from_pg_env:
             return self
         if self.database_url:

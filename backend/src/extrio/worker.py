@@ -4,6 +4,7 @@ import hashlib
 import logging
 import signal
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
@@ -28,9 +29,24 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("extrio.worker")
 NORMAL_STOP_REASONS = {"not_applicable", "next_link_exhausted", "time_window_reached", "checkpoint_reached", "max_pages"}
 REVISION_FIELDS = ("title", "publishedAt", "content", "buyer", "budget", "region")
-DELIVERY_BATCH_LIMIT = 1
 DELIVERABLE_CHANGE_TYPES = frozenset({"new", "updated"})
 CONSECUTIVE_FAILURE_PAUSE_THRESHOLD = 3
+
+
+async def _in_thread[T](func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """Run blocking store work in a thread without stalling the event loop.
+
+    Cancellation still waits for the thread to finish, so a transaction never
+    keeps running behind a caller that already moved on (for example to
+    ``fail``); ownership races stay resolved by the job row lock and fence.
+    """
+
+    work = asyncio.ensure_future(asyncio.to_thread(func, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.gather(work, return_exceptions=True)
+        raise
 
 
 def _revision_values(item: dict[str, Any], fingerprint_fields: list[str] | None = None) -> dict[str, Any]:
@@ -164,7 +180,7 @@ class Worker:
         self.stop_event = asyncio.Event()
         self.heartbeat = WorkerHeartbeat(self.store, deployment_digest(self.settings))
 
-    async def _progress(
+    def _progress(
         self,
         operation_id: str,
         phase: str,
@@ -207,37 +223,42 @@ class Worker:
 
     async def process(self, job: dict[str, Any]) -> None:
         if job["kind"] == "field_suggestion":
-            await self._process_owned(job)
+            from extrio.field_suggestions import finish_suggestion
+
+            fields = await asyncio.wait_for(
+                self.model_compiler.suggest_fields(job["payload"]["snapshot"], job["id"], job["payload"]["attempt"]), timeout=95
+            )
+            await _in_thread(finish_suggestion, self.store, job, fields=fields)
             return
-        renew_job(self.store, job)
-        task = asyncio.create_task(self._process_owned(job))
+        await _in_thread(renew_job, self.store, job)
+        finalizing = threading.Event()
+        task = asyncio.create_task(self._process_owned(job, finalizing))
         interval = min(0.5, job["leaseSeconds"] / 3)
         try:
             while not task.done():
                 await asyncio.wait({task}, timeout=interval)
-                if task.done():
+                if task.done() or finalizing.is_set():
                     break
                 if getattr(self, "stop_event", None) and self.stop_event.is_set():
                     raise JobLeaseLost("worker stopped; leave lease for recovery")
-                renew_job(self.store, job)
+                try:
+                    await _in_thread(renew_job, self.store, job)
+                except JobLeaseLost:
+                    # A renewal can queue behind our own final transaction.
+                    # Once it owns the row lock, that transaction decides the outcome.
+                    if not finalizing.is_set():
+                        raise
+                    break
             await task
         finally:
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def _process_owned(self, job: dict[str, Any]) -> None:
-        if job["kind"] == "field_suggestion":
-            from extrio.field_suggestions import finish_suggestion
-
-            fields = await asyncio.wait_for(
-                self.model_compiler.suggest_fields(job["payload"]["snapshot"], job["id"], job["payload"]["attempt"]), timeout=95
-            )
-            finish_suggestion(self.store, job, fields=fields)
-            return
+    async def _process_owned(self, job: dict[str, Any], finalizing: threading.Event) -> None:
         operation_id = job["operationId"]
         collector_id = job["payload"]["collectorId"]
-        collector = self.store.get_collector(collector_id)
+        collector = await _in_thread(self.store.get_collector, collector_id)
         if collector is None:
             raise RuntimeError(f"Collector {collector_id} not found")
         require_active(collector)
@@ -246,14 +267,17 @@ class Worker:
 
         ai_run_id = job["payload"].get("aiRunId")
 
-        async def progress(phase: str, value: int, metrics: dict[str, int]) -> None:
+        def record_progress(phase, value, metrics):
             with owned_transaction(self.store, job) as connection:
-                await self._progress(operation_id, phase, value, metrics, ai_run_id, connection)
+                self._progress(operation_id, phase, value, metrics, ai_run_id, connection)
+
+        async def progress(phase: str, value: int, metrics: dict[str, int]) -> None:
+            await _in_thread(record_progress, phase, value, metrics)
 
         if job["kind"] == "explore":
             if not ai_run_id:
                 raise RuntimeError("exploration job is missing its AI run")
-            compilation_context = self.store.collector_compilation_context(collector)
+            compilation_context = await _in_thread(self.store.collector_compilation_context, collector)
             # Repairs reuse the exploration pipeline end to end; the old
             # GatherSpec is read at processing time so the frozen contract
             # always comes from the collector's current published/candidate rule.
@@ -262,15 +286,18 @@ class Worker:
                 repair_spec = (collector.get("candidate") or {}).get("gatherSpec")
                 if not isinstance(repair_spec, dict) or not repair_spec:
                     raise ModelRepairNotApplicableError("Collector 没有可修复的已发布规则或候选规则。")
-            attempt = self.store.start_ai_attempt(ai_run_id)
+            attempt = await _in_thread(self.store.start_ai_attempt, ai_run_id)
             job["payload"]["aiAttemptId"] = attempt["id"]
 
-            async def diagnostic(summary):
+            def record_diagnostic(summary):
                 with owned_transaction(self.store, job) as connection:
                     self.store.update_ai_run(ai_run_id, connection, evidence=summary)
 
+            async def diagnostic(summary):
+                await _in_thread(record_diagnostic, summary)
+
             evidence_options = (
-                {"diagnostic": diagnostic, "prior_evidence": self.store.get_ai_run(ai_run_id).get("evidence")}
+                {"diagnostic": diagnostic, "prior_evidence": (await _in_thread(self.store.get_ai_run, ai_run_id)).get("evidence")}
                 if isinstance(self.explorer, SourceExplorer)
                 else {}
             )
@@ -287,219 +314,238 @@ class Worker:
                 ),
                 timeout=300,
             )
-            collector.update(
-                status="ready_review",
-                activeOperationId=None,
-                candidate=result.candidate,
-                previewItems=result.preview_items,
-                reviewDecisions=None,
-                updatedAt="刚刚",
-            )
-            if collector.get("collectionMigration"):
-                collector["collectionMigration"] = {**collector["collectionMigration"], "status": "ready_review"}
-            accepted_samples = sum(item.get("decision") == "accepted" for item in result.preview_items)
-            rejected_samples = sum(item.get("decision") == "rejected" for item in result.preview_items)
-            with owned_transaction(self.store, job) as connection:
-                from extrio.collection_workflows import lock_collector
-
-                lock_collector(self.store, connection, collector_id)
-                current = self.store.get_collector(collector_id, connection)
-                fields = ("status", "activeOperationId", "candidate", "previewItems", "reviewDecisions", "updatedAt")
-                current.update({key: collector[key] for key in fields})
-                if collector.get("collectionMigration"):
-                    current["collectionMigration"] = collector["collectionMigration"]
-                self.store.save_collector(current, connection)
-                self.store.update_ai_activity(
-                    operation_id,
-                    ai_run_id,
-                    status="succeeded",
-                    phase="completed",
-                    progress=100,
-                    metrics=result.metrics,
-                    error=None,
-                    connection=connection,
-                )
-                self.store.finish_ai_attempt(attempt["id"], status="succeeded", error=None, connection=connection)
-                self._complete_ai_run(
-                    ai_run_id,
-                    connection=connection,
-                    status="succeeded",
-                    phase="completed",
-                    progress=100,
-                    resultStatus="candidate_ready",
-                    reviewStatus="ready_review",
-                    candidateRuleDigest=result.candidate.get("digest"),
-                    validationSummary={
-                        "acceptedSamples": accepted_samples,
-                        "rejectedSamples": rejected_samples,
-                        "warningCount": int(result.metrics.get("warningCount", 0)),
-                    },
-                    error=None,
-                )
-                self.store.finish_job(job["id"], connection)
+            await _in_thread(self._commit_exploration, job, collector, attempt, result, finalizing)
             return
 
         if job["kind"] == "run":
-            run_id = job["payload"]["runId"]
-            run = self.store.get_run(run_id)
-            if run is None:
-                raise RuntimeError(f"Run {run_id} not found")
-            integrity = job["payload"].get("integrity")
-            if not integrity:
-                raise IntegrityError("run job is missing its fixed integrity context")
-            rule_version = self.store.get_rule_version(integrity["ruleVersionId"])
-            attestation = self.store.get_rule_attestation(integrity["attestationId"])
-            signing_key = self.store.get_signing_key(integrity["keyId"])
-            if not rule_version or not attestation or not signing_key:
-                raise IntegrityError("run integrity references cannot be resolved")
-            verified = verify_rule_attestation(
-                spec=rule_version["gatherSpec"],
-                attestation=attestation,
-                signing_key=signing_key,
-                contracts=self.contracts,
-                expected_rule_version_id=integrity["ruleVersionId"],
-                expected_tenant_id=rule_version["tenantId"],
-            )
-            if any(verified[key] != integrity[key] for key in ("attestationId", "ruleDigest", "keyId", "trustRevision")):
-                raise IntegrityError("run integrity context changed after command acceptance")
-            policy = self.store.get_collection_policy(job["payload"].get("policyVersionId", ""))
-            if not policy or policy.get("digest") != job["payload"].get("policyDigest"):
-                raise IntegrityError("run collection policy context changed after command acceptance")
-            from extrio.bounded_recovery import validate_attempt
-
-            validate_attempt(self.store, run)
-            collector = copy.deepcopy(collector)
-            collector["candidate"]["gatherSpec"] = rule_version["gatherSpec"]
-            collector["collectionPolicy"] = policy
-            run.update(
-                status="running",
-                summary="Crawlee 正在执行固定版本规则。",
-                localEvidenceRef=f"attempt_{job['attempts']}",
-                localEvidenceDigest=None,
-            )
-            with owned_transaction(self.store, job) as connection:
-                self.store.save_run(run, connection)
-            budget = rule_version["gatherSpec"]["collect"]["budget"]
+            collector, run, budget = await _in_thread(self._prepare_run, job, collector)
             try:
                 runtime_run = {**run, **({'retryRecords': job['payload']['retryRecords']} if 'retryRecords' in job['payload'] else {})}
                 result = await asyncio.wait_for(self.runtime.run(collector, runtime_run, progress),
                                                 timeout=budget.get("maxDurationSeconds", 300))
             except TimeoutError as exc:
                 raise JobTimedOut("run duration budget exhausted") from exc
-            fingerprint_fields = collector["candidate"]["gatherSpec"]["contract"]["fingerprintFields"]
-            result.metrics.update(
-                classify_items(
-                    result.items,
-                    self.store.latest_accepted_items(collector_id, {item["entityKey"] for item in result.items}),
-                    collector_id,
-                    fingerprint_fields,
-                )
-            )
-            accepted = sum(item["decision"] == "accepted" for item in result.items)
-            rejected = len(result.items) - accepted
-            final_status = final_run_status(accepted=accepted, rejected=rejected, stop_reason=result.pagination_stop_reason)
-            checkpoint_after = None
-            observed = policy.get('checkpointMode') == 'observed'
-            retry_rejected = run.get('runPurpose') == 'retry_rejected'
-            if observed and rejected and (result.coverage_complete or result.coverage_progress or retry_rejected):
-                final_status = 'partially_succeeded'
-            coverage_commit = observed and not retry_rejected and result.coverage_complete
-            if coverage_commit or (not observed and final_status == "succeeded"
-                                   and result.pagination_stop_reason != "max_pages" and result.watermark_candidate):
-                previous_watermark = (run.get("checkpointBefore") or {}).get("watermark")
-                watermark = max(filter(None, [previous_watermark, result.watermark_candidate,
-                                              run.get('windowStart') if observed else None]))
-                checkpoint_after = {
-                    "collectorId": collector_id,
-                    "policyVersionId": policy["id"],
-                    "lastSuccessfulRunId": run_id,
-                    "watermark": watermark,
-                    "advancedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
-                    **({'kind': 'coverage', 'ruleDigest': run['ruleDigest']} if observed else {}),
-                }
-            run.update(
-                status=final_status,
-                acceptedCount=accepted,
-                rejectedCount=rejected,
-                pagesFetched=result.metrics["listPagesFetched"] + result.metrics["detailPagesFetched"],
-                listPagesFetched=result.metrics["listPagesFetched"],
-                detailUrlsDiscovered=result.metrics["detailUrlsDiscovered"],
-                detailPagesFetched=result.metrics["detailPagesFetched"],
-                recordsOutsideWindow=result.metrics["recordsOutsideWindow"],
-                duplicateDetailUrls=result.metrics["duplicateDetailUrls"],
-                newItems=result.metrics["newItems"],
-                updatedItems=result.metrics["updatedItems"],
-                unchangedItems=result.metrics["unchangedItems"],
-                paginationStopReason=result.pagination_stop_reason,
-                checkpointAfter=checkpoint_after,
-                duration=result.duration,
-                localEvidenceDigest=result.evidence_digest,
-                artifactMode=result.artifact_mode,
-                finishedAtIso=datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
-                sourceRequests=result.source_requests,
-                retryAfterSeconds=result.retry_after_seconds,
-                items=result.items,
-                **({'coverageProgressAfter': result.coverage_progress} if observed and not retry_rejected else {}),
-                summary=(
-                    f"{accepted} 个 accepted Item 已冻结；新增 {result.metrics['newItems']}、更新 {result.metrics['updatedItems']}、"
-                    f"未变化 {result.metrics['unchangedItems']}；{rejected} 个候选被拒绝"
-                    + (
-                        f"；{result.metrics['detailUrlsDiscovered'] - result.metrics['detailPagesFetched']} 个详情页未成功抓取"
-                        if result.pagination_stop_reason == "detail_fetch_incomplete"
-                        else ""
-                    )
-                    + "。"
-                ),
-                recoveryAction=(
-                    "来源提示访问过于频繁，已停止后续请求并保留原覆盖进度；请冷却后重试。"
-                    if result.pagination_stop_reason == 'source_rate_limited'
-                    else "列表响应结构无法验证，未推进覆盖检查点；请核对来源响应与规则。"
-                    if result.pagination_stop_reason == 'source_structure_mismatch'
-                    else
-                    "部分详情页抓取失败；检查站点访问限制或网络状态后重试。"
-                    if result.pagination_stop_reason == "detail_fetch_incomplete"
-                    else "运行因预算或异常停止，检查范围与分页上限后重试。"
-                    if result.pagination_stop_reason not in NORMAL_STOP_REASONS
-                    else ("检查拒绝候选的必填字段；如来源结构漂移，重新探索并发布规则。" if rejected else "无需操作。")
-                ),
-            )
-            collector.update(latestRunId=run_id, previewItems=result.items, activeOperationId=None, updatedAt="刚刚")
-            with owned_transaction(self.store, job) as connection:
-                from extrio.collection_workflows import lock_collector
-
-                lock_collector(self.store, connection, collector_id)
-                self.store.save_run(run, connection)
-                self.store.save_items(run_id, result.items, connection)
-                current = self.store.get_collector(collector_id, connection)
-                current.update({key: collector[key] for key in ("latestRunId", "previewItems", "activeOperationId", "updatedAt")})
-                if observed:
-                    if current['activeRuleVersion'] != run['ruleVersion'] or current['collectionPolicy']['id'] != policy['id']:
-                        raise IntegrityError('coverage context changed before finalization')
-                    backlog, _ = self.store.rejected_entities(collector_id, connection, limit=1)
-                    current['qualityBacklogCount'] = backlog
-                    run['pendingQualityCount'] = backlog
-                    if not retry_rejected:
-                        current['coverageProgress'] = result.coverage_progress
-                    else:
-                        run['coverageProgressAfter'] = current.get('coverageProgress')
-                    self.store.save_run(run, connection)
-                self.store.save_collector(current, connection)
-                if checkpoint_after:
-                    self.store.save_checkpoint(checkpoint_after, connection)
-                operation = self.store.get_operation(operation_id, connection)
-                if operation is None:
-                    raise RuntimeError(f"Operation {operation_id} not found")
-                operation.update(status="succeeded", phase="completed", progress=100, metrics=result.metrics, error=None)
-                self.store.save_operation(operation, collector_id, connection)
-                enqueued = self.enqueue_run_deliveries(collector_id, result.items, connection, run_id=run_id)
-                self.store.finish_job(job["id"], connection)
-            self.publish_analytics(run_id)
-            if enqueued:
-                logger.info("Enqueued %s deliveries run=%s collector=%s", enqueued, run_id, collector_id)
-            if final_status == "failed":
-                self.maybe_pause_schedule_after_failures(collector_id)
+            await _in_thread(self._commit_run, job, collector, run, result, finalizing)
             return
         raise RuntimeError(f"Unknown job kind: {job['kind']}")
+
+    def _commit_exploration(self, job, collector, attempt, result, finalizing) -> None:
+        operation_id = job["operationId"]
+        collector_id = job["payload"]["collectorId"]
+        ai_run_id = job["payload"]["aiRunId"]
+        collector.update(
+            status="ready_review",
+            activeOperationId=None,
+            candidate=result.candidate,
+            previewItems=result.preview_items,
+            reviewDecisions=None,
+            updatedAt="刚刚",
+        )
+        if collector.get("collectionMigration"):
+            collector["collectionMigration"] = {**collector["collectionMigration"], "status": "ready_review"}
+        accepted_samples = sum(item.get("decision") == "accepted" for item in result.preview_items)
+        rejected_samples = sum(item.get("decision") == "rejected" for item in result.preview_items)
+        with owned_transaction(self.store, job) as connection:
+            from extrio.collection_workflows import lock_collector
+
+            finalizing.set()
+            lock_collector(self.store, connection, collector_id)
+            current = self.store.get_collector(collector_id, connection)
+            fields = ("status", "activeOperationId", "candidate", "previewItems", "reviewDecisions", "updatedAt")
+            current.update({key: collector[key] for key in fields})
+            if collector.get("collectionMigration"):
+                current["collectionMigration"] = collector["collectionMigration"]
+            self.store.save_collector(current, connection)
+            self.store.update_ai_activity(
+                operation_id,
+                ai_run_id,
+                status="succeeded",
+                phase="completed",
+                progress=100,
+                metrics=result.metrics,
+                error=None,
+                connection=connection,
+            )
+            self.store.finish_ai_attempt(attempt["id"], status="succeeded", error=None, connection=connection)
+            self._complete_ai_run(
+                ai_run_id,
+                connection=connection,
+                status="succeeded",
+                phase="completed",
+                progress=100,
+                resultStatus="candidate_ready",
+                reviewStatus="ready_review",
+                candidateRuleDigest=result.candidate.get("digest"),
+                validationSummary={
+                    "acceptedSamples": accepted_samples,
+                    "rejectedSamples": rejected_samples,
+                    "warningCount": int(result.metrics.get("warningCount", 0)),
+                },
+                error=None,
+            )
+            self.store.finish_job(job["id"], connection)
+
+    def _prepare_run(self, job, collector):
+        run_id = job["payload"]["runId"]
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise RuntimeError(f"Run {run_id} not found")
+        integrity = job["payload"].get("integrity")
+        if not integrity:
+            raise IntegrityError("run job is missing its fixed integrity context")
+        rule_version = self.store.get_rule_version(integrity["ruleVersionId"])
+        attestation = self.store.get_rule_attestation(integrity["attestationId"])
+        signing_key = self.store.get_signing_key(integrity["keyId"])
+        if not rule_version or not attestation or not signing_key:
+            raise IntegrityError("run integrity references cannot be resolved")
+        verified = verify_rule_attestation(
+            spec=rule_version["gatherSpec"],
+            attestation=attestation,
+            signing_key=signing_key,
+            contracts=self.contracts,
+            expected_rule_version_id=integrity["ruleVersionId"],
+            expected_tenant_id=rule_version["tenantId"],
+        )
+        if any(verified[key] != integrity[key] for key in ("attestationId", "ruleDigest", "keyId", "trustRevision")):
+            raise IntegrityError("run integrity context changed after command acceptance")
+        policy = self.store.get_collection_policy(job["payload"].get("policyVersionId", ""))
+        if not policy or policy.get("digest") != job["payload"].get("policyDigest"):
+            raise IntegrityError("run collection policy context changed after command acceptance")
+        from extrio.bounded_recovery import validate_attempt
+
+        validate_attempt(self.store, run)
+        collector = copy.deepcopy(collector)
+        collector["candidate"]["gatherSpec"] = rule_version["gatherSpec"]
+        collector["collectionPolicy"] = policy
+        run.update(
+            status="running",
+            summary="Crawlee 正在执行固定版本规则。",
+            localEvidenceRef=f"attempt_{job['attempts']}",
+            localEvidenceDigest=None,
+        )
+        with owned_transaction(self.store, job) as connection:
+            self.store.save_run(run, connection)
+        budget = rule_version["gatherSpec"]["collect"]["budget"]
+        return collector, run, budget
+
+    def _commit_run(self, job, collector, run, result, finalizing) -> None:
+        operation_id = job["operationId"]
+        collector_id = job["payload"]["collectorId"]
+        run_id = job["payload"]["runId"]
+        policy = collector["collectionPolicy"]
+        fingerprint_fields = collector["candidate"]["gatherSpec"]["contract"]["fingerprintFields"]
+        result.metrics.update(
+            classify_items(
+                result.items,
+                self.store.latest_accepted_items(collector_id, {item["entityKey"] for item in result.items}),
+                collector_id,
+                fingerprint_fields,
+            )
+        )
+        accepted = sum(item["decision"] == "accepted" for item in result.items)
+        rejected = len(result.items) - accepted
+        final_status = final_run_status(accepted=accepted, rejected=rejected, stop_reason=result.pagination_stop_reason)
+        checkpoint_after = None
+        observed = policy.get('checkpointMode') == 'observed'
+        retry_rejected = run.get('runPurpose') == 'retry_rejected'
+        if observed and rejected and (result.coverage_complete or result.coverage_progress or retry_rejected):
+            final_status = 'partially_succeeded'
+        coverage_commit = observed and not retry_rejected and result.coverage_complete
+        if coverage_commit or (not observed and final_status == "succeeded"
+                               and result.pagination_stop_reason != "max_pages" and result.watermark_candidate):
+            previous_watermark = (run.get("checkpointBefore") or {}).get("watermark")
+            watermark = max(filter(None, [previous_watermark, result.watermark_candidate,
+                                          run.get('windowStart') if observed else None]))
+            checkpoint_after = {
+                "collectorId": collector_id,
+                "policyVersionId": policy["id"],
+                "lastSuccessfulRunId": run_id,
+                "watermark": watermark,
+                "advancedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                **({'kind': 'coverage', 'ruleDigest': run['ruleDigest']} if observed else {}),
+            }
+        run.update(
+            status=final_status,
+            acceptedCount=accepted,
+            rejectedCount=rejected,
+            pagesFetched=result.metrics["listPagesFetched"] + result.metrics["detailPagesFetched"],
+            listPagesFetched=result.metrics["listPagesFetched"],
+            detailUrlsDiscovered=result.metrics["detailUrlsDiscovered"],
+            detailPagesFetched=result.metrics["detailPagesFetched"],
+            recordsOutsideWindow=result.metrics["recordsOutsideWindow"],
+            duplicateDetailUrls=result.metrics["duplicateDetailUrls"],
+            newItems=result.metrics["newItems"],
+            updatedItems=result.metrics["updatedItems"],
+            unchangedItems=result.metrics["unchangedItems"],
+            paginationStopReason=result.pagination_stop_reason,
+            checkpointAfter=checkpoint_after,
+            duration=result.duration,
+            localEvidenceDigest=result.evidence_digest,
+            artifactMode=result.artifact_mode,
+            finishedAtIso=datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+            sourceRequests=result.source_requests,
+            retryAfterSeconds=result.retry_after_seconds,
+            items=result.items,
+            **({'coverageProgressAfter': result.coverage_progress} if observed and not retry_rejected else {}),
+            summary=(
+                f"{accepted} 个 accepted Item 已冻结；新增 {result.metrics['newItems']}、更新 {result.metrics['updatedItems']}、"
+                f"未变化 {result.metrics['unchangedItems']}；{rejected} 个候选被拒绝"
+                + (
+                    f"；{result.metrics['detailUrlsDiscovered'] - result.metrics['detailPagesFetched']} 个详情页未成功抓取"
+                    if result.pagination_stop_reason == "detail_fetch_incomplete"
+                    else ""
+                )
+                + "。"
+            ),
+            recoveryAction=(
+                "来源提示访问过于频繁，已停止后续请求并保留原覆盖进度；请冷却后重试。"
+                if result.pagination_stop_reason == 'source_rate_limited'
+                else "列表响应结构无法验证，未推进覆盖检查点；请核对来源响应与规则。"
+                if result.pagination_stop_reason == 'source_structure_mismatch'
+                else
+                "部分详情页抓取失败；检查站点访问限制或网络状态后重试。"
+                if result.pagination_stop_reason == "detail_fetch_incomplete"
+                else "运行因预算或异常停止，检查范围与分页上限后重试。"
+                if result.pagination_stop_reason not in NORMAL_STOP_REASONS
+                else ("检查拒绝候选的必填字段；如来源结构漂移，重新探索并发布规则。" if rejected else "无需操作。")
+            ),
+        )
+        collector.update(latestRunId=run_id, previewItems=result.items, activeOperationId=None, updatedAt="刚刚")
+        with owned_transaction(self.store, job) as connection:
+            from extrio.collection_workflows import lock_collector
+
+            finalizing.set()
+            lock_collector(self.store, connection, collector_id)
+            self.store.save_run(run, connection)
+            self.store.save_items(run_id, result.items, connection)
+            current = self.store.get_collector(collector_id, connection)
+            current.update({key: collector[key] for key in ("latestRunId", "previewItems", "activeOperationId", "updatedAt")})
+            if observed:
+                if current['activeRuleVersion'] != run['ruleVersion'] or current['collectionPolicy']['id'] != policy['id']:
+                    raise IntegrityError('coverage context changed before finalization')
+                backlog, _ = self.store.rejected_entities(collector_id, connection, limit=1)
+                current['qualityBacklogCount'] = backlog
+                run['pendingQualityCount'] = backlog
+                if not retry_rejected:
+                    current['coverageProgress'] = result.coverage_progress
+                else:
+                    run['coverageProgressAfter'] = current.get('coverageProgress')
+                self.store.save_run(run, connection)
+            self.store.save_collector(current, connection)
+            if checkpoint_after:
+                self.store.save_checkpoint(checkpoint_after, connection)
+            operation = self.store.get_operation(operation_id, connection)
+            if operation is None:
+                raise RuntimeError(f"Operation {operation_id} not found")
+            operation.update(status="succeeded", phase="completed", progress=100, metrics=result.metrics, error=None)
+            self.store.save_operation(operation, collector_id, connection)
+            enqueued = self.enqueue_run_deliveries(collector_id, result.items, connection, run_id=run_id)
+            self.store.finish_job(job["id"], connection)
+        self.publish_analytics(run_id)
+        if enqueued:
+            logger.info("Enqueued %s deliveries run=%s collector=%s", enqueued, run_id, collector_id)
+        if final_status == "failed":
+            self.maybe_pause_schedule_after_failures(collector_id)
 
     def maybe_pause_schedule_after_failures(self, collector_id: str) -> bool:
         """Disable the collector schedule after consecutive failed runs (AC-010.2).
@@ -577,10 +623,12 @@ class Worker:
     async def process_due_deliveries(self) -> int:
         """Claim due deliveries and deliver them; returns how many were processed."""
 
-        claimed = self.store.claim_due_deliveries(DELIVERY_BATCH_LIMIT, lease_seconds=self.settings.worker_lease_seconds)
+        claimed = await _in_thread(
+            self.store.claim_due_deliveries, self.settings.delivery_batch_limit, lease_seconds=self.settings.worker_lease_seconds
+        )
         if not claimed:
             return 0
-        outcomes = await asyncio.to_thread(self.dispatcher.process_batch, claimed)
+        outcomes = await _in_thread(self.dispatcher.process_batch, claimed)
         logger.info("Delivery cycle claimed=%s delivered=%s", len(claimed), outcomes.count(OUTCOME_DELIVERED))
         return len(claimed)
 
@@ -653,7 +701,10 @@ class Worker:
 
     async def serve(self) -> None:
         with instance_lock(self.settings.artifact_path):
-            await self._serve_active()
+            try:
+                await self._serve_active()
+            finally:
+                self.store.close()
 
     async def _serve_active(self) -> None:
         self.store.initialize()
@@ -697,7 +748,7 @@ class Worker:
         while not self.stop_event.is_set():
             await asyncio.sleep(HEARTBEAT_SECONDS)
             try:
-                self.heartbeat.pulse()
+                await _in_thread(self.heartbeat.pulse)
             except Exception:
                 logger.error("Worker heartbeat persistence failed")
                 self.stop_event.set()
@@ -714,26 +765,58 @@ class Worker:
             except TimeoutError:
                 pass
 
-    async def _serve_jobs(self) -> None:
-        logger.info("Worker started; database=%s", self.store.describe_target())
-        while not self.stop_event.is_set():
-            job = self.store.claim_job(self.settings.worker_lease_seconds)
-            if job is None:
-                from extrio.field_suggestions import claim_suggestion
+    def _claim_next_job(self) -> dict[str, Any] | None:
+        job = self.store.claim_job(self.settings.worker_lease_seconds)
+        if job is None:
+            from extrio.field_suggestions import claim_suggestion
 
-                job = claim_suggestion(self.store)
-            if job is None:
-                try:
-                    await asyncio.wait_for(self.stop_event.wait(), timeout=self.settings.worker_poll_seconds)
-                except TimeoutError:
-                    pass
-                continue
-            logger.info("Processing %s operation=%s", job["kind"], job["operationId"])
-            try:
-                await self.process(job)
-            except Exception as exc:  # noqa: BLE001
-                logger.error("Job failed operation=%s type=%s", job["operationId"], type(exc).__name__)
-                self.fail(job, exc)
+            job = claim_suggestion(self.store)
+        return job
+
+    async def _run_claimed(self, job: dict[str, Any]) -> None:
+        logger.info("Processing %s operation=%s", job["kind"], job["operationId"])
+        try:
+            await self.process(job)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Job failed operation=%s type=%s", job["operationId"], type(exc).__name__)
+            await _in_thread(self.fail, job, exc)
+
+    async def _serve_jobs(self) -> None:
+        """Claim and execute up to ``worker_concurrency`` jobs at once.
+
+        Every claimed job keeps its own lease, fence token (``attempts``), and
+        renewal loop, so concurrency never shares ownership between jobs.
+        Database calls run in worker threads; the event loop only schedules
+        source I/O, timers, and lease renewals. Outbox polling has its own task.
+        """
+
+        concurrency = self.settings.worker_concurrency
+        logger.info("Worker started; database=%s concurrency=%s", self.store.describe_target(), concurrency)
+        active: set[asyncio.Task[None]] = set()
+        stop_wait = asyncio.create_task(self.stop_event.wait())
+        try:
+            while not self.stop_event.is_set():
+                for task in [task for task in active if task.done()]:
+                    active.discard(task)
+                    # fail() errors (for example a lost database) still stop the
+                    # worker so its supervisor restarts it, as in serial mode.
+                    task.result()
+                while len(active) < concurrency and not self.stop_event.is_set():
+                    job = await _in_thread(self._claim_next_job)
+                    if job is None:
+                        break
+                    active.add(asyncio.create_task(self._run_claimed(job)))
+                if self.stop_event.is_set():
+                    break
+                await asyncio.wait({stop_wait, *active}, timeout=self.settings.worker_poll_seconds, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self.stop_event.set()
+            stop_wait.cancel()
+            # Stopping makes in-flight jobs raise JobLeaseLost from their renewal
+            # loop and leave the lease for recovery; wait so none is orphaned.
+            if active:
+                await asyncio.gather(*active, return_exceptions=True)
+            await asyncio.gather(stop_wait, return_exceptions=True)
 
 
 async def _main() -> None:

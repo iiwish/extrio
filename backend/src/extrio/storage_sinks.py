@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -197,6 +198,20 @@ def publish(fd, path, *, immutable):
             pass
 
 
+def _lock_directory(fd: int, timeout: float = 15.0) -> None:
+    # The same directory can be targeted by several sinks and Worker processes.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("storage directory lock timed out") from None
+            time.sleep(min(0.05, remaining))
+
+
 def deliver(store, sink, event, *, test=False):
     kind, url, secret = sink["type"], sink["url"], sink.get("secret")
     validate(kind, url, secret)
@@ -220,7 +235,7 @@ def deliver(store, sink, event, *, test=False):
                     os.unlink(probe, dir_fd=fd)
                     return
                 snapshot = kind == "duckdb_snapshot_sink"
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _lock_directory(fd)
                 path = Path(scratch) / (f"{sink['id']}-{collection_id}.duckdb" if snapshot else f"{rid}.parquet")
                 write_snapshot(
                     store, path, collection_id=collection_id, collector_id=collector, run_id=None if snapshot else rid

@@ -58,6 +58,7 @@ def pg_store(tmp_path: Path):
     store = Store(tmp_path / "pg.db", database_url=f"{base_url}/{database_name}")
     store.initialize()
     yield store
+    store.close()
     with psycopg.connect(TEST_DATABASE_URL, autocommit=True, connect_timeout=3) as admin:
         admin.execute(f'DROP DATABASE IF EXISTS "{database_name}" WITH (FORCE)')
 
@@ -145,7 +146,7 @@ def test_agent_token_lifecycle_and_indexes(pg_store: Store) -> None:
 def test_runtime_initializes_without_schema_create_privilege(pg_store: Store, monkeypatch) -> None:
     role = f"extrio_runtime_{uuid.uuid4().hex[:12]}"
     original_connect = pg_store.connect
-    original_dialect_connect = pg_store.dialect.connect
+    original_dialect_connect = pg_store.dialect.connect_dedicated
     with original_connect() as connection:
         connection.execute(f'CREATE ROLE "{role}" NOLOGIN')
         connection.execute(f'GRANT USAGE ON SCHEMA public TO "{role}"')
@@ -158,13 +159,13 @@ def test_runtime_initializes_without_schema_create_privilege(pg_store: Store, mo
         return connection
 
     try:
-        monkeypatch.setattr(pg_store.dialect, "connect", runtime_connect)
+        monkeypatch.setattr(pg_store.dialect, "connect_dedicated", runtime_connect)
         pg_store.initialize(migrate=False)
-        with pg_store.connect() as connection:
+        with pg_store.dialect.connect_dedicated(pg_store.database_url, pg_store.path) as connection:
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 connection.execute("CREATE TABLE forbidden_runtime_ddl(id TEXT)")
     finally:
-        monkeypatch.setattr(pg_store.dialect, "connect", original_dialect_connect)
+        monkeypatch.setattr(pg_store.dialect, "connect_dedicated", original_dialect_connect)
         with original_connect() as connection:
             connection.execute(f'DROP OWNED BY "{role}"')
             connection.execute(f'DROP ROLE "{role}"')
@@ -672,3 +673,122 @@ def test_overview_postgres_full_aggregate_and_entity_query(pg_store: Store) -> N
     assert result["today"]["accepted"] == 410
     assert result["monthEntities"] == {"total": 1, "accepted": 1, "rejected": 0}
     assert len(result["trends"]["day"]) == 14
+
+
+def test_pool_reuses_backend_connections_and_releases_init_lock(pg_store: Store) -> None:
+    def backend_pid() -> int:
+        with pg_store.transaction() as connection:
+            return connection.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+
+    pids = {backend_pid() for _ in range(30)}
+    assert len(pids) <= pg_store.dialect.pool_max_size
+    # The migration advisory lock is session scoped; it must not survive inside
+    # a pooled connection after initialize() returns.
+    with psycopg.connect(pg_store.database_url, autocommit=True) as other:
+        locked = other.execute("SELECT pg_try_advisory_lock(%s)", (0x65787472696F0001,)).fetchone()[0]
+        assert locked is True
+        other.execute("SELECT pg_advisory_unlock(%s)", (0x65787472696F0001,))
+
+
+def test_pool_returns_clean_connections_after_rollback(pg_store: Store) -> None:
+    with pytest.raises(RuntimeError):
+        with pg_store.transaction() as connection:
+            connection.execute("INSERT INTO schema_migrations(id, applied_at) VALUES(?, ?)", ("pool_rollback_probe", "now"))
+            raise RuntimeError("abort")
+    with pg_store.connect() as connection:
+        assert connection.raw.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+        assert connection.execute("SELECT 1 FROM schema_migrations WHERE id=?", ("pool_rollback_probe",)).fetchone() is None
+
+
+def test_pool_close_reopens_lazily(pg_store: Store) -> None:
+    connection = pg_store.connect()
+    raw = connection.raw
+    connection.close()
+    connection.close()
+    assert not raw.closed
+    with pytest.raises(RuntimeError, match="closed"):
+        connection.execute("SELECT 1")
+    pg_store.close()
+    assert raw.closed
+    assert pg_store.get_collector("collector_absent") is None
+
+
+def test_pooled_concurrent_claims_lease_each_job_once(pg_store: Store) -> None:
+    for index in range(12):
+        collector = pg_store.create_collector(f"Demo {index}", "Collect notices", f"https://example.com/{index}", "example.com")
+        pg_store.create_async_command(
+            kind="explore",
+            collector_id=collector["id"],
+            resource_type="collector",
+            resource_id=collector["id"],
+            job_payload={"collectorId": collector["id"]},
+        )
+    barrier = Barrier(6)
+
+    def claim_all() -> list[int]:
+        barrier.wait()
+        claimed = []
+        while (job := pg_store.claim_job(60)) is not None:
+            claimed.append(job["id"])
+        return claimed
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        results = list(executor.map(lambda _: claim_all(), range(6)))
+    claimed = [job_id for result in results for job_id in result]
+    assert len(claimed) == 12
+    assert len(set(claimed)) == 12
+
+
+def test_pool_settings_size_the_postgres_pool(pg_store: Store, monkeypatch) -> None:
+    from extrio.config import get_settings
+
+    monkeypatch.setenv("EXTRIO_DATABASE_POOL_MIN_SIZE", "0")
+    monkeypatch.setenv("EXTRIO_DATABASE_POOL_MAX_SIZE", "2")
+    get_settings.cache_clear()
+    try:
+        store = Store(Path("unused.db"), database_url=pg_store.database_url)
+        assert (store.dialect.pool_min_size, store.dialect.pool_max_size) == (0, 2)
+        with store.connect(), store.connect():
+            pass
+        store.close()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_pool_token_and_read_snapshot_leave_same_session_clean(pg_store: Store, monkeypatch):
+    from extrio.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "database_pool_max_size", 1)
+    store = Store(pg_store.path, database_url=pg_store.database_url)
+    admin = pg_store.create_first_auth_user(username="admin", display_name="Admin", password_hash="fixture")
+    audit = {"tenantId": "default", "actorId": admin["id"], "requestId": "test_pg_pool"}
+    issued = agent_tokens.issue(pg_store, agent_tokens.TokenRequest(name="PG", role="engineer", scopes=["data:read"]), audit)
+    try:
+        with store.connect() as connection:
+            raw = connection.raw
+            default_timeout = connection.execute("SHOW lock_timeout").fetchone()["lock_timeout"]
+        # Check before psycopg_pool can silently roll back a leaked transaction.
+        pool = store.dialect._get_pool()
+        putconn = pool.putconn
+        returned = []
+
+        def record_return(conn):
+            returned.append(conn.info.transaction_status)
+            putconn(conn)
+
+        monkeypatch.setattr(pool, "putconn", record_return)
+        assert agent_tokens.authenticate(store, issued["token"])
+        with store.read_transaction() as connection:
+            assert connection.raw is raw
+            assert connection.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"] == "on"
+            assert connection.execute("SELECT last_used_at FROM agent_tokens").fetchone()["last_used_at"]
+        with pytest.raises(RuntimeError, match="interrupt"):
+            with store.read_transaction() as connection:
+                raise RuntimeError("interrupt")
+        with store.connect() as connection:
+            assert connection.raw is raw
+            assert raw.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+            assert connection.execute("SHOW lock_timeout").fetchone()["lock_timeout"] == default_timeout
+        assert returned and set(returned) == {psycopg.pq.TransactionStatus.IDLE}
+    finally:
+        store.close()

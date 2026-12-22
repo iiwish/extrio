@@ -1,0 +1,191 @@
+import asyncio
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from test_collection_versions import client as client
+from test_collection_versions import command
+from test_job_recovery import DETAIL_HTML, LIST_HTML, result_for
+
+import extrio.app as app_module
+from extrio.harvest import build_candidate
+from extrio.worker import Worker
+
+
+def loop_worker(jobs, *, concurrency, process, fail=None):
+    worker = Worker.__new__(Worker)
+    worker.settings = SimpleNamespace(worker_concurrency=concurrency, worker_poll_seconds=0.01, worker_lease_seconds=60)
+    worker.store = SimpleNamespace(describe_target=lambda: "test")
+    worker.stop_event = asyncio.Event()
+    pending = list(jobs)
+    lock = threading.Lock()
+
+    def claim():
+        with lock:
+            return pending.pop(0) if pending else None
+
+    worker._claim_next_job = claim
+    worker.process = process
+    worker.fail = fail or (lambda job, exc: None)
+    return worker
+
+
+def fake_job(index):
+    return {"id": index, "kind": "run", "operationId": f"op_{index}", "payload": {}}
+
+
+@pytest.mark.parametrize("concurrency", [1, 2, 3])
+async def test_serve_jobs_never_exceeds_configured_concurrency(concurrency):
+    running = 0
+    peak = 0
+    finished = []
+
+    async def process(job):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.05)
+        running -= 1
+        finished.append(job["id"])
+
+    worker = loop_worker([fake_job(index) for index in range(6)], concurrency=concurrency, process=process)
+    serving = asyncio.create_task(worker._serve_jobs())
+    for _ in range(200):
+        if len(finished) == 6:
+            break
+        await asyncio.sleep(0.01)
+    worker.stop_event.set()
+    await serving
+    assert sorted(finished) == list(range(6))
+    assert peak == concurrency
+
+
+async def test_blocking_store_calls_do_not_stall_the_event_loop():
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    async def process(job):
+        return None
+
+    worker = loop_worker([], concurrency=1, process=process)
+
+    def slow_claim():
+        time.sleep(0.3)
+        return None
+
+    worker._claim_next_job = slow_claim
+    ticking = asyncio.create_task(ticker())
+    serving = asyncio.create_task(worker._serve_jobs())
+    await asyncio.sleep(0.35)
+    worker.stop_event.set()
+    await serving
+    ticking.cancel()
+    assert ticks >= 10
+
+
+async def test_stop_waits_for_in_flight_jobs():
+    released = asyncio.Event()
+    completed = []
+
+    async def process(job):
+        await released.wait()
+        completed.append(job["id"])
+
+    worker = loop_worker([fake_job(1), fake_job(2)], concurrency=2, process=process)
+    serving = asyncio.create_task(worker._serve_jobs())
+    await asyncio.sleep(0.05)
+    worker.stop_event.set()
+    await asyncio.sleep(0.05)
+    assert not serving.done()
+    released.set()
+    await serving
+    assert sorted(completed) == [1, 2]
+
+
+async def test_failure_handler_errors_still_stop_the_worker():
+    async def process(job):
+        raise RuntimeError("job failed")
+
+    def fail(job, exc):
+        raise ConnectionError("database unavailable")
+
+    worker = loop_worker([fake_job(1)], concurrency=2, process=process, fail=fail)
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(worker._serve_jobs(), timeout=2)
+
+
+def queued_run(client, name):
+    store = app_module.store
+    source = store.create_collector(name, "Collect notices", f"https://example.com/{name}", "example.com")
+    source.update(
+        status="ready_review",
+        candidate=build_candidate(source, app_module.contracts, LIST_HTML, [("https://example.com/detail/a", DETAIL_HTML)]),
+    )
+    store.save_collector(source)
+    decisions = {"title": "approved", "buyer": "approved", "publishedAt": "approved", "budget": "risk_accepted"}
+    published = command(client, "POST", f"/api/v1/collectors/{source['id']}/publish", {"reviewDecisions": decisions}, f"publish-{name}")
+    assert published.status_code == 200, published.text
+    operation = command(client, "POST", f"/api/v1/collectors/{source['id']}/runs", key=f"run-{name}").json()
+    return source, operation
+
+
+async def test_concurrent_runs_commit_through_their_own_fences(client):
+    store = app_module.store
+    queued = [queued_run(client, f"concurrent-{index}") for index in range(2)]
+    started = 0
+    both_started = asyncio.Event()
+
+    class Runtime:
+        async def run(self, source, run, progress):
+            nonlocal started
+            started += 1
+            if started == 2:
+                both_started.set()
+            # Each run only completes once the other one is in flight too.
+            await asyncio.wait_for(both_started.wait(), timeout=5)
+            # Both jobs must renew independently to retain ownership past their initial leases.
+            await asyncio.sleep(1.15)
+            await progress("collecting", 50, {})
+            return result_for(source, run)
+
+    worker = Worker.__new__(Worker)
+    worker.settings = SimpleNamespace(worker_concurrency=2, worker_poll_seconds=0.01, worker_lease_seconds=1)
+    worker.store = store
+    worker.contracts = app_module.contracts
+    worker.runtime = Runtime()
+    worker.stop_event = asyncio.Event()
+    serving = asyncio.create_task(worker._serve_jobs())
+    for _ in range(500):
+        statuses = [store.get_operation(operation["id"])["status"] for _, operation in queued]
+        if all(status == "succeeded" for status in statuses):
+            break
+        await asyncio.sleep(0.01)
+    worker.stop_event.set()
+    await serving
+    assert both_started.is_set()
+    for source, operation in queued:
+        assert store.get_operation(operation["id"])["status"] == "succeeded"
+        assert store.get_run(operation["resourceId"])["status"] == "succeeded"
+        assert store.get_collector(source["id"])["activeOperationId"] is None
+    assert store.claim_job(60) is None
+
+
+async def test_delivery_poll_uses_configured_batch_limit():
+    worker = Worker.__new__(Worker)
+    worker.settings = SimpleNamespace(delivery_batch_limit=3, worker_lease_seconds=30)
+    worker.store = SimpleNamespace(claim_due_deliveries=lambda limit, lease_seconds: [(lease_seconds, i) for i in range(limit)])
+    batches = []
+
+    def process_batch(batch):
+        batches.append(batch)
+        return ["delivered"] * len(batch)
+
+    worker.dispatcher = SimpleNamespace(process_batch=process_batch)
+    assert await worker.process_due_deliveries() == 3
+    assert batches == [[(30, 0), (30, 1), (30, 2)]]
