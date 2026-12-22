@@ -626,16 +626,37 @@ def test_sink_and_receipt_rollback_together_off_event_loop(admin, monkeypatch):
     assert app.store.get_sink(result.json()["id"])
 
 
-def test_unversioned_pending_proposals_keep_the_original_precondition(admin):
+@pytest.mark.parametrize("action", ["toggle_schedule", "delete_collector"])
+@pytest.mark.parametrize("missing_schedule", [False, True])
+def test_unversioned_pending_proposals_keep_the_original_precondition(admin, action, missing_schedule):
     _, agent = create(admin, scopes=["proposals:create"])
-    source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
-    first, second = propose(admin, agent, source), propose(admin, agent, source)
-    original = payload_hash(app.store.get_collector(source["id"]))
-    with app.store.transaction() as conn:
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    if missing_schedule:
+        source = store.save_schedule(source["id"], {**DEFAULT_COLLECTOR_SCHEDULE, "cronExpression": "5 9 * * *"})
+        source.pop("schedule")
+        store.save_collector(source)
+    original = payload_hash(store.get_collector(source["id"]))
+    path = propose(admin, agent, source, action, {} if action == "delete_collector" else {"enabled": True})
+    with store.transaction() as conn:
         conn.execute("UPDATE agent_proposals SET target_digest=? WHERE target_id=?", (original, source["id"]))
-    assert admin.post(first + "/approve").status_code == 200
-    conflict = admin.post(second + "/approve")
-    assert conflict.status_code == 409 and conflict.json()["code"] == "REVISION_CONFLICT"
+
+    # Even a field outside the semantic digest invalidates the legacy full-state hash.
+    store.save_collector({**source, "updatedAt": "changed"})
+    assert_stale(admin, path)
+    store.save_collector(source)
+    result = admin.post(path + "/approve")
+    assert result.status_code == 200, result.text
+    event = store.list_audit_events()[0]
+    assert event["id"] == result.json()["receipt"]["auditEventId"]
+    assert event["beforeDigest"] == original
+    current = store.get_collector(source["id"])
+    if action == "delete_collector":
+        assert current is None
+    else:
+        assert current["schedule"]["enabled"]
+        if missing_schedule:
+            assert current["schedule"]["cronExpression"] == "5 9 * * *"
 
 
 def assert_stale(admin, path):

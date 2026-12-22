@@ -44,6 +44,8 @@ class Error(Exception):
 
 def locked_target(store, kind, key, action):
     conn = store.conn
+    # Keep derived review inputs out of the legacy full-state hash and audit digest.
+    extras = {}
     if kind == "collection":
         store._lock_collection(conn, key)
         value = store.get_collection(key, conn)
@@ -62,19 +64,19 @@ def locked_target(store, kind, key, action):
         if action in ("toggle_schedule", "update_collector_intent", "delete_collector") and not value.get("schedule"):
             row = conn.execute("SELECT data FROM collector_schedules WHERE collector_id=?", (key,)).fetchone()
             if row:
-                value["schedule"] = store._decode(row)
+                extras["schedule"] = store._decode(row)
         if action == "delete_collector":
-            value["plan"] = lifecycle_plan(store, key, conn)
-            value["sinkIds"] = [
+            extras["plan"] = lifecycle_plan(store, key, conn)
+            extras["sinkIds"] = [
                 row["id"] for row in conn.execute("SELECT id FROM sinks WHERE collector_id=? ORDER BY id", (key,)).fetchall()
             ]
-    return value, revision
+    return value, revision, extras
 
 
-def target_digest(action: Action, target: dict) -> str:
+def target_digest(action: Action, target: dict, extras: dict) -> str:
     """Bind approvals to reviewed inputs, independent of collection activity."""
+    schedule = target.get("schedule") or extras.get("schedule") or {}
     if action == "toggle_schedule":
-        schedule = target.get("schedule") or {}
         snapshot = {key: target.get(key) for key in ("status", "activeRuleVersion", "activeCollectionPolicyId")}
         snapshot["schedule"] = {key: schedule.get(key) for key in ("id", "revision", *DEFAULT_COLLECTOR_SCHEDULE)}
     elif action == "publish_rule":
@@ -86,21 +88,21 @@ def target_digest(action: Action, target: dict) -> str:
         snapshot = {key: target.get(key) for key in (
             "name", "sourceUrl", "collectionId", "status", "activeRuleVersion", "collectionVersion", "pendingCollectionVersion",
         )}
-        snapshot["scheduleEnabled"] = (target.get("schedule") or {}).get("enabled")
+        snapshot["scheduleEnabled"] = schedule.get("enabled")
         if action == "update_collector_intent":
             snapshot.update({key: target.get(key) for key in ("intent", "sourceHost", "candidate")})
         else:
-            snapshot.update(lifecycle=target.get("lifecycle"), hasHistory=bool(target["plan"]["hasHistory"]), sinkIds=target["sinkIds"])
+            snapshot.update(lifecycle=target.get("lifecycle"), hasHistory=bool(extras["plan"]["hasHistory"]), sinkIds=extras["sinkIds"])
     else:
         # Collection deletion and delivery replay still require the full reviewed state.
         snapshot = target
     return "v2:" + payload_hash({"id": target["id"], "action": action, "snapshot": snapshot})
 
 
-def matches_target(action: Action, target: dict, stored: str) -> bool:
+def matches_target(action: Action, target: dict, extras: dict, stored: str) -> bool:
     # Unversioned pending proposals contain only the original full-state hash.
     # They can be approved only when that exact reviewed state still exists.
-    return stored == (target_digest(action, target) if stored.startswith("v2:") else payload_hash(target))
+    return stored == (target_digest(action, target, extras) if stored.startswith("v2:") else payload_hash(target))
 
 
 def validate(spec):
@@ -203,20 +205,18 @@ def create(store, spec, actor, audit, idempotency_key=None):
         if idempotency_key and (previous := scoped.idempotency_replay(scope, idempotency_key, body)):
             return fetch(store, conn, previous[1]["id"])
         try:
-            target, rev = locked_target(scoped, spec.targetType, spec.targetId, spec.action)
+            target, rev, extras = locked_target(scoped, spec.targetType, spec.targetId, spec.action)
         except ValueError as exc:
             raise Error("TARGET_NOT_FOUND", 404) from exc
         if rev != spec.expectedRevision:
             raise Error("REVISION_CONFLICT")
-        before = summary(target)
+        before = {**summary(target), **extras}
         if spec.action == "publish_rule":
             candidate = target.get("candidate") or {}
             fields = candidate.get("fields", [])
             if set(spec.payload["reviewDecisions"]) != {field["key"] for field in fields}:
                 raise Error("REVIEW_DECISION_INVALID", 422)
             before.update(fields=fields, candidateDigest=payload_hash(candidate))
-        if spec.action == "delete_collector":
-            before.update(plan=target["plan"], sinkIds=target["sinkIds"])
         impact = {"before": before, "proposed": spec.impactSummary, "requiresAdmin": spec.action != "publish_rule"}
         proposer = {"type": actor.get("actorType", "user"), "id": actor["id"], "name": actor.get("displayName") or actor["id"]}
         event = store._append_audit_event(
@@ -243,7 +243,7 @@ def create(store, spec, actor, audit, idempotency_key=None):
                 spec.targetId,
                 spec.action,
                 rev,
-                target_digest(spec.action, target),
+                target_digest(spec.action, target, extras),
                 encode(spec.payload),
                 payload_hash(spec.payload),
                 encode(impact),
@@ -262,19 +262,19 @@ def create(store, spec, actor, audit, idempotency_key=None):
         return fetch(store, conn, key)
 
 
-def execute(store, p, target, audit, publish):
+def execute(store, p, target, extras, audit, publish):
     key, action, body = p["targetId"], p["action"], p["payload"]
     if action == "publish_rule":
         return publish(store, target, body["reviewDecisions"], audit)
     if action == "toggle_schedule":
-        schedule = target.get("schedule") or {}
+        schedule = target.get("schedule") or extras.get("schedule") or {}
         values = {k: schedule.get(k, default) for k, default in DEFAULT_COLLECTOR_SCHEDULE.items()}
         return store.save_schedule(key, {**values, **body}, store.conn)
     if action == "delete_collection":
         store.delete_collection(key, p["expectedRevision"], store.conn)
         return {"id": key, "deleted": True}
     if action == "delete_collector":
-        plan = target["plan"]
+        plan = extras["plan"]
         return lifecycle_command(store, key, {"action": "delete", "planDigest": plan["planDigest"]}, p["id"], audit)[1]
     if action == "update_collector_intent":
         normalized = {k: target[k] for k in ("name", "sourceUrl", "sourceHost")}
@@ -318,12 +318,12 @@ def decide(store, key, approve, note, actor, audit, publish):
         if approve:
             kind, target_id, action = p["targetType"], p["targetId"], p["action"]
             try:
-                before, revision = locked_target(scoped, kind, target_id, action)
-                if revision != p["expectedRevision"] or not matches_target(action, before, row["target_digest"]):
+                before, revision, extras = locked_target(scoped, kind, target_id, action)
+                if revision != p["expectedRevision"] or not matches_target(action, before, extras, row["target_digest"]):
                     raise Error("REVISION_CONFLICT")
                 if p["expiresAt"] <= utc_now():
                     raise Error("PROPOSAL_NOT_PENDING")
-                after = execute(scoped, p, before, {**audit, "details": details}, publish)
+                after = execute(scoped, p, before, extras, {**audit, "details": details}, publish)
             except (ValueError, KeyError, IntegrityError) as exc:
                 raise Error("PROPOSAL_CONFLICT") from exc
         event = store._append_audit_event(
