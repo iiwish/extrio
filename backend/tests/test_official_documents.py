@@ -10,6 +10,7 @@ import pytest
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from extrio.harvest import ARTICLE_LIMIT, ARTICLE_TRUNCATION
 from extrio.official_documents import OfficialDocuments, profile_hosts, validate_resolution
 from extrio.pdf_document import extract
 from extrio.source_network import SourceNetwork, SourceNetworkError
@@ -351,3 +352,37 @@ async def test_embedded_pdf_body_preserves_all_pages_and_documents(public_dns):
     assert result["resolution"]["kind"] == "embedded_pdf_text"
     assert result["content"].splitlines() == [extract(pdf_bytes())["text"]] * 3
     assert [d["pages"] for d in result["resolution"]["documents"][1:]] == [2, 1]
+
+
+def test_known_pdf_footer_is_excluded_but_counts_toward_total_pages(monkeypatch):
+    from pypdf import PageObject
+
+    body = "Public notice. " * 20
+    footer = "主办单位：中华人民共和国财政部国库司 网站标识码：bm14000002 版权所有"
+    writer = PdfWriter()
+    for _ in range(2):
+        writer.add_blank_page(width=500, height=500)
+    stream = io.BytesIO()
+    writer.write(stream)
+    texts = iter([body, footer, body, footer])
+    monkeypatch.setattr(PageObject, "extract_text", lambda self, **kwargs: next(texts))
+    assert extract(stream.getvalue(), allow_footer=True) == {
+        "pages": 2, "text": body.strip(), "footerPages": [2], "extraction": "text_layer",
+    }
+    assert extract(stream.getvalue())["text"] == body.strip() + "\n" + footer
+
+
+async def test_two_pdf_bodies_share_one_sanitized_article_limit(public_dns, monkeypatch):
+    landing = f'<div class="ctitle"><h1>{TITLE}</h1><div class="info"><i>2026-10-15</i></div></div>'
+    landing += '<div class="ccontent"><iframe src="/1.pdf"></iframe><embed src="/2.pdf"></div>'
+    host = "ztb.xmu.edu.cn"
+    r, _, _ = resolver(XMU, {(host, "/notice"): (200, {}, landing),
+                             (host, "/1.pdf"): (200, {}, b"%PDF-1"), (host, "/2.pdf"): (200, {}, b"%PDF-2")})
+    pdfs = [{"pages": 1, "extraction": "text_layer", "text": text} for text in ("甲\x00" * 80_000, "乙" * 180_000)]
+    monkeypatch.setattr(r, "pdf", AsyncMock(side_effect=pdfs))
+    result = json.loads(await r.resolve({"detailUrl": f"https://{host}/notice", "listTitle": TITLE}, 1))
+    assert result["resolution"]["kind"] == "embedded_pdf_text"
+    assert len(result["resolution"]["documents"]) == 3
+    assert len(result["content"]) == ARTICLE_LIMIT
+    assert result["content"].startswith("甲" * 80_000 + "\n乙")
+    assert result["content"].endswith(ARTICLE_TRUNCATION)

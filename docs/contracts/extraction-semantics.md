@@ -8,7 +8,7 @@
 | 状态 | `Ready_For_User_Review` |
 | 适用规则 | `extrio.gather.v1` |
 | 权威来源 | [`../SSOT.md`](../SSOT.md) 中的 `INV-001`、`INV-002`、`INV-003` |
-| 最后更新 | `2026-09-03` |
+| 最后更新 | `2026-12-22` |
 | 审批责任 | 技术负责人 |
 
 ## 2. 目标
@@ -37,7 +37,11 @@ v0.2 只支持标量字段提取。数组和嵌套对象可以通过 `valueType=
 
 ### 3.3 官方文档派生输入
 
-签名的 `official_notice_v1` 输入为 `extrio.official-document.v1` JSON envelope，包含详情标题、发布日期、纯文本正文及独立 resolution 来源证据，不将结构化项目字段序列化为公告正文。HTML 正文取发布者正文节点；精确官方原文须核验项目、阶段和日期。PDF 以独立进程解析，限制 5MB、40 页、20 秒 CPU、25 秒墙钟及内存；任一图片页缺少充分文本层即拒收，不执行 OCR 或 PDF 动作。EPS 正文为公开数据与发布者模板的可见渲染文本，技术谱系明确为派生结果而非原始 DOM。原始响应和派生快照分别保留；resolution 错误强制拒收，即使字段 selector 返回非空也不能变为 accepted。冻结业务输出的五字段与身份键保持不变。
+签名的 `official_notice_v1` 输入为 `extrio.official-document.v1` JSON envelope，包含详情标题、发布日期、纯文本正文及独立 resolution 来源证据，不将结构化项目字段序列化为公告正文。HTML 正文取发布者正文节点；精确官方原文须核验项目、阶段和日期。PDF 以独立进程解析，限制 5MB、40 页、20 秒 CPU、25 秒墙钟及内存；任一图片页缺少充分文本层即拒收，不执行 OCR 或 PDF 动作。EPS 正文为公开数据与发布者模板的可见渲染文本，技术谱系明确为派生结果而非原始 DOM。原始响应和派生快照分别保留；resolution 错误强制拒收，即使字段 selector 返回非空也不能变为 accepted。
+
+采购标讯模板 `tender_notices_v1` 输出六个字段。公告标题 `title`、发布时间 `publishedAt`、详情链接 `sourceUrl` 和公告正文 `content` 必填，采购人 `buyer` 和预算金额 `budget` 可空。身份键由 `title` 和 `sourceUrl` 组成，变更指纹包括 `title` 和 `content`。历史记录遵循各自冻结的 CollectionVersion。
+
+每条结构化正文去除 U+0000 和首尾空白，最多保留 200,000 个 Unicode 码点，超限时末尾包含换行及 `…[正文已截断]`。多个 PDF 按文档和页序合并，共用一次长度限制。经规则允许且识别为已知页脚的末页只计入总页数及 `footerPages`，不写入正文。变更检测比较完整落盘值，`changeSummary` 对超过 300 个字符的字段值仅保存前 160 个字符、长度与 SHA-256。
 
 ## 4. Selector 方言
 
@@ -73,10 +77,14 @@ v0.2 只支持标量字段提取。数组和嵌套对象可以通过 `valueType=
 
 - `required=true` 时，0 个匹配按 onError 处理，且 onError 只能是 `reject_item` 或 `fail_run`。
 - `required=false` 时，0 个匹配产生 null；运行时再按 onError 和 normalizedItemSchema 判断是否合法。
-- `::text` 返回节点及后代的 text content，不插入实现特有分隔符。
+- 普通字段的 `::text` 返回节点及后代的文本。字符串正文 `content` 和 `body` 使用下述正文提取规则。
 - `::html` 返回按 8.7 节生成的 Extrio canonical HTML；属性顺序不参与业务比较。
 - `::attr(name)` 在属性不存在时视为 0 个值，空属性值仍是合法空字符串。
 - JSONPath 返回单个 JSON value；多个结果遵循 multipleMatchPolicy。
+
+### 5.1 正文文本
+
+字符串正文的 CSS `::text`、`::html` 以及带 `strip_html` 的 JSONPath 使用同一只读遍历。保留 `form` 内的正文，跳过表单控件、脚本、样式、隐藏节点、导航、页眉页脚、侧栏和嵌入对象。行内文字按原顺序拼接。段落、标题、列表项、表格行等块级边界和 `br` 用换行符 `\n` 分隔，同一行的表格单元格用制表符 `\t` 分隔。合并单元格内的连续空白并略去空行，正文的 `collapse_whitespace` 保留这些结构分隔符。未指定 `strip_html` 的 JSON 字符串按原文读取。
 
 ## 6. 缺失、null 与空值
 

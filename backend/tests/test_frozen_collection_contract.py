@@ -315,7 +315,7 @@ def test_generic_article_preserves_paragraphs_and_other_field_evidence():
     fields = {"content": {"selector": "css:article::text", "transforms": ["collapse_whitespace"]},
               "other": {"selector": "css:footer::text"}}
     result = contract_field_values(html, "https://example.org", fields)
-    assert result == {"content": "项目名称：设备\n采购时间\n周三\n预算 五万元", "other": "页脚"}
+    assert result == {"content": "项目名称：设备\n采购时间\n周三\n预算\t五万元", "other": "页脚"}
 
 
 def test_model_body_binding_must_use_detail_and_not_list_teaser():

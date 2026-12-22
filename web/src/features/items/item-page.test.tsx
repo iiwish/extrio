@@ -62,6 +62,20 @@ describe('ItemPage information architecture', () => {
     expect(screen.getByRole('link', { name: /查看运行记录/ })).toBeInTheDocument()
     expect(screen.queryAllByRole('link').some(link => link.getAttribute('href')?.startsWith('/collectors/'))).toBe(false)
   })
+  it('keeps long plain text readable and bounds legacy revision values', async () => {
+    const content = '联系 <user@example.com>，禁用 <script> 标签。' + '文'.repeat(199_950) + '正文结尾'
+    const changeSummary = [{ field: 'content', before: '旧' + content, after: '新' + content }]
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ...item, content, changeSummary }))))
+    renderPage()
+    await screen.findByRole('heading', { level: 1 })
+    expect(document.querySelector('.item-body-reading p')?.textContent).toBe(content)
+    expect(screen.queryByRole('button', { name: 'HTML' })).toBeNull()
+    await userEvent.click(screen.getByRole('tab', { name: /版本与观察/ }))
+    for (const side of ['before', 'after'] as const) {
+      const diff = document.querySelector('.diff-' + side)?.textContent
+      expect(diff?.slice(2)).toBe(changeSummary[0][side].slice(0, 300) + '…')
+    }
+  })
   it('reads HTML as inert text and offers literal source without mounting HTML', async () => {
     const content = '<article><p>采购正文</p><script>window.attacked = true</script><img src="https://example.com/tracker.png"><p hidden>不可见</p></article>'
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({...item,content}), {headers:{'Content-Type':'application/json'}})))

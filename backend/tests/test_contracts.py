@@ -1,9 +1,15 @@
+import json
 from pathlib import Path
+from time import perf_counter
 
+from bs4 import BeautifulSoup
 from jsonschema import Draft202012Validator
 
 from extrio.contracts import ContractBundle
 from extrio.harvest import (
+    ARTICLE_LIMIT,
+    ARTICLE_TRUNCATION,
+    article_text,
     build_candidate,
     build_candidate_from_plan,
     build_gather_spec,
@@ -395,3 +401,74 @@ def test_compiles_procurement_table_with_header_inside_tbody() -> None:
     assert item["title"] == list_title
     assert item["publishedAt"] == "2026-08-27"
     assert "物业综合服务" in item["content"]
+
+
+def test_article_large_sibling_list_is_read_only_and_subsecond():
+    html = '<p class="notice-paragraph" data-kind="public-notice">公告正文</p>' * 15_000
+    soup = BeautifulSoup(html, "html.parser")
+    start = perf_counter()
+    text = article_text(soup)
+    elapsed = perf_counter() - start
+    assert elapsed < 1, f"15,000 paragraphs took {elapsed:.3f}s"
+    assert text == "\n".join(["公告正文"] * 15_000)
+    assert len(soup.contents) == 15_000
+    assert soup.p.get_text() == "公告正文"
+
+
+def test_article_keeps_server_form_content_and_skips_noise_without_altering_evidence():
+    soup = BeautifulSoup("""
+        <form runat="server"><header>页眉</header><div class="notice">公告正文</div>
+        <input value="搜索"><select><option>选项</option></select><button>提交</button>
+        <textarea>留言</textarea><svg>图标</svg><iframe>外链</iframe><!-- 备注 -->
+        <div aria-hidden="true">隐藏</div><aside>侧栏</aside></form>
+    """, "html.parser")
+    evidence = str(soup)
+    assert article_text(soup.form) == "公告正文"
+    assert article_text(soup) == "公告正文"
+    assert str(soup) == evidence
+
+
+def test_json_article_strip_html_preserves_blocks_and_cells():
+    fields = {"body": {"selector": "jsonpath:$.notice", "transforms": ["strip_html", "collapse_whitespace"]}}
+    notice = "<form><p>公\x00告</p><nav>导航</nav><table><tr><th>预算</th>\n   <td>100</td></tr></table></form>"
+    assert contract_field_values(json.dumps({"notice": notice}), "", fields) == {"body": "公告\n预算\t100"}
+
+
+def test_article_removes_nul_before_applying_total_limit_to_html_and_json():
+    exact = "文" * ARTICLE_LIMIT
+    assert article_text(BeautifulSoup(f"<p>\x00{exact}</p>", "html.parser")) == exact
+    text = "首\x00段" + exact
+    expected = "首段" + exact[:ARTICLE_LIMIT - len(ARTICLE_TRUNCATION) - 2] + ARTICLE_TRUNCATION
+    assert article_text(BeautifulSoup(f"<div>{text}</div>", "html.parser")) == expected
+    fields = {"content": {"selector": "jsonpath:$.content"}}
+    assert contract_field_values(json.dumps({"content": text}), "", fields)["content"] == expected
+
+
+def test_notice_content_heuristic_generates_a_required_fingerprinted_detail_field():
+    contracts = ContractBundle(ROOT / "docs/contracts")
+    listing = '<ul class="notice-list"><li><a class="notice-title" href="/1">招标</a></li></ul>'
+    detail = '<form><div class="notice-content"><p>第一段</p><p>第二段</p></div></form>'
+    candidate = build_candidate(collector(), contracts, listing, [("https://example.com/1", detail)])
+    spec = candidate["gatherSpec"]
+    contracts.validate_gather_spec(spec)
+    field = spec["collect"]["detail"]["fields"]["content"]
+    assert field["selector"] == "css:.notice-content::text" and field["required"]
+    assert "content" in spec["contract"]["fingerprintFields"]
+    assert next(f for f in candidate["fields"] if f["key"] == "content")["sample"] == "第一段\n第二段"
+    plain = build_candidate(collector(), contracts, listing, [("https://example.com/1", "<h1>招标</h1>")])
+    assert "content" not in plain["gatherSpec"]["collect"]["detail"]["fields"]
+
+
+def test_item_bounds_list_and_legacy_body_sources():
+    text = "首\x00段" + "文" * ARTICLE_LIMIT
+    run = {"id": "run_test", "ruleVersion": "candidate"}
+    spec = {"sourceRevisionRef": {"sourceRevisionId": "revision_test"},
+            "collect": {"list": {}, "detail": {"fields": {"description": {"selector": "css:p::text"}}}}}
+    source = {**collector(), "candidate": {"gatherSpec": spec}}
+    for record in ({}, {"content": text}):
+        item = make_item(source, run, source["sourceUrl"], f"<p>{text}</p>", 1, source_record=record)
+        assert len(item["content"]) == ARTICLE_LIMIT
+        assert item["content"].startswith("首段")
+        assert item["content"].endswith(ARTICLE_TRUNCATION)
+        if record:
+            assert item["extractedData"]["content"] == item["content"]

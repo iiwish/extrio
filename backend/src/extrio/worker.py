@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import hashlib
 import logging
 import signal
 import threading
@@ -42,7 +43,11 @@ def _revision_values(item: dict[str, Any], fingerprint_fields: list[str] | None 
 
 
 def _change_value(value: Any) -> str:
-    return value if isinstance(value, str) else canonical_bytes(value).decode("utf-8")
+    text = value if isinstance(value, str) else canonical_bytes(value).decode("utf-8")
+    if len(text) <= 300:
+        return text
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return f"{text[:160]}… [{len(text)} · sha256:{digest}]"
 
 
 def classify_items(

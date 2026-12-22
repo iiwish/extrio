@@ -1,3 +1,4 @@
+import hashlib
 import time
 from pathlib import Path
 
@@ -510,3 +511,19 @@ async def test_run_finalization_pauses_schedule_after_three_failed_runs(tmp_path
             assert paused["schedule"]["cronExpression"] == DEFAULT_COLLECTOR_SCHEDULE["cronExpression"]
     finally:
         app_module.store = original
+
+
+def test_long_fingerprint_changes_compare_the_full_value_but_store_only_bounded_summaries():
+    prefix = "文" * 199_999
+    previous = {**accepted_item(run_id="before"), "extractedData": {"content": prefix + "甲"}}
+    current = {**accepted_item(run_id="after"), "extractedData": {"content": prefix + "乙"}}
+    assert classify_items([current], [previous], "collector_demo", ["content"])["updatedItems"] == 1
+    change, = current["changeSummary"]
+    assert change["field"] == "content"
+    for side, item in [("before", previous), ("after", current)]:
+        value = item["extractedData"]["content"]
+        assert len(value) == 200_000
+        assert len(change[side]) <= 300
+        assert "200000" in change[side]
+        assert hashlib.sha256(value.encode()).hexdigest() in change[side]
+    assert change["before"] != change["after"]

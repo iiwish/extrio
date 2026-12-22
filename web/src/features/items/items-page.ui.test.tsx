@@ -50,6 +50,16 @@ describe('ItemsPage operational list', () => {
     expect(sourceContext.split(seedRuns[0].items[0].sourceHost)).toHaveLength(2)
   })
 
+  it('previews long plain notices without interpreting email addresses or literal tags', async () => {
+    const content = '联系 <user@example.com>，禁用 <script> 标签。' + '文'.repeat(199_950)
+    const items = seedRuns[0].items.map(item => ({ ...item, content }))
+    vi.stubGlobal('fetch', vi.fn(async () => json({ items, page: { nextCursor: null } })))
+    renderPage()
+    const previews = await screen.findAllByText(content.slice(0, 120) + '…')
+    expect(previews).toHaveLength(items.length)
+    expect(document.querySelector('.item-list-row script')).toBeNull()
+  })
+
   it('shows a bounded, inert preview without truncating stored text', async () => {
     const item = { ...seedRuns[0].items[0], content: '<script>unsafe()</script><p>采购范围</p><p>' + '设备'.repeat(100) + '</p>' }
     vi.stubGlobal('fetch', vi.fn(async () => json({ items: [item], page: { nextCursor: null } })))

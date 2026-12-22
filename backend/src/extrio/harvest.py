@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, CData, NavigableString, Tag
+from bs4.element import PageElement
 from jsonpath_ng.ext import parse as parse_jsonpath
 
 from extrio.contracts import ContractBundle, sha256_digest
@@ -99,26 +100,61 @@ def selector_value(node: BeautifulSoup | Tag, selector: str, base_url: str) -> s
     return selected.get_text(" ", strip=True)
 
 
+ARTICLE_LIMIT = 200_000
+ARTICLE_TRUNCATION = "\n…[正文已截断]"
+_ARTICLE_SKIP = {
+    "script", "style", "noscript", "template", "svg", "nav", "header", "footer", "aside", "iframe", "object", "embed",
+    "input", "select", "button", "textarea", "option", "datalist", "optgroup",
+}
+_ARTICLE_SKIP_CLASSES = {"breadcrumb", "pagination", "footer", "nav", "navbar"}
+_ARTICLE_BLOCKS = {"br", "p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "pre", "blockquote"}
+_HIDDEN_STYLE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.I)
+
+
+def bounded_article(text: str) -> str:
+    text = text.replace("\x00", "").strip()
+    if len(text) <= ARTICLE_LIMIT:
+        return text
+    return text[:ARTICLE_LIMIT - len(ARTICLE_TRUNCATION)] + ARTICLE_TRUNCATION
+
+
 def article_text(node: Tag | None) -> str:
-    """Read a selected article without mutating evidence used by other selectors."""
-    if node is None or node.name in {"nav", "footer", "script", "style", "aside", "template"}:
+    """Walk the evidence tree once, skipping noise subtrees without editing siblings."""
+    if node is None:
         return ""
-    article = copy.deepcopy(node)
-    for child in article.select(
-        "script,style,noscript,template,nav,footer,aside,form,button,iframe,object,embed,"
-        "[hidden],[aria-hidden=true],[role=navigation],[role=contentinfo],.breadcrumb,.pagination,.footer,.nav,.navbar"
-    ):
-        child.decompose()
-    for child in reversed(article.select("[style]")):
-        if re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", child.get("style", ""), re.I):
-            child.decompose()
-    for block in article.select("br,p,div,section,article,h1,h2,h3,h4,h5,h6,li,tr,pre,blockquote"):
-        block.insert_before("\n")
-        block.insert_after("\n")
-    for cell in article.select("td,th"):
-        cell.insert_after(" ")
-    lines = (" ".join(line.split()) for line in article.get_text().splitlines())
-    return "\n".join(line for line in lines if line)
+    parts: list[str] = []
+    # Plain strings on the stack are closing separators, distinct from BS4 text nodes.
+    stack: list[PageElement | str] = [node]
+    while stack:
+        current = stack.pop()
+        if type(current) is str:
+            parts.append(current)
+            continue
+        if not isinstance(current, Tag):
+            if type(current) in (NavigableString, CData):
+                # Indentation between cells must not split a row into separate lines.
+                if current.parent and current.parent.name == "tr" and not current.strip():
+                    continue
+                parts.append(current.replace("\t", " "))
+            continue
+        attrs = current.attrs
+        if (
+            current.name in _ARTICLE_SKIP or "hidden" in attrs or attrs.get("aria-hidden") == "true"
+            or attrs.get("role") in ("navigation", "contentinfo")
+            or not _ARTICLE_SKIP_CLASSES.isdisjoint(attrs.get("class", ()))
+            or _HIDDEN_STYLE.search(attrs.get("style", ""))
+        ):
+            continue
+        if current.name in _ARTICLE_BLOCKS:
+            parts.append("\n")
+            stack.append("\n")
+        elif current.name in ("td", "th"):
+            stack.append("\t")
+        stack.extend(reversed(current.contents))
+
+    lines = ("\t".join(" ".join(cell.split()) for cell in line.split("\t")).strip()
+             for line in "".join(parts).splitlines())
+    return bounded_article("\n".join(line for line in lines if line))
 
 
 def selector_values(node: BeautifulSoup | Tag, selector: str, base_url: str, *, article=False) -> list[str]:
@@ -242,6 +278,8 @@ def contract_field_values(html: str, source_url: str, field_specs: dict[str, Any
             transforms = [t for t in transforms if t not in ("collapse_whitespace", "strip_html")]
             value = value.strip()
         value = _apply_transforms(value, transforms, source_url)
+        if article and isinstance(value, str):
+            value = bounded_article(value)
         if value is None:
             # regex_extract found no match: required fields surface as missing
             # through the normal onError quality gate, optional fields yield null.
@@ -829,6 +867,8 @@ def make_item(
     values = contract_field_values(html, source_url, field_specs)
     bindings = gather_spec.get("contract", {}).get("fieldBindings", {})
     extracted_data = _merge_stage_fields(source_record or {}, values, bindings) if "detail" in collect else dict(values)
+    if source_record and "content" in source_record and isinstance(extracted_data.get("content"), str):
+        extracted_data["content"] = bounded_article(extracted_data["content"])
     frozen_schema = (
         gather_spec.get("contract", {}).get("normalizedItemSchema", {})
         if gather_spec.get("collectionVersionRef", {}).get("collectionVersionId", "").startswith("colver_")
@@ -917,6 +957,9 @@ def make_item(
         or "未提取标题"
     )
     list_title = list_title or title
+    if not isinstance(content, str):
+        fallback = bound_value("content") or values.get("body") or values.get("description") or values.get("contentHtml")
+        content = bounded_article(fallback) if isinstance(fallback, str) else ""
     return {
         "id": item_id,
         "collectorId": collector["id"],
@@ -928,13 +971,7 @@ def make_item(
         "region": values.get("region") or "未标注",
         "publishedAt": bound_value("publishedAt") or values.get("publishedAt") or bound_value("listPublishedAt") or "字段缺失",
         "budget": str(values.get("budget") or values.get("amount") or "不适用"),
-        "content": content if isinstance(content, str) else (
-            bound_value("content")
-            or values.get("body")
-            or values.get("description")
-            or values.get("contentHtml")
-            or ""
-        ),
+        "content": content,
         "extractedData": extracted_data,
         "sourceUrl": source_url,
         "decision": decision,

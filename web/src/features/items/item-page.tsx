@@ -18,7 +18,7 @@ import '@/features/runs/run-detail.css'
 import './item-detail.css'
 import { QueryError } from '@/components/query-error'
 import { useWorkspaceLink, useWorkspaceSection } from '@/lib/workspace-navigation'
-import { publishedTimeLabel, readableContent } from '@/lib/content-presentation'
+import { boundedPreview, publishedTimeLabel, readableContent } from '@/lib/content-presentation'
 
 export function ItemPage() {
   const { t } = useTranslation('items')
@@ -98,7 +98,7 @@ export function ItemPage() {
           <TabsContent value="revisions" className="run-tab-panel item-tab-panel">
             <DetailPanel className="run-detail-section">
               <header><div><h2>{t('detail.revisionTitle')}</h2><p>{revisionLabel} · {item.changeType ? changeTypeLabel(item.changeType, t) : t('detail.noPublishableVersion')}</p></div><Badge variant="outline">{t('detail.changeCount', { count: item.changeSummary.length })}</Badge></header>
-              {item.changeSummary.length > 0 ? <div className="revision-diff item-revision-diff">{item.changeSummary.map((change) => <div key={change.field}><code>{change.field}</code><span className="diff-before">− {change.before}</span><ArrowRight /><span className="diff-after">+ {change.after}</span></div>)}</div> : <div className="revision-empty"><GitCompareArrows /><div><strong>{item.revision === null ? t('detail.revisionNotGenerated') : t('detail.firstRevision')}</strong><p>{item.revision === null ? t('detail.revisionRejectedDetail') : t('detail.firstRevisionDetail')}</p></div></div>}
+              {item.changeSummary.length > 0 ? <div className="revision-diff item-revision-diff">{item.changeSummary.map((change) => <div key={change.field}><code>{change.field}</code><span className="diff-before">− {boundedPreview(change.before, 300)}</span><ArrowRight /><span className="diff-after">+ {boundedPreview(change.after, 300)}</span></div>)}</div> : <div className="revision-empty"><GitCompareArrows /><div><strong>{item.revision === null ? t('detail.revisionNotGenerated') : t('detail.firstRevision')}</strong><p>{item.revision === null ? t('detail.revisionRejectedDetail') : t('detail.firstRevisionDetail')}</p></div></div>}
             </DetailPanel>
 
             <DetailPanel className="run-detail-section">

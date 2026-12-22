@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, UnicodeDammit
 
-from extrio.harvest import article_text, selector_value, titles_consistent
+from extrio.harvest import article_text, bounded_article, selector_value, titles_consistent
 from extrio.source_network import SourceNetworkError
 
 RESOLUTION = "official_notice_v1"
@@ -250,7 +250,8 @@ class OfficialDocuments:
                         resolution["kind"] = "publisher_html"
                     else:
                         raise ValueError("missing_or_unsupported_notice_body")
-            if not value["title"] or not value["publishedAt"] or len(value["content"].strip()) < 60:
+            value["content"] = bounded_article(value["content"])
+            if not value["title"] or not value["publishedAt"] or len(value["content"]) < 60:
                 raise ValueError("incomplete_official_document")
             if not titles_consistent(value["title"], list_title) and not resolved_title_matches(url, value, record):
                 raise ValueError("publisher_list_detail_identity_mismatch")
