@@ -408,6 +408,7 @@ def test_initialize_records_baseline_migration_and_replays_idempotently(tmp_path
         "016_agent_proposals",
         "017_storage_sinks",
         "018_agent_token_governance",
+        "019_access_profiles",
     ]
 
 

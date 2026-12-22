@@ -159,6 +159,21 @@
       }
     },
     "accessProfileRef": {
+      "oneOf": [
+        {"$ref": "#/$defs/legacyAccessProfileRef"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profileId", "version", "shapeDigest"],
+          "properties": {
+            "profileId": {"$ref": "#/$defs/id"},
+            "version": {"type": "integer", "minimum": 1},
+            "shapeDigest": {"$ref": "#/$defs/digest"}
+          }
+        }
+      ]
+    },
+    "legacyAccessProfileRef": {
       "type": "object",
       "additionalProperties": false,
       "required": ["accessProfileId", "accessProfileVersionId"],
@@ -415,7 +430,7 @@
       "maxProperties": 32,
       "propertyNames": {
         "type": "string",
-        "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~-]+$"
+        "pattern": "^[Aa][Cc][Cc][Ee][Pp][Tt](-[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee])?$"
       },
       "additionalProperties": {"type": "string", "maxLength": 4096}
     },

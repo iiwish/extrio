@@ -254,6 +254,7 @@
     "partially_succeeded": "部分成功",
     "failed": "失败",
     "cancelled": "已取消",
+    "auth_expired": "来源凭据已失效",
     "timed_out": "已超时",
     "accepted": "已接收",
     "rejected": "已拒绝"

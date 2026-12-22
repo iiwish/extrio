@@ -9,10 +9,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
+from extrio import access_profiles as profiles
 from extrio.collector_lifecycle import LifecycleError, require_active
 from extrio.config import get_settings
 from extrio.contracts import ContractBundle
-from extrio.credentials import CredentialCipher
+from extrio.credentials import CredentialCipher, validate_stored_credentials
 from extrio.delivery import OUTCOME_DELIVERED, WebhookDispatcher
 from extrio.explorer import SourceExplorer
 from extrio.instance_guard import instance_lock
@@ -318,6 +319,11 @@ class Worker:
                 if isinstance(self.explorer, SourceExplorer)
                 else {}
             )
+            if ref := profiles.collector_ref(collector):
+                compilation_context["accessProfileRef"] = ref
+                evidence_options["credentials"] = await _in_thread(
+                    profiles.provider, self.store, self.cipher, ref, collector["sourceUrl"], ai=True
+                )
             result = await asyncio.wait_for(
                 self.explorer.explore(
                     compilation_context,
@@ -338,10 +344,15 @@ class Worker:
             collector, run, budget = await _in_thread(self._prepare_run, job, collector)
             try:
                 runtime_run = {**run, **({'retryRecords': job['payload']['retryRecords']} if 'retryRecords' in job['payload'] else {})}
-                result = await asyncio.wait_for(self.runtime.run(collector, runtime_run, progress),
+                options = {}
+                if ref := run.get("accessProfileRef"):
+                    options["credentials"] = await _in_thread(profiles.provider, self.store, self.cipher, ref, collector["sourceUrl"])
+                result = await asyncio.wait_for(self.runtime.run(collector, runtime_run, progress, **options),
                                                 timeout=budget.get("maxDurationSeconds", 300))
             except TimeoutError as exc:
                 raise JobTimedOut("run duration budget exhausted") from exc
+            if options and options["credentials"].redacted:
+                run["redacted"] = True
             await _in_thread(self._commit_run, job, collector, run, result, finalizing)
             return
         raise RuntimeError(f"Unknown job kind: {job['kind']}")
@@ -425,6 +436,8 @@ class Worker:
         )
         if any(verified[key] != integrity[key] for key in ("attestationId", "ruleDigest", "keyId", "trustRevision")):
             raise IntegrityError("run integrity context changed after command acceptance")
+        if run.get("accessProfileRef") != rule_version["gatherSpec"]["sourceContext"].get("accessProfileRef"):
+            raise IntegrityError("access profile binding changed")
         policy = self.store.get_collection_policy(job["payload"].get("policyVersionId", ""))
         if not policy or policy.get("digest") != job["payload"].get("policyDigest"):
             raise IntegrityError("run collection policy context changed after command acceptance")
@@ -684,7 +697,9 @@ class Worker:
             "pointer": None,
             "details": {"jobKind": job["kind"]},
         }
-        if isinstance(exc, SourceNetworkError):
+        if isinstance(exc, profiles.AuthExpired):
+            error["message"] = "来源鉴权已失效，请管理员更新凭据后重新运行。"
+        elif isinstance(exc, SourceNetworkError):
             error["message"] = "来源网络、授权边界或结构校验失败"
             reason = str(exc)
             if reason == "browser_navigation_timed_out":
@@ -722,6 +737,12 @@ class Worker:
                 elif status == "timed_out":
                     error.update(code="JOB_TIMED_OUT", message="Job duration budget exhausted")
                 finish_resources(self.store, connection, job, error, status=status)
+                if isinstance(exc, profiles.AuthExpired) and not cancelled:
+                    profiles.expire(self.store, connection, exc, job["payload"]["collectorId"])
+                    if run_id := job["payload"].get("runId"):
+                        run = self.store.get_run(run_id, connection)
+                        run.update(status="auth_expired", recoveryAction="请管理员更新来源凭据，验证成功后再开启调度。")
+                        self.store.save_run(run, connection)
                 if isinstance(exc, IntegrityError) and job["payload"].get("runId"):
                     run = self.store.get_run(job["payload"]["runId"], connection)
                     run["integrityStatus"] = "invalid"
@@ -743,6 +764,7 @@ class Worker:
 
     async def _serve_active(self) -> None:
         await _in_thread(self.store.initialize)
+        await _in_thread(validate_stored_credentials, self.store, self.cipher)
         await _in_thread(self.heartbeat.pulse)
         dispatcher = RunDispatcher(self.store, self.contracts, self.settings.tenant_id)
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())

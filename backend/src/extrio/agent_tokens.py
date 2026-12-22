@@ -131,7 +131,7 @@ def rotate(store, identity, spec, audit):
         lock = " FOR UPDATE OF t" if store.dialect.name == "postgresql" else ""
         row = db.conn.execute(
             f"SELECT t.*, {_issuer_active_sql(store)} AS issuer_active FROM agent_tokens t "
-            "JOIN auth_users u ON u.id=t.created_by_user_id WHERE t.id=?" + lock, (identity,),
+            "LEFT JOIN auth_users u ON u.id=t.created_by_user_id WHERE t.id=?" + lock, (identity,),
         ).fetchone()
         if not row:
             return None
@@ -169,7 +169,7 @@ def revoke(store: Store, identity: str, audit: dict):
 def authenticate(store: Store, token: str):
     with store.connect() as conn:
         row = conn.execute(
-            "SELECT t.* FROM agent_tokens t JOIN auth_users u ON u.id=t.created_by_user_id "
+            "SELECT t.* FROM agent_tokens t LEFT JOIN auth_users u ON u.id=t.created_by_user_id "
             f"WHERE t.token_hash=? AND t.revoked_at IS NULL AND {_issuer_active_sql(store)}",
             (session_token_hash(token),),
         ).fetchone()

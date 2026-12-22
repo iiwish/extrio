@@ -177,6 +177,8 @@ Extrio Web 控制台面向数据接入与运营人员，把一个采集需求和
 
 闭环使用一个演示 Tenant、标讯 CollectionVersion、多个 Source 和一个 RuleReviewer 身份。一个需求通过稳定 `collectionId` 与 `collectionName` 共享 CollectionVersion，每个精确列表入口创建独立 Collector 并返回逐项创建或拒绝结果；同域名的不同业务列表保持独立运行、Checkpoint 与故障边界，站点根目录不作为生产入口。Collector 列表通过所属需求列和可搜索需求筛选器支持跨需求运营与需求内查看；文件夹不承担领域归属。用户操作通过符合 `extrio.control-plane.v1` 的 FastAPI 触发持久化状态转换；探索与 Run 返回 `202 Accepted` Operation，独立 Worker 使用 Playwright 或 Crawlee 执行，页面轮询服务端事实并可在刷新后恢复，不使用静态截图或客户端伪造进度。
 
+运行列表和详情将 `auth_expired` 显示为“来源凭据已失效”。详情提示联系管理员更新凭据，手动验证后再开启调度。来源页在最近一次运行鉴权失效时停用规则修复。档案管理使用控制面 API。
+
 Source 输入只接受 HTTP(S)。HTTPS 直接进入正常校验；匿名公共 HTTP 在本地 TenantAdmin 策略允许时显示“风险已标记”并可继续导入。配置 AccessProfile 或凭据的 Source 必须使用 HTTPS。前端提示不得把 HTTP 风险接受描述为主机、DNS、重定向或凭据边界的豁免。
 
 ## 5. 信息架构

@@ -224,16 +224,17 @@ class SourceExplorer:
 
     async def explore(
         self, collector, operation_id, progress, ai_run_id=None, attempt_id=None, *, repair_spec=None, guidance=None,
-        diagnostic=None, prior_evidence=None,
+        diagnostic=None, prior_evidence=None, credentials=None,
     ) -> ExplorationResult:
         if not isinstance(self.model_compiler, ModelRuleCompiler):
             return await self._explore(collector, operation_id, progress, ai_run_id, attempt_id,
-                                       repair_spec=repair_spec, guidance=guidance)
+                                       repair_spec=repair_spec, guidance=guidance, credentials=credentials)
         with self.model_compiler.task_session(report=diagnostic, prior=prior_evidence) as session:
             try:
                 result = await asyncio.wait_for(
                     self._explore(collector, operation_id, progress, ai_run_id, attempt_id,
-                                  repair_spec=repair_spec, guidance=guidance), timeout=session.budget.remaining_seconds())
+                                  repair_spec=repair_spec, guidance=guidance, credentials=credentials),
+                    timeout=session.budget.remaining_seconds())
             except BaseException as exc:
                 session.phase = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
                 session.budget.stop_reason = ("MODEL_CALL_CANCELLED" if isinstance(exc, asyncio.CancelledError)
@@ -257,6 +258,7 @@ class SourceExplorer:
         ai_run_id: str | None = None,
         attempt_id: str | None = None,
         *,
+        credentials=None,
         repair_spec: dict[str, Any] | None = None,
         guidance: str | None = None,
     ) -> ExplorationResult:
@@ -299,7 +301,7 @@ class SourceExplorer:
             profile_hosts(collector['sourceUrl']) if use_documents else archive_hosts or {urlsplit(collector["sourceUrl"]).hostname or ""},
             allow_localhost=get_settings().allow_http_localhost,
             allow_http=self.allow_http(),
-            upgrade_fudan_original=use_documents,
+            upgrade_fudan_original=use_documents, credentials=credentials,
         )
         async with network, RestrictedBrowser(network) as crawler:
             await progress("fetching_list", 10, metrics)

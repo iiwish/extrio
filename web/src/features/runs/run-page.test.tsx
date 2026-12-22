@@ -42,6 +42,15 @@ describe('RunPage information architecture', () => {
     vi.unstubAllGlobals()
   })
 
+  it('directs expired credentials to an administrator and stops polling', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => json(String(input).includes('/collectors/')
+      ? collectorWithPath
+      : { ...seedRuns[0], status: 'auth_expired', operationId: null, items: [] })))
+    renderPage()
+    expect(await screen.findByText('请管理员更新凭据，手动验证采集成功后再开启调度。')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '取消运行' })).not.toBeInTheDocument()
+  })
+
   it('separates coverage continuation from unresolved quality', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => json(String(input).includes('/collectors/')
       ? collectorWithPath

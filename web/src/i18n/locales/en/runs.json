@@ -146,6 +146,7 @@
   },
   "detail": {
     "failure": {
+      "credentials": "The source rejected authentication. Scheduling is paused.",
       "structure": "Source structure does not match the rule",
       "unsupported": "The source requires an unsupported access method",
       "access": "Anonymous access or robots permission denied",
@@ -156,6 +157,7 @@
       "general": "Run incomplete; investigation required"
     },
     "recovery": {
+      "credentials": "Ask an administrator to update the credentials. Verify a manual run before resuming the schedule.",
       "structure": "Check the entry URL and field selectors. Generate a repair candidate and review it before publishing.",
       "unsupported": "Only anonymous GET is supported. Confirm public access without bypassing login or CAPTCHA.",
       "access": "Check source authorization and robots rules. Keep collection paused until access is permitted.",

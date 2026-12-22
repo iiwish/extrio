@@ -331,7 +331,7 @@ function CollectorWorkspace() {
   const runPending = run.isPending || persistedRunPending
   const hasPendingDecision = candidate?.fields.some((field) => (reviewDecisions[field.key] ?? 'pending') === 'pending') ?? true
   const pendingDecisionCount = candidate?.fields.filter((field) => (reviewDecisions[field.key] ?? 'pending') === 'pending').length ?? 0
-  const repairable = Boolean(collector.candidate?.gatherSpec || collector.activeRuleVersion)
+  const repairable = latestRun?.status !== 'auth_expired' && Boolean(collector.candidate?.gatherSpec || collector.activeRuleVersion)
   const repairErrorMessage = repair.error instanceof ApiRequestError && repair.error.code === 'REPAIR_NOT_APPLICABLE'
     ? t('repair.notApplicable')
     : repair.error?.message
@@ -531,7 +531,7 @@ function CollectorOverview({ collector, latestRun, latestRunLoading, latestAiRun
   const unavailableLabel = t(latestRunLoading ? 'common:state.loading' : 'common:state.unavailable')
   const items = latestRun?.items ?? (runUnavailable ? [] : collector.previewItems)
   const runId = latestRun?.id ?? collector.latestRunId
-  const needsAttention = Boolean(latestRun && ['partially_succeeded','failed','cancelled','timed_out'].includes(latestRun.status))
+  const needsAttention = Boolean(latestRun && ['partially_succeeded','failed','cancelled','timed_out', 'auth_expired'].includes(latestRun.status))
   const acceptedCount = latestRun?.acceptedCount ?? 0
   const rejectedCount = latestRun?.rejectedCount ?? 0
   const pagination = candidate?.pagination.type === 'page'
@@ -1564,7 +1564,7 @@ function ExecutionLogDialog({ operation, defaultOpen, queueStalled, singleStage,
   const { t, i18n } = useTranslation('collectorDetail')
   const workspaceLink = useWorkspaceLink()
   const [open, setOpen] = useState(defaultOpen)
-  const terminal = ['succeeded', 'failed', 'cancelled', 'timed_out'].includes(operation.status)
+  const terminal = ['succeeded', 'failed', 'cancelled', 'timed_out', 'auth_expired'].includes(operation.status)
   const reason = operation.error?.details?.reason
   const mappedReason = typeof reason === 'string' && ['browser_navigation_timed_out', 'source_request_timed_out', 'browser_fetch_failed', 'http_status_0'].includes(reason)
   const failure = mappedReason ? t(`execution.errors.${reason}`) : operation.error?.message ?? error

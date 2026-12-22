@@ -286,6 +286,7 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
         "016_agent_proposals",
         "017_storage_sinks",
         "018_agent_token_governance",
+        "019_access_profiles",
     ]
     upgraded = Store(source / "database.db", database_url=source_url)
     for original in before["rules"]:
@@ -340,10 +341,10 @@ def test_published_rc_upgrade_and_matching_rc_full_backup_rollback(rc_release, d
     after = json.loads(after_file.read_text())
     assert after['migrations'] == [
         *before['migrations'], '014_bounded_recovery', '015_agent_tokens', '016_agent_proposals', '017_storage_sinks',
-        '018_agent_token_governance'
+        '018_agent_token_governance', '019_access_profiles'
     ]
     assert after['migrationRecords'][:len(before['migrationRecords'])] == before['migrationRecords']
-    assert after['migrationRecords'][-1]['id'] == '018_agent_token_governance'
+    assert after['migrationRecords'][-1]['id'] == '019_access_profiles'
     assert {k: v for k, v in after.items() if k not in {'migrations', 'migrationRecords'}} == {
         k: v for k, v in before.items() if k not in {'migrations', 'migrationRecords'}}
     upgraded = Store(source / "database.db", database_url=source_url)

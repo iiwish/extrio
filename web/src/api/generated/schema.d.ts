@@ -4,6 +4,83 @@
  */
 
 export interface paths {
+    "/access-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator, engineer or reviewer session. Metadata only. */
+        get: operations["listAccessProfiles"];
+        /** @description Replace the shape by id with an administrator session confirmed within 15 minutes. */
+        put: operations["replaceAccessProfile"];
+        /** @description Administrator session confirmed within 15 minutes. Agent tokens are forbidden. */
+        post: operations["createAccessProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        /** @description Administrator, engineer or reviewer session. Metadata only. */
+        get: operations["getAccessProfile"];
+        /** @description Administrator session confirmed within 15 minutes. Agent tokens are forbidden. Creates an immutable version. Provide a new secret or rotate before binding and publishing. */
+        put: operations["updateAccessProfile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-profiles/{profileId}/rotate-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session confirmed within 15 minutes. Agent tokens are forbidden. */
+        post: operations["rotateAccessSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-profiles/{profileId}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session confirmed within 15 minutes. Agent tokens are forbidden. */
+        post: operations["disableAccessProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/analytics/query": {
         parameters: {
             query?: never;
@@ -1171,6 +1248,71 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ProfileBinding: {
+            profileId: string;
+            version: number;
+            /** @description Server-resolved digest included in the signed GatherSpec and Run. */
+            shapeDigest?: string;
+        };
+        /** @description Bearer token, API key, Cookie header, Basic credentials or Playwright storageState. Only the declared cookie name and exact allowed hosts survive import. */
+        AccessSecret: string | {
+            username: string;
+            /** Format: password */
+            password: string;
+        } | {
+            cookies: Record<string, never>[];
+            origins?: Record<string, never>[];
+        };
+        RotateAccessSecret: {
+            secret: components["schemas"]["AccessSecret"];
+        };
+        AccessProfileInput: {
+            secret?: components["schemas"]["AccessSecret"];
+            name: string;
+            /** @enum {unknown} */
+            authType: "bearer" | "api_key_header" | "basic" | "cookie_session";
+            allowedOrigins: string[];
+            allowedPathPrefixes: string[];
+            injectionSpec: {
+                /** @enum {unknown} */
+                location: "header" | "cookie";
+                /** @description Authorization for bearer and basic. Cookie name for cookie_session. */
+                name: string;
+            };
+            /** @description Additional login paths and SSO origins. Non-robots 401 and 403 and redirects to login, signin and sso are always checked. */
+            authProbe?: {
+                loginPaths?: string[];
+                ssoOrigins?: string[];
+            };
+            /**
+             * @default deny
+             * @enum {unknown}
+             */
+            modelExposure: "deny" | "redacted_samples";
+        };
+        AccessProfileList: {
+            items: components["schemas"]["AccessProfile"][];
+        };
+        AccessProfile: {
+            id: string;
+            version: number;
+            shapeDigest: string;
+            credentialConfigured: boolean;
+            /** @enum {unknown} */
+            secretState: "configured" | "missing" | "expired" | "disabled";
+            generation: number;
+            /** Format: date-time */
+            disabledAt: string | null;
+            /** Format: date-time */
+            updatedAt: string;
+            name: components["schemas"]["AccessProfileInput"]["name"];
+            authType: components["schemas"]["AccessProfileInput"]["authType"];
+            allowedOrigins: components["schemas"]["AccessProfileInput"]["allowedOrigins"];
+            allowedPathPrefixes: components["schemas"]["AccessProfileInput"]["allowedPathPrefixes"];
+            injectionSpec: components["schemas"]["AccessProfileInput"]["injectionSpec"];
+            authProbe: components["schemas"]["AccessProfileInput"]["authProbe"];
+            modelExposure: components["schemas"]["AccessProfileInput"]["modelExposure"];
+        };
         RuntimeDiagnostics: {
             ready: boolean;
             /** @enum {unknown} */
@@ -1660,7 +1802,7 @@ export interface components {
         /** @enum {string} */
         CollectorStatus: "draft" | "exploring" | "ready_review" | "published";
         /** @enum {string} */
-        RunStatus: "queued" | "running" | "finalizing" | "succeeded" | "partially_succeeded" | "failed" | "cancelled" | "timed_out";
+        RunStatus: "queued" | "running" | "finalizing" | "succeeded" | "partially_succeeded" | "failed" | "cancelled" | "timed_out" | "auth_expired";
         /** @enum {string} */
         OperationStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "timed_out";
         /** @enum {string} */
@@ -1778,7 +1920,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "ACCESS_PROFILE_NOT_FOUND" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -2110,6 +2252,7 @@ export interface components {
             after: components["schemas"]["CollectionField"] | null;
         };
         Collector: {
+            accessProfileRef?: components["schemas"]["ProfileBinding"];
             receipt?: components["schemas"]["Receipt"];
             /**
              * @description Missing on legacy payloads means active.
@@ -2175,6 +2318,7 @@ export interface components {
             page: components["schemas"]["PageMeta"];
         };
         CreateCollectorInput: {
+            accessProfileRef?: components["schemas"]["ProfileBinding"];
             /** @description Attach to an active collection and inherit its intent and field contract. */
             collectionId?: string;
             /** @description Reduce the initial collection policy limits for this source. Page and item caps apply per run. */
@@ -2210,6 +2354,7 @@ export interface components {
             guidance?: string;
         };
         CandidateRuleEditInput: {
+            accessProfileRef?: components["schemas"]["ProfileBinding"];
             listSelector: string;
             detailLinkSelector: string | null;
             pagination: components["schemas"]["PaginationNone"] | components["schemas"]["PaginationPage"] | components["schemas"]["PaginationNextLink"];
@@ -2471,6 +2616,8 @@ export interface components {
             resumePage: number;
         };
         Run: {
+            accessProfileRef?: components["schemas"]["ProfileBinding"];
+            redacted?: boolean;
             /** @constant */
             actorType?: "agent";
             agentTokenId?: string;
@@ -2723,6 +2870,10 @@ export interface components {
         id: string;
         versionLabel: string;
         digest: string;
+        legacyAccessProfileRef: {
+            accessProfileId: components["schemas"]["id"];
+            accessProfileVersionId: components["schemas"]["id"];
+        };
         semver: string;
         /** Format: date-time */
         timestamp: string;
@@ -2767,9 +2918,10 @@ export interface components {
             timezoneId: string;
         };
         hostname: string;
-        accessProfileRef: {
-            accessProfileId: components["schemas"]["id"];
-            accessProfileVersionId: components["schemas"]["id"];
+        accessProfileRef: components["schemas"]["legacyAccessProfileRef"] | {
+            profileId: components["schemas"]["id"];
+            version: number;
+            shapeDigest: components["schemas"]["digest"];
         };
         rateLimit: {
             rps: number;
@@ -3035,7 +3187,12 @@ export interface components {
                     sourceRevisionId: components["schemas"]["id"];
                     configDigest: components["schemas"]["digest"];
                 };
-                accessProfileRef: {
+                accessProfileRef: components["schemas"]["legacyAccessProfileRef"] | {
+                    profileId: components["schemas"]["id"];
+                    version: number;
+                    shapeDigest: components["schemas"]["digest"];
+                };
+                legacyAccessProfileRef: {
                     accessProfileId: components["schemas"]["id"];
                     accessProfileVersionId: components["schemas"]["id"];
                 };
@@ -3344,6 +3501,187 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listAccessProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfileList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    replaceAccessProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    id: string;
+                    secret?: components["schemas"]["AccessSecret"];
+                    name: components["schemas"]["AccessProfileInput"]["name"];
+                    authType: components["schemas"]["AccessProfileInput"]["authType"];
+                    allowedOrigins: components["schemas"]["AccessProfileInput"]["allowedOrigins"];
+                    allowedPathPrefixes: components["schemas"]["AccessProfileInput"]["allowedPathPrefixes"];
+                    injectionSpec: components["schemas"]["AccessProfileInput"]["injectionSpec"];
+                    authProbe?: components["schemas"]["AccessProfileInput"]["authProbe"];
+                    modelExposure?: components["schemas"]["AccessProfileInput"]["modelExposure"];
+                };
+            };
+        };
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfile"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createAccessProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessProfileInput"];
+            };
+        };
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfile"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getAccessProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfile"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateAccessProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccessProfileInput"];
+            };
+        };
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfile"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    rotateAccessSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RotateAccessSecret"];
+            };
+        };
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfile"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    disableAccessProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-sensitive profile metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfile"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
     queryAnalytics: {
         parameters: {
             query?: never;
@@ -4858,6 +5196,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Operation"];
+                };
+            };
+            /** @description AUTH_EXPIRED_REQUIRES_CREDENTIAL or MODEL_EXPOSURE_DENIED stops repair before any model request. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformError"];
                 };
             };
             default: components["responses"]["PlatformError"];

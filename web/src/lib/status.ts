@@ -16,6 +16,7 @@ const statusKeys = [
   'failed',
   'cancelled',
   'timed_out',
+  'auth_expired',
   'accepted',
   'rejected',
 ] as const
@@ -29,7 +30,7 @@ export function statusLabel(status: StatusKey) {
 export function statusTone(status: StatusKey): StatusTone {
   if (['published', 'succeeded', 'accepted'].includes(status)) return 'success'
   if (['ready_review', 'partially_succeeded'].includes(status)) return 'warning'
-  if (['failed', 'rejected', 'timed_out'].includes(status)) return 'danger'
+  if (['failed', 'rejected', 'timed_out', 'auth_expired'].includes(status)) return 'danger'
   if (['queued', 'running', 'finalizing', 'exploring'].includes(status)) return 'info'
   return 'neutral'
 }

@@ -24,7 +24,7 @@ def needs_attention(collector, run):
     if collector.get("activeOperationId") or (run and run.get("status") in {"queued", "running", "finalizing"}):
         return False
     return bool(
-        (run and run.get("status") in {"failed", "cancelled", "timed_out", "partially_succeeded"})
+        (run and run.get("status") in {"failed", "cancelled", "timed_out", "auth_expired", "partially_succeeded"})
         or collector.get("pendingCollectionVersion")
         or collector.get("status") in {"draft", "ready_review", "exploring"}
         or not collector.get("activeRuleVersion")
@@ -75,7 +75,8 @@ def history_page(store, kind, requested, limit, status, q, collector_id=None, al
     state = field("status")
     groups = {"all": "1=1"}
     if kind == "runs":
-        groups.update(attention=f"{state} IN ('partially_succeeded', 'failed', 'timed_out')", succeeded=f"{state}='succeeded'")
+        groups.update(attention=f"{state} IN ('partially_succeeded', 'failed', 'timed_out', 'auth_expired')",
+                      succeeded=f"{state}='succeeded'")
     else:
         groups.update(running=f"{state} IN ('queued', 'running', 'finalizing')",
                       attention=f"({state}='failed' OR {field('resultStatus')}='no_candidate')",

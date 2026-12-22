@@ -69,9 +69,9 @@ export function RunPage() {
   const visibleItems = rejectedOnly ? rejected : run.items
   const missingDetails = Math.max(0, run.detailUrlsDiscovered - run.detailPagesFetched)
   const pageLimitOnly = ['succeeded', 'partially_succeeded'].includes(run.status) && run.paginationStopReason === 'max_pages' && run.rejectedCount === 0 && missingDetails === 0
-  const terminal = ['succeeded', 'partially_succeeded', 'failed', 'cancelled', 'timed_out'].includes(run.status)
-  const unsuccessful = ['failed', 'cancelled', 'timed_out'].includes(run.status)
-  const terminalLabel = run.status === 'partially_succeeded' ? t('detail.terminal.partially_succeeded') : run.status === 'failed' ? t('detail.terminal.failed') : run.status === 'cancelled' ? t('detail.terminal.cancelled') : run.status === 'timed_out' ? t('detail.terminal.timed_out') : t('detail.terminal.succeeded')
+  const terminal = ['succeeded', 'partially_succeeded', 'failed', 'cancelled', 'timed_out', 'auth_expired'].includes(run.status)
+  const unsuccessful = ['failed', 'cancelled', 'timed_out', 'auth_expired'].includes(run.status)
+  const terminalLabel = run.status === 'auth_expired' ? t('common:status.auth_expired') : run.status === 'partially_succeeded' ? t('detail.terminal.partially_succeeded') : run.status === 'failed' ? t('detail.terminal.failed') : run.status === 'cancelled' ? t('detail.terminal.cancelled') : run.status === 'timed_out' ? t('detail.terminal.timed_out') : t('detail.terminal.succeeded')
   const phases = run.collectionMode === 'single'
     ? ['queued', 'fetching_list', 'finalizing', 'completed']
     : ['queued', 'fetching_list', 'discovering_details', 'fetching_details', 'finalizing', 'completed']
@@ -86,7 +86,7 @@ export function RunPage() {
   const contentCoverage = Math.round(run.items.filter((item) => item.content).length / itemCount * 100)
   const source = runSourcePresentation(collectorQuery.data?.sourceUrl, run.collectorName)
   const failureReason = operation?.error?.details?.reason
-  const failureGroup = operation?.error?.code === 'SOURCE_NETWORK_REJECTED' ? sourceFailureGroup(String(failureReason ?? '')) : run.status === 'cancelled' ? 'cancelled' : run.status === 'timed_out' ? 'budget' : 'general'
+  const failureGroup = run.status === 'auth_expired' ? 'credentials' : operation?.error?.code === 'SOURCE_NETWORK_REJECTED' ? sourceFailureGroup(String(failureReason ?? '')) : run.status === 'cancelled' ? 'cancelled' : run.status === 'timed_out' ? 'budget' : 'general'
   const modeLabel = run.runPurpose === 'retry_rejected' ? t('coverage.retryRun') : executionModeLabel(t, run.executionMode)
   const currentBacklog = collectorQuery.data?.qualityBacklogCount ?? run.pendingQualityCount ?? 0
   const historicalCoveragePolicy = Boolean(collectorQuery.data?.collectionPolicy
@@ -255,7 +255,7 @@ function runSourcePresentation(sourceUrl: string | undefined, fallback: string) 
 
 function RunAttemptList({ run, terminal }: { run: Run; terminal: boolean }) {
   const { t } = useTranslation('runs')
-  const finalMessage = terminal && ['failed', 'cancelled', 'timed_out'].includes(run.status) ? t('detail.noCommit') : terminal ? t('detail.stage.finalizedDesc') : t('detail.stage.finalizingDesc')
+  const finalMessage = terminal && ['failed', 'cancelled', 'timed_out', 'auth_expired'].includes(run.status) ? t('detail.noCommit') : terminal ? t('detail.stage.finalizedDesc') : t('detail.stage.finalizingDesc')
   return <div className="run-attempt-list">{run.collectionMode === 'single' ? <>
     <span><ShieldCheck /><strong>{t('detail.stage.prepare')}</strong><p>{t('detail.stage.prepareDesc')}</p></span>
     <span><FileSearch /><strong>{t('detail.stage.directFetch')}</strong><p>{t('detail.stage.directFetchDesc', { count: run.detailPagesFetched })}</p></span>
@@ -313,6 +313,7 @@ function runOutcomeTitle(t: TFunction, run: Run) {
   if (['succeeded', 'partially_succeeded'].includes(run.status) && run.paginationStopReason === 'max_pages' && run.rejectedCount === 0 && run.detailPagesFetched >= run.detailUrlsDiscovered) return t('detail.pageLimitOutcome', { accepted: run.acceptedCount })
   if (['queued', 'running', 'finalizing'].includes(run.status)) return t('detail.runningTitle')
   if (run.status === 'failed') return t('detail.outcome.failed', { count: run.rejectedCount })
+  if (run.status === 'auth_expired') return t('common:status.auth_expired')
   if (run.status === 'timed_out') return t('detail.outcome.timedOut')
   if (run.status === 'cancelled') return t('detail.outcome.cancelled')
   if (run.status === 'partially_succeeded' && run.paginationStopReason === 'detail_fetch_incomplete') {

@@ -3,7 +3,7 @@
   "docsetVersion": "v0.47.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-22T06:43:50.133Z",
+  "generatedAt": "2026-12-22T07:12:02.906Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -12,12 +12,12 @@
     {
       "path": "docs/SSOT.md",
       "version": "v0.47.0",
-      "sha256": "276e9489c02c1548bb5f05805e3b49ecc8e9e0c60a5626afd3f2f0c3a1878f0a"
+      "sha256": "8b3de5d6a68c47333ad8ea253796315c5bf340ac0b8310ff8d4068943b267beb"
     },
     {
       "path": "docs/product-contract.md",
       "version": "v0.47.0",
-      "sha256": "6d061eba70de9aabda1c47c22d8ab5b783aded344bc43fc0c0626f146f28eff9"
+      "sha256": "d40e656bb160877912b7364481c929a5205c0f2aaa6fca6370eff730bbc544c9"
     },
     {
       "path": "docs/domain-model.md",
@@ -26,13 +26,13 @@
     },
     {
       "path": "docs/contracts/gather-spec.md",
-      "version": "v1.6.0",
-      "sha256": "dae8417f7143e1f288628179e84aed93e98ccc269d29758b6cfd173b7b525907"
+      "version": "v1.7.0",
+      "sha256": "5243f862a7005e8624b92ace977b751e2e77f6ff3c1bafb83d081b0516126ccf"
     },
     {
       "path": "docs/contracts/gather-spec.schema.json",
       "version": "extrio.gather.v1",
-      "sha256": "16e55182648f6d56a07426e4b8853b88906b919a682046e013e86964f8fddc38"
+      "sha256": "4cb71cac916351fdb2c2ac0fc62e97f1f9b8ca76ab5ca5f844df9dfcd67cfc31"
     },
     {
       "path": "docs/contracts/extraction-semantics.md",
@@ -92,12 +92,12 @@
     {
       "path": "docs/contracts/openapi.yaml",
       "version": "extrio.control-plane.v1",
-      "sha256": "81745b1348c97501bf89188990838abf022d6392b6f76fdf1f9669625a9c9ef5"
+      "sha256": "f1101370e6abfdf85f865cdd8b8e5c3f8a9c9f44c8050288a3a93aa8e9a4b8a6"
     },
     {
       "path": "docs/contracts/api-contract.md",
-      "version": "v1.19.0",
-      "sha256": "88de11fedd1b1fe6927d83e9474f5b2cb76c1f1d0de96c47ae5846dde1cd62e4"
+      "version": "v1.20.0",
+      "sha256": "7f0c48194bcce65227779dda3f8d15f58de86fa10846dc40c446434dd8351f58"
     },
     {
       "path": "docs/runtime-contract.md",
@@ -107,7 +107,7 @@
     {
       "path": "docs/security-compliance.md",
       "version": "v0.7.1",
-      "sha256": "7acc4427d71c0ff3861d0ecac5ac4411ea59deae695f2ecfd7df4af038bf7531"
+      "sha256": "3560ed9ab1c98e4dd750010ea3eef4a26489bef142037e07e7e2393af02e6412"
     },
     {
       "path": "docs/architecture/ADR-001-platform-boundaries.md",
@@ -132,7 +132,7 @@
     {
       "path": "docs/frontend-prototype.md",
       "version": "v1.39.0",
-      "sha256": "a0e41c9ee2cb0cdea5341e94698c1cc7d0475627e4e340a9fee0b3c872023f42"
+      "sha256": "e1ec81f102376957a6c3e0c241b31c063a86d00724d0b115b2f849faa3c1c3ac"
     },
     {
       "path": "docs/backend-vertical-slice.md",
@@ -152,7 +152,7 @@
     {
       "path": "docs/releases/v0.2-acceptance.md",
       "version": "v0.47.0",
-      "sha256": "36e4d53a78f97f8be9f4e7d9f8587c6f9fe36721f9a82fe5a30ce535e87aca98"
+      "sha256": "41fa9c78a9109038e49f192ce7b9273f8b83cb0edabf7dff8823c1d125747d04"
     },
     {
       "path": "docs/planning/v1.0-scope-matrix.md",

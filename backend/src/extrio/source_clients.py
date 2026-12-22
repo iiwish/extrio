@@ -11,6 +11,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
+from extrio.access_profiles import AuthExpired, ProfileError
 from extrio.source_network import SourceNetwork, SourceNetworkError, SourceResponse
 
 logger = logging.getLogger(__name__)
@@ -88,7 +89,7 @@ class RestrictedBrowser:
 
     def __init__(self, network: SourceNetwork):
         self.network = network
-        self.failures: list[SourceNetworkError] = []
+        self.failures: list[SourceNetworkError | AuthExpired | ProfileError] = []
         self.playwright = None
         self.browser = None
         self.server = None
@@ -144,7 +145,11 @@ class RestrictedBrowser:
             await self.install_routes(page, context)
             response = await page.goto(url, wait_until=config.wait_until, timeout=config.page_timeout)
             await asyncio.sleep(config.delay_before_return_html)
-            return BrowserSnapshot(await page.content(), page.url, response.status if response else 0)
+            html = await page.content()
+            if self.network.credentials:
+                self.network.credentials.check()
+                html = self.network.credentials.scrub(html.encode()).decode()
+            return BrowserSnapshot(html, page.url, response.status if response else 0)
         finally:
             await context.close()
             self.contexts.discard(context)
@@ -176,6 +181,9 @@ class RestrictedBrowser:
                     if key.lower() not in {"content-length", "transfer-encoding", "connection", "set-cookie", "content-encoding"}
                 }
                 await route.fulfill(status=response.status, headers=headers, body=response.body)
+            except (AuthExpired, ProfileError) as exc:
+                self.failures.insert(0, exc)
+                await route.abort("blockedbyclient")
             except SourceNetworkError as exc:
                 if page.is_closed():
                     return

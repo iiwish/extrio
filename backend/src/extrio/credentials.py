@@ -1,4 +1,6 @@
 import fcntl
+import hmac
+import json
 import os
 import stat
 import tempfile
@@ -48,6 +50,18 @@ class CredentialCipher:
     def decrypt(self, value: str) -> str:
         return MultiFernet([Fernet(key) for key in self._keys()]).decrypt(value.encode()).decode()
 
+    def fingerprint(self, value: str) -> str:
+        return hmac.digest(self._keys(create=True)[0], b"extrio.access-profile.v1\0" + value.encode(), "sha256").hex()
+
+    def profile_secret(self, row):
+        try:
+            data = json.loads(self.decrypt(row["secret_encrypted"]))
+            if (data["profileId"], data["version"], data["generation"]) == (row["profile_id"], row["version"], row["generation"]):
+                return data["secret"]
+        except (InvalidToken, ValueError, KeyError, TypeError):
+            pass
+        raise ValueError("access profile credential binding invalid")
+
     def rotate(self) -> dict[str, int]:
         """Add a new primary, retaining all old decryptors. Call only offline."""
         lock_path = self.key_path.with_name(f".{self.key_path.name}.lock")
@@ -84,6 +98,8 @@ def validate_stored_credentials(store, cipher, connection=None):
     try:
         rows = target.execute("SELECT secret_encrypted FROM sinks WHERE secret_encrypted IS NOT NULL").fetchall()
         setting = target.execute("SELECT data FROM platform_settings WHERE key='model-provider-credentials'").fetchone()
+        for profile in target.execute("SELECT * FROM access_profile_secrets").fetchall():
+            cipher.profile_secret(profile)
         tokens = [row["secret_encrypted"] for row in rows]
         if setting:
             tokens.extend(store.dialect.decode_json(setting["data"]).get("credentials", {}).values())

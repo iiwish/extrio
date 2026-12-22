@@ -97,7 +97,7 @@ Extrio 不排斥 LLM——它把 LLM 关进编译期的笼子：
   "entrypoints": ["https://www.example.gov.cn/tender/list"],
   "allowedHosts": ["www.example.gov.cn"],
   "transport": "http",
-  "accessProfileRef": { "accessProfileId": "access_...", "accessProfileVersionId": "access_version_..." },
+  "accessProfileRef": { "profileId": "access_...", "version": 1, "shapeDigest": "sha256:..." },
   "rateLimit": { "rps": 2, "burst": 4, "maxConcurrency": 2 },
   "requestPolicy": {
     "userAgent": "Extrio/Collector 0.2",

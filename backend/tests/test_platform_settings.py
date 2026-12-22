@@ -110,6 +110,7 @@ def test_migration_002_applies_to_v05_database_without_the_row(tmp_path: Path) -
         "016_agent_proposals",
         "017_storage_sinks",
         "018_agent_token_governance",
+        "019_access_profiles",
     ]
     assert store.get_platform_setting_value("allowAnonymousHttp") == "true"
 

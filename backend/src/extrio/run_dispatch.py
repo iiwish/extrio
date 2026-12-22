@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from extrio import access_profiles as profiles
 from extrio.bounded_recovery import lock_control, tick
 from extrio.collection_workflows import lock_collector
 from extrio.collector_lifecycle import LifecycleError, source_execution_digest
@@ -111,6 +112,16 @@ class RunDispatcher:
             expected_rule_version_id=rule_version_id,
             expected_tenant_id=self.tenant_id,
         )
+        if ref := rule_version["gatherSpec"]["sourceContext"].get("accessProfileRef"):
+            try:
+                if connection is not None:
+                    profiles.resolve(store, connection, ref, collector["sourceUrl"])
+                else:
+                    with store.connect() as conn:
+                        profiles.resolve(store, conn, ref, collector["sourceUrl"])
+            except profiles.ProfileError as exc:
+                raise RunStartError(exc.code, "来源凭据不可用，请管理员更新凭据或检查规则版本。") from exc
+            verified["accessProfileRef"] = ref
         return {**verified, "ruleVersionId": rule_version_id}
 
     def create_run_operation(
@@ -199,6 +210,7 @@ class RunDispatcher:
             "paginationStopReason": "not_applicable",
             "ruleVersion": collector["activeRuleVersion"],
             "ruleDigest": integrity["ruleDigest"],
+            **({"accessProfileRef": integrity["accessProfileRef"]} if "accessProfileRef" in integrity else {}),
             "ruleAttestationId": integrity["attestationId"],
             "signingKeyId": integrity["keyId"],
             "trustRevision": integrity["trustRevision"],

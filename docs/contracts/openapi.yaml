@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.19.0
+  version: 1.20.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -9,6 +9,119 @@ servers:
 security:
   - sessionCookie: []
 paths:
+  /access-profiles:
+    get:
+      operationId: listAccessProfiles
+      description: Administrator, engineer or reviewer session. Metadata only.
+      responses:
+        '200':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfileList'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    post:
+      operationId: createAccessProfile
+      description: Administrator session confirmed within 15 minutes. Agent tokens are forbidden.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AccessProfileInput'}
+      responses:
+        '201':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfile'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    put:
+      operationId: replaceAccessProfile
+      description: Replace the shape by id with an administrator session confirmed within 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, name, authType, allowedOrigins, allowedPathPrefixes, injectionSpec]
+              additionalProperties: false
+              properties:
+                id: {type: string}
+                secret: {$ref: '#/components/schemas/AccessSecret'}
+                name: {$ref: '#/components/schemas/AccessProfileInput/properties/name'}
+                authType: {$ref: '#/components/schemas/AccessProfileInput/properties/authType'}
+                allowedOrigins: {$ref: '#/components/schemas/AccessProfileInput/properties/allowedOrigins'}
+                allowedPathPrefixes: {$ref: '#/components/schemas/AccessProfileInput/properties/allowedPathPrefixes'}
+                injectionSpec: {$ref: '#/components/schemas/AccessProfileInput/properties/injectionSpec'}
+                authProbe: {$ref: '#/components/schemas/AccessProfileInput/properties/authProbe'}
+                modelExposure: {$ref: '#/components/schemas/AccessProfileInput/properties/modelExposure'}
+      responses:
+        '200':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfile'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /access-profiles/{profileId}:
+    parameters:
+      - {in: path, name: profileId, required: true, schema: {type: string}}
+    get:
+      operationId: getAccessProfile
+      description: Administrator, engineer or reviewer session. Metadata only.
+      responses:
+        '200':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfile'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    put:
+      operationId: updateAccessProfile
+      description: Administrator session confirmed within 15 minutes. Agent tokens are forbidden. Creates an immutable version. Provide a new secret or rotate before binding and publishing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AccessProfileInput'}
+      responses:
+        '200':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfile'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /access-profiles/{profileId}/rotate-secret:
+    parameters:
+      - {in: path, name: profileId, required: true, schema: {type: string}}
+    post:
+      operationId: rotateAccessSecret
+      description: Administrator session confirmed within 15 minutes. Agent tokens are forbidden.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RotateAccessSecret'}
+      responses:
+        '200':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfile'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /access-profiles/{profileId}/disable:
+    parameters:
+      - {in: path, name: profileId, required: true, schema: {type: string}}
+    post:
+      operationId: disableAccessProfile
+      description: Administrator session confirmed within 15 minutes. Agent tokens are forbidden.
+      responses:
+        '200':
+          description: Non-sensitive profile metadata.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfile'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /analytics/query:
     post:
       operationId: queryAnalytics
@@ -203,7 +316,7 @@ paths:
               additionalProperties: false
               required: [password]
               properties:
-                password: {type: string, format: password, writeOnly: true}
+                password: {type: string, format: password, maxLength: 256, writeOnly: true}
       responses:
         '204': {description: Session confirmed.}
         default: {$ref: '#/components/responses/PlatformError'}
@@ -1195,6 +1308,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Operation'
+        '409':
+          description: AUTH_EXPIRED_REQUIRES_CREDENTIAL or MODEL_EXPOSURE_DENIED stops repair before any model request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformError'}
         default:
           $ref: '#/components/responses/PlatformError'
   /collectors/{collectorId}/evidence-bundle:
@@ -2210,6 +2328,86 @@ components:
           schema:
             $ref: '#/components/schemas/PlatformError'
   schemas:
+    ProfileBinding:
+      type: object
+      additionalProperties: false
+      required: [profileId, version]
+      properties:
+        profileId: {type: string}
+        version: {type: integer, minimum: 1}
+        shapeDigest: {type: string, description: Server-resolved digest included in the signed GatherSpec and Run.}
+    AccessSecret:
+      writeOnly: true
+      description: Bearer token, API key, Cookie header, Basic credentials or Playwright storageState. Only the declared cookie name and exact allowed hosts survive import.
+      oneOf:
+        - {type: string, minLength: 1}
+        - type: object
+          additionalProperties: false
+          required: [username, password]
+          properties:
+            username: {type: string}
+            password: {type: string, format: password}
+        - type: object
+          required: [cookies]
+          properties:
+            cookies: {type: array, items: {type: object}}
+            origins: {type: array, items: {type: object}}
+    RotateAccessSecret:
+      type: object
+      additionalProperties: false
+      required: [secret]
+      properties:
+        secret: {$ref: '#/components/schemas/AccessSecret'}
+    AccessProfileInput:
+      type: object
+      additionalProperties: false
+      required: [name, authType, allowedOrigins, allowedPathPrefixes, injectionSpec]
+      properties:
+        secret: {$ref: '#/components/schemas/AccessSecret'}
+        name: {type: string, minLength: 1, maxLength: 100}
+        authType: {enum: [bearer, api_key_header, basic, cookie_session]}
+        allowedOrigins: {type: array, minItems: 1, maxItems: 32, items: {type: string, pattern: '^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$'}}
+        allowedPathPrefixes: {type: array, minItems: 1, maxItems: 64, items: {type: string, pattern: '^/'}}
+        injectionSpec:
+          type: object
+          additionalProperties: false
+          required: [location, name]
+          properties:
+            location: {enum: [header, cookie]}
+            name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$', description: Authorization for bearer and basic. Cookie name for cookie_session.}
+        authProbe:
+          type: object
+          additionalProperties: false
+          description: Additional login paths and SSO origins. Non-robots 401 and 403 and redirects to login, signin and sso are always checked.
+          properties:
+            loginPaths: {type: array, maxItems: 32, items: {type: string, pattern: '^/'}}
+            ssoOrigins: {type: array, maxItems: 32, items: {type: string, pattern: '^https://'}}
+        modelExposure: {enum: [deny, redacted_samples], default: deny}
+    AccessProfileList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AccessProfile'}}
+    AccessProfile:
+      type: object
+      additionalProperties: false
+      required: [id, version, shapeDigest, name, authType, allowedOrigins, allowedPathPrefixes, injectionSpec, authProbe, modelExposure, credentialConfigured, secretState, generation, disabledAt, updatedAt]
+      properties:
+        id: {type: string}
+        version: {type: integer, minimum: 1}
+        shapeDigest: {type: string}
+        credentialConfigured: {type: boolean}
+        secretState: {enum: [configured, missing, expired, disabled]}
+        generation: {type: integer, minimum: 0}
+        disabledAt: {type: [string, 'null'], format: date-time}
+        updatedAt: {type: string, format: date-time}
+        name: {$ref: '#/components/schemas/AccessProfileInput/properties/name'}
+        authType: {$ref: '#/components/schemas/AccessProfileInput/properties/authType'}
+        allowedOrigins: {$ref: '#/components/schemas/AccessProfileInput/properties/allowedOrigins'}
+        allowedPathPrefixes: {$ref: '#/components/schemas/AccessProfileInput/properties/allowedPathPrefixes'}
+        injectionSpec: {$ref: '#/components/schemas/AccessProfileInput/properties/injectionSpec'}
+        authProbe: {$ref: '#/components/schemas/AccessProfileInput/properties/authProbe'}
+        modelExposure: {$ref: '#/components/schemas/AccessProfileInput/properties/modelExposure'}
     RuntimeDiagnostics:
       type: object
       additionalProperties: false
@@ -3186,7 +3384,7 @@ components:
       enum: [draft, exploring, ready_review, published]
     RunStatus:
       type: string
-      enum: [queued, running, finalizing, succeeded, partially_succeeded, failed, cancelled, timed_out]
+      enum: [queued, running, finalizing, succeeded, partially_succeeded, failed, cancelled, timed_out, auth_expired]
     OperationStatus:
       type: string
       enum: [queued, running, succeeded, failed, cancelled, timed_out]
@@ -3434,6 +3632,10 @@ components:
       description: Stable v1 error taxonomy. New codes may be added without changing existing meanings.
       enum:
         - AUTH_REQUIRED
+        - ACCESS_PROFILE_UNAVAILABLE
+        - ACCESS_PROFILE_NOT_FOUND
+        - AUTH_EXPIRED_REQUIRES_CREDENTIAL
+        - MODEL_EXPOSURE_DENIED
         - INVALID_CREDENTIALS
         - SETUP_ALREADY_COMPLETED
         - RATE_LIMITED
@@ -4253,6 +4455,7 @@ components:
       type: object
       required: [id, name, intent, sourceUrl, sourceHost, status, collectionId, collectionName, collectionVersion, activeRuleVersion, activeCollectionPolicyId, activeOperationId, latestRunId, updatedAt]
       properties:
+        accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
         receipt: {$ref: '#/components/schemas/Receipt'}
         lifecycle:
           type: string
@@ -4389,6 +4592,7 @@ components:
       additionalProperties: false
       required: [name, sourceUrl, intent]
       properties:
+        accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
         collectionId:
           type: string
           minLength: 1
@@ -4450,6 +4654,7 @@ components:
       additionalProperties: false
       required: [listSelector, detailLinkSelector, pagination, fields]
       properties:
+        accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
         listSelector:
           type: string
           pattern: '^(css|jsonpath):'
@@ -4965,6 +5170,8 @@ components:
       additionalProperties: false
       required: [id, operationId, collectorId, collectorName, collectionMode, status, startedAt, startedAtIso, duration, acceptedCount, rejectedCount, pagesFetched, listPagesFetched, detailUrlsDiscovered, detailPagesFetched, recordsOutsideWindow, duplicateDetailUrls, newItems, updatedItems, unchangedItems, paginationStopReason, ruleVersion, ruleDigest, ruleAttestationId, signingKeyId, trustRevision, integrityStatus, policyContextStatus, policyVersion, policyDigest, executionMode, windowStart, checkpointBefore, checkpointAfter, artifactMode, summary, recoveryAction, items]
       properties:
+        accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
+        redacted: {type: boolean}
         actorType: {const: agent}
         agentTokenId: {type: string}
         initiatedBy: {type: string}

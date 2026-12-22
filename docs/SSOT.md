@@ -12,6 +12,10 @@ RC3 的 Python/Web 分别为 `1.0.0rc3` / `1.0.0-rc.3`，目标 schema 014，包
 
 采购标讯模板以公告标题、发布时间、详情链接、采购人、预算金额和公告正文为输出字段。正文 `content` 必填，去除 U+0000 后每条最多保留 200,000 个字符（含截断标记），按落盘值检测变更。已有需求通过字段草稿、版本发布、来源迁移、重新编译与审核签名应用合同，历史观察保持原版本。
 
+## 采集目标鉴权
+
+AccessProfile 将 HTTPS 来源、路径范围、认证方式、失效探测和模型暴露策略固定为不可变版本。规则签名和 Run 绑定档案 ID、版本与形状摘要。管理员用通过 15 分钟二次验证的会话管理档案和独立轮换的加密凭据。Worker 在每跳发送前检查范围及有效代际，跨源重定向整链不携带凭据。登录后样本默认禁止外发。鉴权失效时 Run 进入 `auth_expired`，暂停来源调度并阻止 AI 修复，管理员更新凭据后先手动验证。
+
 ## 运营状态与处理入口
 
 首页与来源列表共享当前来源待处理分类，纳入首次待运行、待审核、待生成、待完成迁移、活动规则缺失、最近运行不可用及最近终态异常。归档来源和实际执行中的来源不计为待处理；历史异常不替代最新运行。字段目标尚未开始迁移的未对齐来源在需求详情独立呈现，不从首页待处理数量推断全部需求已达成。
@@ -22,7 +26,7 @@ RC3 的 Python/Web 分别为 `1.0.0rc3` / `1.0.0-rc.3`，目标 schema 014，包
 
 ## Agent 身份与分析
 
-控制面使用迁移 `015_agent_tokens`、`016_agent_proposals`、`017_storage_sinks`、`018_agent_token_governance` 和 OpenAPI 1.19.0。管理员通过已认证的设置页签发、查看、轮换和撤销 Agent Token。个人凭据依赖签发管理员状态，服务凭据独立于签发人。统一授权策略校验角色、作用域、需求归属和敏感写入的 15 分钟密码确认，写操作保留 Agent 归属。规则发布由人工完成，Agent 无权发布、删除、管理用户或签发凭据。CLI 和 MCP 使用同一 HTTP API。外部采集内容一律视为不可信输入。
+控制面使用迁移 `015_agent_tokens`、`016_agent_proposals`、`017_storage_sinks`、`018_agent_token_governance`、`019_access_profiles` 和 OpenAPI 1.20.0。管理员通过已认证的设置页签发、查看、轮换和撤销 Agent Token。个人凭据依赖签发管理员状态，服务凭据独立于签发人。统一授权策略校验角色、作用域、需求归属和敏感写入的 15 分钟密码确认，写操作保留 Agent 归属。规则发布由人工完成，Agent 无权发布、删除、管理用户或签发凭据。CLI 和 MCP 使用同一 HTTP API。外部采集内容一律视为不可信输入。
 
 原始观测、最新实体和最新接收实体分别用于历史分析、质量处置和有效数据消费。控制台保留最新实体口径。增量比较与有效实体查询以最近接收的观测为准。
 
@@ -185,7 +189,7 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 | 产品需求 | [`product-contract.md`](./product-contract.md) | `v0.47.0` | `Confirmed` | 用户、旅程、功能需求、非功能需求、成功指标 |
 | 领域语义 | [`domain-model.md`](./domain-model.md) | `v0.8.1` | `Confirmed` | 聚合、关系、状态机、唯一约束、AI 任务、CollectionPolicyVersion 与 Checkpoint 语义 |
 | RulePlan 语义与语法 | [`contracts/rule-plan.md`](./contracts/rule-plan.md)、[`contracts/rule-plan.schema.json`](./contracts/rule-plan.schema.json) | `v1.0.0` / `extrio.rule-plan.v1` | `Confirmed` | LLM 编译中间表示、字段位置、绑定、分页与支持边界 |
-| GatherSpec 语义 | [`contracts/gather-spec.md`](./contracts/gather-spec.md) | `v1.6.0` | `Confirmed` | 规则字段语义、编译边界、完整性、兼容性、安全约束及与运行策略的边界 |
+| GatherSpec 语义 | [`contracts/gather-spec.md`](./contracts/gather-spec.md) | `v1.7.0` | `Confirmed` | 规则字段语义、编译边界、完整性、兼容性、安全约束及与运行策略的边界 |
 | GatherSpec 语法 | [`contracts/gather-spec.schema.json`](./contracts/gather-spec.schema.json) | `extrio.gather.v1` | `Ready_For_User_Review` | 可执行 JSON Schema |
 | 提取与规范化 | [`contracts/extraction-semantics.md`](./contracts/extraction-semantics.md) | `v1.1.1` | `Ready_For_User_Review` | DOM/JSON、Selector、类型与 canonical 输出语义 |
 | 规则发布证明语义 | [`contracts/rule-attestation.md`](./contracts/rule-attestation.md) | `v1.1.0` | `Ready_For_User_Review` | 签名、审批绑定、密钥轮换与事故处置 |
@@ -194,7 +198,7 @@ Extrio 只有一套正式前端：`web/index.html` → `src/main.tsx` → `app/r
 | Artifact Manifest 语法 | [`contracts/artifact-manifest.schema.json`](./contracts/artifact-manifest.schema.json)、[`contracts/artifact-manifest-chunk.schema.json`](./contracts/artifact-manifest-chunk.schema.json) | `extrio.artifact-manifest.v1` | `Ready_For_User_Review` | Root 与 Chunk JSON Schema |
 | 平台消息协议 | [`contracts/platform-protocol.md`](./contracts/platform-protocol.md) | `v1.2.0` | `Ready_For_User_Review` | JobEnvelope、ResultBatch、PlatformError 与 ItemEvent Envelope |
 | 平台消息语法 | [`contracts/job-envelope.schema.json`](./contracts/job-envelope.schema.json)、[`contracts/result-batch.schema.json`](./contracts/result-batch.schema.json)、[`contracts/platform-error.schema.json`](./contracts/platform-error.schema.json)、[`contracts/item-event-envelope.schema.json`](./contracts/item-event-envelope.schema.json) | `v1` | `Ready_For_User_Review` | 服务间输入、结果、错误和输出机器合同 |
-| 控制面 API 语义 | [`contracts/api-contract.md`](./contracts/api-contract.md) | `v1.19.0` | `Confirmed` | 浏览器 API 边界、管理员认证、异步命令、AI 任务审计、幂等、多供应商与多模型设置、Collector 需求归属、Collector 定义与两阶段候选规则编辑、Source 传输策略、公告 Item 语义、增量策略与 Checkpoint、规则完整性证据、错误和兼容规则 |
+| 控制面 API 语义 | [`contracts/api-contract.md`](./contracts/api-contract.md) | `v1.20.0` | `Confirmed` | 浏览器 API 边界、管理员认证、异步命令、AI 任务审计、幂等、多供应商与多模型设置、Collector 需求归属、Collector 定义与两阶段候选规则编辑、Source 传输策略、公告 Item 语义、增量策略与 Checkpoint、规则完整性证据、错误和兼容规则 |
 | 控制面 API 语法 | [`contracts/openapi.yaml`](./contracts/openapi.yaml) | `extrio.control-plane.v1` | `Confirmed` | `/api/v1` OpenAPI 3.1 机器合同与生成类型来源 |
 | 运行时行为 | [`runtime-contract.md`](./runtime-contract.md) | `v0.6.0` | `Confirmed` | 调度、终结、幂等、重试、时间窗口、Checkpoint、交付、漂移和回放 |
 | 安全与合规 | [`security-compliance.md`](./security-compliance.md) | `v0.7.1` | `Confirmed` | Alpha 管理员认证、租户演进边界、凭据、网络、内容、隐私和审计 |

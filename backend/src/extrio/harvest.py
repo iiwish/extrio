@@ -467,6 +467,8 @@ def build_gather_spec(
     if archive_hosts := ccgp_search_hosts(collector['sourceUrl']):
         spec['sourceContext']['allowedHosts'] = sorted(archive_hosts)
     spec["sourceContext"].pop("accessProfileRef", None)
+    if collector.get("accessProfileRef"):
+        spec["sourceContext"]["accessProfileRef"] = collector["accessProfileRef"]
     detail_fields = {
         key: {
             "label": str(label)[:64],

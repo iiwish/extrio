@@ -127,7 +127,7 @@ function RunToolbarActions({ search, onSearch, onRefresh, label, placeholder, re
 function RunRow({ run }: { run: Run }) {
   const { t, i18n } = useTranslation('runs')
   const workspaceLink = useWorkspaceLink()
-  const failed = ['failed', 'timed_out', 'cancelled'].includes(run.status)
+  const failed = ['failed', 'timed_out', 'cancelled', 'auth_expired'].includes(run.status)
   return (
     <Link className={`object-row run-grid run-list-row ${failed ? 'has-error' : ''}`} to={workspaceLink(`/runs/${run.id}`)}>
       <span className="object-primary"><span className="source-icon"><PlayCircle /></span><span><strong>{collectorDisplayName(run.collectorName)}</strong><small title={run.id}>{run.collectorDeleted && <>{t('collectors:management.deleted')} · </>}{run.id}</small></span></span>

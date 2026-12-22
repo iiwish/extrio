@@ -254,6 +254,7 @@
     "partially_succeeded": "Partially succeeded",
     "failed": "Failed",
     "cancelled": "Cancelled",
+    "auth_expired": "Source credentials expired",
     "timed_out": "Timed out",
     "accepted": "Accepted",
     "rejected": "Rejected"

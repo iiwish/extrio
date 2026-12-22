@@ -8,9 +8,17 @@
 
 `GET /api/v1/runs/{id}/evidence` 需认证，返回实际 mode/state、文件数、校验字节数、到期时间和 canReplay/replayReason。当前本地 sampled/metadata_only 始终 canReplay=false，缺失/过期/损坏不得显示完整证据。`Run.localEvidenceRef/localEvidenceDigest` 与 nullable `ItemLineage.artifactId` 保留真实引用边界。Worker 错误使用稳定类别与有界 reason，不返回原始网络/库异常。
 
+## 来源访问档案
+
+`GET /access-profiles` 及 `GET /access-profiles/{id}` 仅允许人工 administrator、engineer 和 reviewer 读取元数据。创建用 POST，更新形状用 `PUT /access-profiles/{id}` 或在 `PUT /access-profiles` 请求体中指定 `id`，轮换与禁用分别用该资源的 `POST /rotate-secret` 和 `POST /disable`。写操作要求人工 administrator 在 15 分钟内确认密码，密码最长 256 字符。Agent Token 无档案接口权限。响应、审计和幂等记录不保存密钥材料。
+
+创建或更新使用 `name`、`authType`、`allowedOrigins`、`allowedPathPrefixes`、`injectionSpec`，可选 `authProbe`、`modelExposure` 和只写 `secret`。形状更新创建新版本，需提供新密钥或另行轮换。轮换请求只含 `secret`。Bearer 与 API Key 使用字符串，Basic 使用 username 和 password 对象，会话使用 Cookie Header 字符串或 Playwright storageState 对象。每个会话档案只导入指定名称，storageState 只保留精确匹配域名的 Cookie，并保留其路径限制。
+
+创建单个 Collector 或编辑候选规则时提交 `accessProfileRef` 的 `profileId` 和 `version`。服务端补全 `shapeDigest`，签名发布后由 Worker 对照版本验证。默认 `deny` 阻止探索和修复，返回 409 `MODEL_EXPOSURE_DENIED`。管理员显式选择 `redacted_samples` 才可使用脱敏样本。鉴权失效时 Operation 为 failed，Run 为 `auth_expired`。更新凭据前，运行、探索与修复返回 409 `AUTH_EXPIRED_REQUIRES_CREDENTIAL`。轮换不自动恢复调度。
+
 ## 全量概览
 
-`GET /overview?timezone=<IANA>` 对已认证用户提供全量数据库聚合，不使用 Run/Item 列表上限。默认时区 UTC；未知时区返回 422 / INVALID_REQUEST，定位 `/timezone`。响应包含 generatedAt、timezone、today、week、monthEntities、collectors 和日/周/月 14/12/12 个趋势桶。自然日、周一和自然月转换为 UTC 半开区间；运行按持久化 created_at 归桶，成功率分母只包含终态，cancelled/timed_out 计失败，queued/running/finalizing 单列。每个请求在一个数据库一致读事务内生成快照。
+`GET /overview?timezone=<IANA>` 对已认证用户提供全量数据库聚合，不使用 Run/Item 列表上限。默认时区 UTC；未知时区返回 422 / INVALID_REQUEST，定位 `/timezone`。响应包含 generatedAt、timezone、today、week、monthEntities、collectors 和日/周/月 14/12/12 个趋势桶。自然日、周一和自然月转换为 UTC 半开区间；运行按持久化 created_at 归桶，成功率分母只包含终态，cancelled/timed_out/auth_expired 计失败，queued/running/finalizing 单列。每个请求在一个数据库一致读事务内生成快照。
 
 本月实体先按实体列表的来源/实体键和观测排序取最新行，再按该行 UTC 入库时间确定月份，避免依赖历史 observedAt 的未声明展示时区。counts 由服务端聚合而不是下载全表后在客户端计算。需要关注入口是独立的来源/最近运行列表投影，不是全量异常数量。MSW 隔离模式不回退读取真实概览，明确返回不可用。
 
@@ -63,7 +71,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 合同 ID | `extrio.control-plane.v1` |
-| 合同版本 | `v1.19.0` |
+| 合同版本 | `v1.20.0` |
 | 对应产品版本 | `v0.6` |
 | 状态 | `Confirmed` |
 | 机器合同 | [`openapi.yaml`](./openapi.yaml) |

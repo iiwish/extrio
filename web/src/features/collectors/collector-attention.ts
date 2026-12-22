@@ -1,6 +1,6 @@
 import type { CollectorDetail, Run } from '@/api/types'
 
-export const attentionRunStatuses = new Set(['partially_succeeded', 'failed', 'cancelled', 'timed_out'])
+export const attentionRunStatuses = new Set(['partially_succeeded', 'failed', 'cancelled', 'timed_out', 'auth_expired'])
 export const activeRunStatuses = new Set(['queued', 'running', 'finalizing'])
 
 const priorities = {
@@ -14,7 +14,7 @@ export function collectorAttention(collector: CollectorDetail, run?: Run) {
   const latestRun = run?.id === collector.latestRunId ? run : undefined
   // In-flight counters and older run failures are not current completed work.
   if (collector.activeOperationId || (latestRun && activeRunStatuses.has(latestRun.status))) return null
-  const reason = latestRun && ['failed', 'cancelled', 'timed_out'].includes(latestRun.status) ? 'fixFailedRun'
+  const reason = latestRun && ['failed', 'cancelled', 'timed_out', 'auth_expired'].includes(latestRun.status) ? 'fixFailedRun'
     : latestRun?.status === 'partially_succeeded' ? 'partialRun'
     : collector.pendingCollectionVersion ? 'migration'
     : collector.status === 'ready_review' ? 'reviewRule'

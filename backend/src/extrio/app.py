@@ -22,11 +22,14 @@ from fastapi import Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from jsonschema import ValidationError as SchemaError
 from pydantic import AfterValidator
 from starlette.background import BackgroundTask
 
+from extrio import access_profiles as profiles
 from extrio import agent_tokens, analytics, authz, proposals, snapshots, storage_sinks
 from extrio.auth import (
+    MAX_PASSWORD_LENGTH,
     hash_password,
     new_session,
     session_token_hash,
@@ -102,6 +105,19 @@ def persist_published_rule(
     audit_details=None,
 ) -> dict[str, Any]:
     publishing_store = command_store or store
+    try:
+        contracts.validate_gather_spec(collector["candidate"]["gatherSpec"])
+    except SchemaError:
+        raise IntegrityError("candidate violates GatherSpec constraints") from None
+    context = collector["candidate"]["gatherSpec"]["sourceContext"]
+    if ref := context.get("accessProfileRef"):
+        if collector.get("accessProfileRef", ref) != ref:
+            raise IntegrityError("candidate access profile does not match collector")
+        with publishing_store.connect() as conn:
+            for entry in context["entrypoints"]:
+                profiles.resolve(publishing_store, conn, ref, entry)
+    elif collector.get("accessProfileRef"):
+        raise IntegrityError("candidate missing bound access profile")
     rule_signer.validate_registered_identity(publishing_store)
     rule_version = immutable_rule_version(
         collector_id=collector["id"],
@@ -465,6 +481,7 @@ def read_contract_body(
 
 def initialize_api(_app: FastAPI):
     store.initialize()
+    validate_stored_credentials(store, credential_cipher)
     _app.state.deployment_digest = deployment_digest(settings)
     if settings.seed_demo and not store.list_collectors():
         with store.connect() as connection:
@@ -822,8 +839,8 @@ def reauthenticate(request: Request, raw_body: RequestBody):
     body, error = read_contract_body(request, raw_body, required={"password"})
     if error:
         return error
-    if not isinstance(body["password"], str):
-        return platform_error(request, "VALIDATION_FAILED", "密码必须是字符串", 422)
+    if not isinstance(body["password"], str) or len(body["password"]) > MAX_PASSWORD_LENGTH:
+        return platform_error(request, "VALIDATION_FAILED", "密码必须是最多 256 个字符的字符串", 422)
     actor = request.state.auth_user
     if limited := login_limit(request, actor["username"]):
         return limited
@@ -1015,6 +1032,70 @@ def principal_scope(request, scope):
 
 def request_audit(request):
     return {"tenantId": settings.tenant_id, "actorId": request.state.auth_user["id"], "requestId": request.state.request_id}
+
+
+@app.exception_handler(profiles.ProfileError)
+async def profile_error(request: Request, exc: profiles.ProfileError):
+    messages = {
+        "ACCESS_PROFILE_NOT_FOUND": "访问档案不存在",
+        profiles.AuthExpired.code: "来源鉴权已失效，请管理员更新凭据后重新运行。",
+        "MODEL_EXPOSURE_DENIED": "此访问档案禁止向模型发送页面样本。",
+    }
+    return platform_error(request, exc.code, messages.get(exc.code, "访问档案不可用，请检查版本、范围和凭据"),
+                          404 if exc.code == "ACCESS_PROFILE_NOT_FOUND" else 409)
+
+
+@app.get("/api/v1/access-profiles")
+def list_access_profiles():
+    return {"items": profiles.list_profiles(store)}
+
+
+@app.get("/api/v1/access-profiles/{profile_id}")
+def get_access_profile(profile_id: str):
+    with store.connect() as conn:
+        return profiles.get(store, conn, profile_id)
+
+
+def change_profile(request, raw_body, action, profile_id=None):
+    try:
+        body = json.loads(raw_body) if isinstance(raw_body, bytes) else raw_body
+        return profiles.change(store, credential_cipher, request_audit(request), action, body, profile_id,
+                               allow_localhost=settings.allow_http_localhost)
+    except profiles.ProfileError:
+        raise
+    except ValueError:
+        return platform_error(request, "VALIDATION_FAILED", "访问档案或凭据格式无效", 422)
+
+
+@app.post("/api/v1/access-profiles", status_code=201)
+def create_access_profile(request: Request, raw_body: RequestBody):
+    return change_profile(request, raw_body, "create")
+
+
+@app.put("/api/v1/access-profiles")
+def replace_access_profile(request: Request, raw_body: RequestBody):
+    body, error = read_contract_body(request, raw_body, required={"id"}, optional=set(profiles.Shape.model_fields) | {"secret"})
+    if error:
+        return error
+    profile_id = body.pop("id")
+    if not isinstance(profile_id, str):
+        return platform_error(request, "VALIDATION_FAILED", "访问档案 ID 无效", 422)
+    return change_profile(request, body, "update", profile_id)
+
+
+@app.put("/api/v1/access-profiles/{profile_id}")
+def update_access_profile(profile_id: str, request: Request, raw_body: RequestBody):
+    return change_profile(request, raw_body, "update", profile_id)
+
+
+@app.post("/api/v1/access-profiles/{profile_id}/rotate-secret")
+def rotate_access_secret(profile_id: str, request: Request, raw_body: RequestBody):
+    return change_profile(request, raw_body, "rotate", profile_id)
+
+
+@app.post("/api/v1/access-profiles/{profile_id}/disable")
+def disable_access_profile(profile_id: str, request: Request, raw_body: RequestBody):
+    return change_profile(request, raw_body or b"{}", "disable", profile_id)
 
 
 @app.exception_handler(LifecycleError)
@@ -1751,7 +1832,7 @@ def update_candidate_rule(
         return error
     body, error = read_contract_body(
         request, raw_body, required={"listSelector", "detailLinkSelector", "pagination", "fields"},
-        optional={"listFields", "listDateSelector", "officialResolutionVersion"},
+        optional={"listFields", "listDateSelector", "officialResolutionVersion", "accessProfileRef"},
     )
     if error:
         return error
@@ -1804,6 +1885,9 @@ def update_candidate_rule(
             return platform_error(request, "VALIDATION_FAILED", "fields 必须完整覆盖候选输出字段", 422, pointer="/fields")
 
         spec = copy.deepcopy(candidate["gatherSpec"])
+        if "accessProfileRef" in body:
+            _, ref = profiles.resolve(db, db.conn, body["accessProfileRef"], collector["sourceUrl"], binding=True)
+            spec["sourceContext"]["accessProfileRef"] = collector["accessProfileRef"] = ref
         if 'listDateSelector' in body:
             if mode != 'list_detail' or not _valid_selector(body['listDateSelector']):
                 return platform_error(request, 'VALIDATION_FAILED', '列表日期必须是有效的两阶段 selector', 422)
@@ -2012,7 +2096,7 @@ def create_collector(
     if error := require_idempotency(request, idempotency_key):
         return error
     body, body_error = read_contract_body(
-        request, raw_body, required={"name", "intent", "sourceUrl"}, optional={"collectionId", "limits"}
+        request, raw_body, required={"name", "intent", "sourceUrl"}, optional={"collectionId", "limits", "accessProfileRef"}
     )
     if body_error:
         return body_error
@@ -2025,10 +2109,15 @@ def create_collector(
             source_url, source_host = normalize_source_url(
                 body.get("sourceUrl", ""),
                 allow_http_localhost=settings.allow_http_localhost,
+                has_access_profile="accessProfileRef" in body,
                 allow_http_public=db.effective_allow_http_public(),
             )
         except SourceUrlError as exc:
             return platform_error(request, exc.code, str(exc), 422, pointer="/sourceUrl")
+        ref = None
+        if "accessProfileRef" in body:
+            enforce(request, "collector.manage")
+            _, ref = profiles.resolve(db, db.conn, body["accessProfileRef"], source_url, binding=True)
         if db.source_exists(source_url):
             return platform_error(request, "SOURCE_ALREADY_EXISTS", "该 Source URL 已存在", 409, pointer="/sourceUrl")
         for field in ("name", "intent"):
@@ -2061,6 +2150,9 @@ def create_collector(
             status, message = COLLECTION_ERRORS[code]
             pointer = "/collectionId" if code in {"COLLECTION_NOT_FOUND", "COLLECTION_ARCHIVED"} else None
             return platform_error(request, code, message, status, pointer=pointer)
+        if ref:
+            collector["accessProfileRef"] = ref
+            db.save_collector(collector)
         response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
         db.record(scope, idempotency_key, body, 201, collector)
         return collector
@@ -2230,6 +2322,8 @@ def start_exploration(
         collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
+        if ref := profiles.collector_ref(collector):
+            profiles.resolve(db, db.conn, ref, collector["sourceUrl"], ai=True)
         require_active(collector)
         if collector["activeOperationId"]:
             active = db.get_operation(collector["activeOperationId"])
@@ -2296,6 +2390,11 @@ def start_repair(
         collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
+        latest = collector.get("latestRunId")
+        if latest and (db.get_run(latest) or {}).get("status") == "auth_expired":
+            raise profiles.ProfileError(profiles.AuthExpired.code)
+        if ref := profiles.collector_ref(collector):
+            profiles.resolve(db, db.conn, ref, collector["sourceUrl"], ai=True)
         require_active(collector)
         if collector.get("pendingCollectionVersion"):
             return platform_error(request, "MIGRATION_ALREADY_ACTIVE", "字段迁移需要重新生成规则，不使用保持旧合同的规则修复", 409)

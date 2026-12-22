@@ -2164,7 +2164,7 @@ class Store:
         columns = {
             "successful": f"CASE WHEN {status}='succeeded' THEN 1 ELSE 0 END",
             "partial": f"CASE WHEN {status}='partially_succeeded' THEN 1 ELSE 0 END",
-            "failed": f"CASE WHEN {status} IN ('failed','cancelled','timed_out') THEN 1 ELSE 0 END",
+            "failed": f"CASE WHEN {status} IN ('failed','cancelled','timed_out','auth_expired') THEN 1 ELSE 0 END",
             "active": f"CASE WHEN {status} IN ('queued','running','finalizing') THEN 1 ELSE 0 END",
             "accepted": f"CAST(COALESCE({field('r.data', 'acceptedCount')}, '0') AS BIGINT)",
             "rejected": f"CAST(COALESCE({field('r.data', 'rejectedCount')}, '0') AS BIGINT)",

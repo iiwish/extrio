@@ -2,7 +2,7 @@
 
 ## 1.0 适用边界
 
-单组织自托管安全边界以[1.0 适用合同](planning/v1.0-scope-matrix.md)和[运维手册](self-hosted-operations.md)为准：本地 administrator/engineer/reviewer/viewer、可撤销会话、服务端 RBAC、受限匿名网络、受保护的本地签名/加密 key、不可变规则与审计、离线一致备份恢复。首次与最后管理员保护、密码重置和并发登录的会话创建在数据库内协调；已存在密文/注册公钥时丢失 key 必须失败关闭。实际发布 actor 进入证明；同一人可承担批准与审核，不冒充四眼策略。MCP 经 HTTP 传递 Agent Token，由控制面同时校验角色与作用域。令牌明文仅在创建时返回一次，禁止记录到日志和审计事件。当前运行适配器拒绝 AccessProfile 凭据注入、POST、静态认证 Header 和访问控制绕过。
+单组织自托管安全边界以[1.0 适用合同](planning/v1.0-scope-matrix.md)和[运维手册](self-hosted-operations.md)为准：本地 administrator/engineer/reviewer/viewer、可撤销会话、服务端 RBAC、受限匿名网络、受保护的本地签名/加密 key、不可变规则与审计、离线一致备份恢复。首次与最后管理员保护、密码重置和并发登录的会话创建在数据库内协调；已存在密文/注册公钥时丢失 key 必须失败关闭。实际发布 actor 进入证明；同一人可承担批准与审核，不冒充四眼策略。MCP 经 HTTP 传递 Agent Token，由控制面同时校验角色与作用域。令牌明文仅在创建时返回一次，禁止记录到日志和审计事件。运行适配器仅通过 AccessProfile 注入来源凭据，拒绝 POST、静态认证 Header 和访问控制绕过。
 
 下文的多租户隔离、OIDC/MFA、四眼审批、凭据代理、Kafka、Secret Manager、只持公钥的分布式 Worker、对象存储与集群网络策略是后续平台设计合同，不是本机共享卷部署已经提供的安全隔离。生产仍需运维负责 TLS、系统访问、卷和备份加密、最小数据库账号及密钥事故响应；有限本地测试不证明这些外部控制已配置。
 
@@ -82,23 +82,15 @@ Extrio 必须保护：
 
 ### 6.1 支持类型
 
-v0.2 支持 `none`、`basic`、`bearer`、`cookie`、`apikey` 和 `hmac`。AccessProfile 是稳定身份；每个 Active AccessProfileVersion 固定认证类型、精确 scheme/host/port/path scope、`header`/`cookie`/`proxy` 注入位置、Secret Manager 引用、代理引用和非敏感策略。注入位置不得为 URL path 或 query，任何版本对象均不得保存可用 secret 明文。
+匿名访问省略档案。档案支持 `bearer`、`api_key_header`、`basic`、`cookie_session`。凭据只能注入声明的 Header 或 Cookie，禁止 URL 和连接控制字段。版本与加密材料分表存储，密文载荷绑定档案 ID、版本和代际，指纹使用实例密钥的 HMAC-SHA256。
 
 ### 6.2 运行时注入
 
-1. 控制面向 Worker 签发绑定 `tenantId + runId + accessProfileVersionId + audience` 的短期 job token。
-2. Worker 使用 token 从凭据代理获取仅完成当前任务所需的 material。
-3. material 只存在于 Worker 进程内存，在请求发送前注入，并在任务结束、取消或租约失效时销毁。
-4. job token 和 material 不得写入 Redis、GatherSpec、Artifact、日志、错误消息、trace attribute 或 crash dump。
-5. Worker 不得列举 Tenant 的其他 Secret，也不得获得 Secret Manager 管理权限。
-6. 携带 AccessProfileVersion 的请求必须使用 HTTPS；每次 redirect 先移除凭据并重新验证 exact origin/path scope，禁止 HTTPS 降级和自动跨 origin 转发。
+Worker 领取任务并校验规则签名后在内存解密。每次发送前独立验证 HTTPS、精确 origin、路径段前缀与代际。robots 请求保持匿名，跨源跳转后不再注入。受限浏览器通过 SourceNetwork 读取，响应剥离 Set-Cookie。回显的秘密及其 URL 编码和 Base64 表示在进入样本、证据与业务输出前替换为 `[redacted]`。模型样本默认拒绝外发。
 
 ### 6.3 轮换与失效
 
-- Secret 必须支持无规则变更轮换。
-- AccessProfile 的认证类型、注入位置、origin/path scope、代理地域或权限范围变化必须创建新 AccessProfileVersion，并触发受影响 RuleVersion 重新验证。
-- 禁用 AccessProfile 或撤销 AccessProfileVersion 必须阻止新 Run；运行中 Run 在下一次凭据读取或续租时停止。
-- 每次生产凭据解析记录不含明文的 AuditEvent：actor/service、profileId、runId、结果和时间。
+形状更新须重签，独立轮换保留规则摘要。禁用阻止新 Run 及运行中的后续请求。非 robots 的 401、403 或登录及未授权 SSO 重定向终止采集，Run 记录 `auth_expired`。只有仍匹配的凭据代际会被标为过期并暂停来源调度。修复入口要求先更新凭据。
 
 ## 7. 出站网络与 SSRF 防护
 

@@ -348,8 +348,10 @@ def test_authorization_matrix_and_openapi_parity():
 
     groups = {
         ("administrator",): (
+            "profile.manage "
             "user.read user.manage token.read token.manage token.revoke settings.manage analytics.manage sink.operate sink.manage"
         ),
+        ("administrator", "engineer", "reviewer"): "profile.read",
         ("administrator", "reviewer"): "collection.publish rule.publish proposal.approve proposal.reject",
         ("administrator", "engineer"): (
             "collection.create collection.edit collection.manage collector.create collector.manage ai.explore "
@@ -362,7 +364,7 @@ def test_authorization_matrix_and_openapi_parity():
     }
     roles = {action: group for group, names in groups.items() for action in names.split()}
     assert set(roles) == set(authz.POLICIES)
-    sensitive = {"sink.manage", "user.manage", "token.manage"}
+    sensitive = {"profile.manage", "sink.manage", "user.manage", "token.manage"}
     for role in ROLES:
         actor = {"role": role, "reauthenticatedAt": utc_now()}
         assert not authz.authorize(actor, "unregistered").allowed

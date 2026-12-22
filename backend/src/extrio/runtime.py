@@ -115,12 +115,12 @@ class CrawleeRuntime:
         query[str(pagination["parameter"])] = str(int(pagination["start"]) + page_index * int(pagination["step"]))
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
-    async def run(self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback) -> RunResult:
+    async def run(self, collector: dict[str, Any], run: dict[str, Any], progress: ProgressCallback, *, credentials=None) -> RunResult:
         spec = collector["candidate"]["gatherSpec"]
         from extrio.official_documents import validate_resolution
 
         validate_resolution(spec)
-        if spec["sourceContext"].get("accessProfileRef"):
+        if bool(spec["sourceContext"].get("accessProfileRef")) != bool(credentials):
             raise SourceNetworkError("anonymous_get_only")
         for stage in (spec["collect"]["list"], spec["collect"].get("detail") or {}):
             request = stage.get("request") or {}
@@ -135,6 +135,7 @@ class CrawleeRuntime:
         rate_limit = spec["sourceContext"].get("rateLimit", {})
         network = SourceNetwork(
             set(spec["sourceContext"]["allowedHosts"]),
+            credentials=credentials,
             allow_localhost=get_settings().allow_http_localhost,
             allow_http=self.allow_http(),
             max_redirects=int(request_policy.get("maxRedirects", 5)),
@@ -168,6 +169,8 @@ class CrawleeRuntime:
                 metrics['warningCount'] += 1
                 result = RunResult([], metrics, 'source_rate_limited', f'{max(0.01, monotonic() - network.started):.1f}s',
                                    coverage_progress=run.get('coverageProgressBefore'))
+            if credentials:
+                credentials.check()
             result.source_requests = network.requests_used
             result.retry_after_seconds = network.retry_after
             result.evidence_digest = evidence.finish(complete=True)

@@ -5,7 +5,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 规范标识 | `extrio.gather.v1` |
-| 文档版本 | `v1.6.0` |
+| 文档版本 | `v1.7.0` |
 | 状态 | `Confirmed` |
 | JSON Schema | [`gather-spec.schema.json`](./gather-spec.schema.json) |
 | 提取语义 | [`extraction-semantics.md`](./extraction-semantics.md) |
@@ -120,7 +120,7 @@ RuleVersion 必须完整保存这些字段。运行时不得用数据库中的�
 
 ### 7.2 AccessProfile
 
-`accessProfileRef` 包含 AccessProfile 与 AccessProfileVersion ID，不是 Secret Manager path。没有认证时省略。存在该引用时所有 entrypoint 必须使用 HTTPS；认证 Header、Cookie、签名和代理 material 在请求发送前由 Worker 按精确 origin/path scope 注入，不进入规则或日志。
+`accessProfileRef` 包含 `profileId`、正整数 `version`、签名覆盖的 `shapeDigest`。匿名时省略。保留的双 ID 示例用于离线验签，不能解析为运行凭据。所有带档案的入口必须使用 HTTPS。规则不含密钥、密钥指纹或代际。
 
 ### 7.3 Transport
 
@@ -138,8 +138,8 @@ EPS 原始模板、匿名 GET 响应及实际使用的脚本/CSS 保留为原始
 - `rateLimit.rps`、`burst` 和 `maxConcurrency` 是该规则允许的上限，不覆盖平台、Tenant 或 Source 更严格的动态限制。
 - `timeoutMs` 是单请求总超时。
 - `maxResponseBytes` 以解压后的响应体计算。
-- `headers` 仅允许非敏感静态 Header；Authorization、Cookie、Proxy-Authorization 和平台保留 Header 由语义校验拒绝。
-- Redirect 不继承凭据。目标 URL 通过 allowedHosts 和 AccessProfileVersion origin scope 后，Worker 才能为目标重新解析并注入凭据；禁止 HTTPS 降级。
+- `headers` 仅允许 Accept 和 Accept-Language，名称不区分大小写。
+- 同源重定向每跳按 HTTPS、精确 origin、路径段前缀和代际复核。跨源跳转清除自定义 Header 和凭据，后续跳转保持匿名。禁止 HTTPS 降级。
 
 ## 8. Selector 与字段规则
 

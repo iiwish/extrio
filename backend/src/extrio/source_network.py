@@ -1,13 +1,14 @@
-"""Anonymous source egress shared by HTTP crawling and restricted Chromium."""
+"""Guarded source egress shared by HTTP crawling and restricted Chromium."""
 
 import asyncio
 import ipaddress
+import logging
 import socket
 import ssl
 import weakref
 import zlib
 from contextlib import asynccontextmanager
-from contextvars import Context
+from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -17,6 +18,14 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
+
+from extrio.access_profiles import CredentialProvider, origin
+
+# HTTPX and httpcore can log URLs, reason phrases and raw echoed response
+# headers before application code sees a response. Limit suppression to this task.
+_private_hop = ContextVar("private_source_hop", default=False)
+for _logger in ("httpx", "httpcore.http11", "httpcore.http2", "httpcore.connection"):
+    logging.getLogger(_logger).addFilter(lambda _record: not _private_hop.get())
 
 
 class SourceNetworkError(RuntimeError):
@@ -149,7 +158,9 @@ class SourceNetwork:
         requests_per_second: float | None = None,
         max_attempts: int = 3,
         upgrade_fudan_original: bool = False,
+        credentials: CredentialProvider | None = None,
     ):
+        self.credentials = credentials
         self.allowed_hosts = {host.lower().rstrip(".") for host in allowed_hosts}
         self.allow_localhost = allow_localhost
         self.allow_http = allow_http
@@ -212,7 +223,9 @@ class SourceNetwork:
             port = parts.port or (443 if parts.scheme == "https" else 80)
         except ValueError as exc:
             raise SourceNetworkError("invalid_url") from exc
-        if parts.scheme not in {"https", "http"} or not host or parts.username or parts.password:
+        if self.credentials and parts.scheme != "https":
+            raise SourceNetworkError("https_required")
+        if parts.scheme not in {"https", "http"} or not host or parts.username is not None or "\\" in url or parts.port == 0:
             raise SourceNetworkError("invalid_url")
         if host not in self.allowed_hosts:
             raise SourceNetworkError("host_not_allowed")
@@ -237,14 +250,14 @@ class SourceNetwork:
         original = httpx.URL(url)
         return original.copy_with(host=addresses[0], fragment=None), original.netloc.decode(), host
 
-    async def fetch(self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False) -> SourceResponse:
+    async def fetch(self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False, robots: bool = False) -> SourceResponse:
         remaining = self.budget.max_seconds - (monotonic() - self.started)
         if remaining <= 0:
             raise SourceNetworkError("duration_exceeded")
         try:
             async with asyncio.timeout(remaining):
                 async with self.slots:
-                    result = await self._fetch(url, follow_redirects=follow_redirects, respect_robots=respect_robots)
+                    result = await self._fetch(url, follow_redirects=follow_redirects, respect_robots=respect_robots, robots=robots)
                 self.final_urls[url] = result.url
                 return result
         except TimeoutError as exc:
@@ -254,7 +267,8 @@ class SourceNetwork:
         except httpx.HTTPError as exc:
             raise SourceNetworkError("source_connection_failed") from exc
 
-    async def _fetch(self, url: str, *, follow_redirects: bool, respect_robots: bool = False) -> SourceResponse:
+    async def _fetch(self, url: str, *, follow_redirects: bool, respect_robots: bool = False, robots: bool = False) -> SourceResponse:
+        trusted_chain = not robots
         for _hop in range(self.max_redirects + 1):
             if self.rate_limit_response is not None:
                 raise SourceNetworkError('source_rate_limited')
@@ -266,7 +280,18 @@ class SourceNetwork:
                     raise SourceNetworkError("source_rate_limited")
                 try:
                     async with asyncio.timeout(self.request_timeout):
-                        result = await self._request(url, pinned_url, host_header, tls_name)
+                        headers = {}
+                        if self.credentials:
+                            await self.credentials.check_hop()
+                        if trusted_chain and (not self.credentials or self.credentials.shape.matches(url)):
+                            headers = {k: v for k, v in self.static_headers.items() if k.lower() in {"accept", "accept-language"}}
+                            if self.credentials:
+                                headers.update(self.credentials.headers(url))
+                        token = _private_hop.set(self.credentials is not None)
+                        try:
+                            result = await self._request(url, pinned_url, host_header, tls_name, headers, robots)
+                        finally:
+                            _private_hop.reset(token)
                 except TimeoutError as exc:
                     raise SourceNetworkError("source_request_timed_out") from exc
             hint = retry_after_seconds(result.headers.get('retry-after'))
@@ -293,6 +318,7 @@ class SourceNetwork:
                     next_url = upgraded
                 else:
                     raise SourceNetworkError("redirect_https_downgrade")
+            trusted_chain = trusted_chain and origin(url) == origin(next_url)
             await self.target(next_url)
             if not follow_redirects:
                 if self.max_redirects == 0:
@@ -302,14 +328,14 @@ class SourceNetwork:
             url = next_url
         raise SourceNetworkError("redirect_limit_exceeded")
 
-    async def _request(self, url, pinned_url, host_header, tls_name):
+    async def _request(self, url, pinned_url, host_header, tls_name, headers, robots):
         peer = (tls_name, pinned_url.port)
         if pinned_url.scheme == "https" and peer in self._tls_compatibility:
             return await self._request_once(
-                url, pinned_url, host_header, tls_name, verify=self._tls_compatibility[peer]
+                url, pinned_url, host_header, tls_name, headers, robots, verify=self._tls_compatibility[peer]
             )
         try:
-            return await self._request_once(url, pinned_url, host_header, tls_name)
+            return await self._request_once(url, pinned_url, host_header, tls_name, headers, robots)
         except httpx.ConnectError as exc:
             if pinned_url.scheme != "https" or not _bad_ecpoint(exc):
                 raise
@@ -318,11 +344,11 @@ class SourceNetwork:
         context = httpx.create_ssl_context(verify=True, trust_env=False)
         context.minimum_version = max(context.minimum_version, ssl.TLSVersion.TLSv1_2)
         context.set_ecdh_curve("prime256v1")
-        result = await self._request_once(url, pinned_url, host_header, tls_name, verify=context)
+        result = await self._request_once(url, pinned_url, host_header, tls_name, headers, robots, verify=context)
         self._tls_compatibility[peer] = context
         return result
 
-    async def _request_once(self, url, pinned_url, host_header, tls_name, *, verify=True):
+    async def _request_once(self, url, pinned_url, host_header, tls_name, headers, robots, *, verify=True):
         if self.rate_limit_response is not None:
             raise SourceNetworkError('source_rate_limited')
         if self.budget.max_requests is not None and self.requests_used >= self.budget.max_requests:
@@ -335,10 +361,17 @@ class SourceNetwork:
             async with client.stream(
                 "GET",
                 pinned_url,
-                headers={**self.static_headers, "Host": host_header, "User-Agent": "Extrio/1.0", "Accept-Encoding": "identity"},
+                headers={**headers, "Host": host_header, "User-Agent": "Extrio/1.0", "Accept-Encoding": "identity"},
                 extensions={"sni_hostname": tls_name},
             ) as response:
                 headers = dict(response.headers)
+                headers.pop("set-cookie", None)
+                if self.credentials:
+                    if not robots:
+                        location = headers.get("location") if response.status_code in {301, 302, 303, 307, 308} else None
+                        self.credentials.probe(response.status_code, urljoin(url, location) if location else None)
+                    headers = {k: self.credentials.scrub(v.encode()).decode() for k, v in headers.items()
+                               if self.credentials.scrub(k.encode()) == k.encode()}
                 encoding = headers.get("content-encoding", "identity").lower()
                 if encoding not in {"", "identity", "gzip", "deflate"}:
                     raise SourceNetworkError("encoded_response_unsupported")
@@ -367,7 +400,8 @@ class SourceNetwork:
                     chunks.append(chunk)
                 if decoder and (not decoder.eof or decoder.unused_data):
                     raise SourceNetworkError("invalid_content_encoding")
-                result = SourceResponse(url, response.status_code, headers, b"".join(chunks))
+                body = b"".join(chunks)
+                result = SourceResponse(url, response.status_code, headers, self.credentials.scrub(body) if self.credentials else body)
         return result
 
     async def check_robots(self, url: str, *, within_slot: bool = False) -> None:
@@ -375,9 +409,9 @@ class SourceNetwork:
         origin = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
         if origin not in self.robots:
             response = (
-                await self._fetch(f"{origin}/robots.txt", follow_redirects=True)
+                await self._fetch(f"{origin}/robots.txt", follow_redirects=True, robots=True)
                 if within_slot
-                else await self.fetch(f"{origin}/robots.txt")
+                else await self.fetch(f"{origin}/robots.txt", robots=True)
             )
             parser = RobotFileParser()
             if response.status in {404, 410}:

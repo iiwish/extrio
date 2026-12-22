@@ -29,6 +29,8 @@ POLICIES = {
     "auth.reauthenticate": Policy(ROLES),
     "user.read": Policy(ADMIN),
     "user.manage": Policy(ADMIN, step_up=True),
+    "profile.read": Policy((*ENGINEERS, ROLE_REVIEWER)),
+    "profile.manage": Policy(ADMIN, step_up=True),
     "token.read": Policy(ADMIN),
     "token.revoke": Policy(ADMIN),
     "token.manage": Policy(ADMIN, step_up=True),
@@ -72,7 +74,7 @@ def authorize(principal, action, resource=None) -> Decision:
     if policy is None or principal.get("role") not in policy.roles:
         return denied
     local = principal.get("id") == "user_local_development"
-    if local and action.startswith(("token.", "proposal.approve", "proposal.reject", "auth.")):
+    if local and action.startswith(("profile.", "token.", "proposal.approve", "proposal.reject", "auth.")):
         return Decision(False, "AUTH_REQUIRED")
     if principal.get("agentTokenId") or principal.get("actorType") == "agent":
         scopes = policy.agent_scopes
@@ -117,6 +119,13 @@ def visible_source(store, source, allowed_ids):
 
 
 ROUTES = {
+    "GET /access-profiles": "profile.read",
+    "GET /access-profiles/{profile_id}": "profile.read",
+    "POST /access-profiles": "profile.manage",
+    "PUT /access-profiles": "profile.manage",
+    "PUT /access-profiles/{profile_id}": "profile.manage",
+    "POST /access-profiles/{profile_id}/rotate-secret": "profile.manage",
+    "POST /access-profiles/{profile_id}/disable": "profile.manage",
     "GET /agent-identity": "identity.read",
     "GET /agent-tokens": "token.read",
     "POST /agent-tokens": "token.manage",
