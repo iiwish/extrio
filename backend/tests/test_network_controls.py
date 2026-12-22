@@ -3,6 +3,8 @@ import base64
 import json
 import logging
 import socket
+import ssl
+import threading
 from time import monotonic
 from uuid import uuid4
 
@@ -13,10 +15,13 @@ from referencing import Registry, Resource
 from test_access_profiles import SHAPE, make_source
 from test_access_profiles import cipher as cipher
 from test_agent_tokens import admin as admin
+from test_api import ready_review_collector
 from test_collection_versions import client as client
 from test_collection_versions import command
 from test_collector_lifecycle import validate_schema
 from test_collector_reassignment import published
+from test_source_network import public_dns as public_dns
+from test_source_network import tls_connect_error
 from test_users import PASSWORDS, login_client, make_user
 from test_users import user_store as user_store
 
@@ -117,6 +122,62 @@ async def test_ssrf_on_both_sides_and_dns_recheck(client, monkeypatch):
         ]:
             with pytest.raises(SourceNetworkError, match=reason):
                 await net.fetch(url)
+
+
+@pytest.mark.parametrize(
+    "address", ["64:ff9b::169.254.169.254", "64:ff9b::127.0.0.1", "64:ff9b::10.0.0.1", "::ffff:0:127.0.0.1", "fec0::1"]
+)
+async def test_reserved_ipv6_rejected_for_proxy_and_target(monkeypatch, address):
+    records = [(socket.AF_INET6, 1, 6, "", (ip, 443, 0, 0)) for ip in ("2606:4700:4700::1111", address)]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: records)
+    with pytest.raises(controls.NetworkError, match="PROXY_ADDRESS_BLOCKED"):
+        proxy_pools.address("proxy.test", 443, "")
+    async with SourceNetwork({"source.test", address}) as net:
+        for url in ("https://source.test/", f"https://[{address}]/"):
+            with pytest.raises(SourceNetworkError, match="network_address_blocked"):
+                await net.target(url)
+
+
+@pytest.mark.parametrize("mode", ["pool", "tunnel"])
+def test_candidate_binding_and_ai_dispatch_require_static_endpoint(admin, cipher, mode):
+    source = ready_review_collector(app.store)
+    path = "/api/v1/collectors/" + source["id"]
+    shape = SHAPE | dict(allowedOrigins=["https://example.com"], allowedPathPrefixes=["/list"], modelExposure="redacted_samples")
+    profile = admin.post("/api/v1/access-profiles", json=shape | {"secret": "x-key"}).json()
+    ref = dict(profileId=profile["id"], version=profile["version"], shapeDigest=profile["shapeDigest"])
+    pool = create_pool(admin, "static_pool" if mode == "pool" else "tunnel")
+    endpoint = add(admin, pool)
+    policy = {"mode": "pool", "poolId": pool} if mode == "pool" else {"mode": "endpoint", "endpointId": endpoint}
+    assert config(source, admin, egressPolicy=policy).status_code == 200
+    candidate = source["candidate"]
+    body = {k: candidate[k] for k in ("listSelector", "detailLinkSelector", "pagination")}
+    body["fields"] = [{"key": field["key"], "selector": field["selector"]} for field in candidate["fields"]]
+    body["accessProfileRef"] = ref
+    refused = command(admin, "PATCH", path + "/candidate-rule", body)
+    assert refused.status_code == 422 and refused.json()["code"] == "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT"
+    stored = app.store.get_collector(source["id"])
+    assert not stored.get("accessProfileRef") and stored["candidate"] == candidate
+
+    # An old candidate may carry a binding even when the collector has none.
+    stored["candidate"]["gatherSpec"]["sourceContext"]["accessProfileRef"] = ref
+    app.store.save_collector(stored)
+    for action in ("explorations", "repairs"):
+        refused = command(admin, "POST", f"{path}/{action}")
+        assert refused.status_code == 422 and refused.json()["code"] == "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT"
+    assert not app.store.list_operations()
+
+
+def test_ai_dispatch_rejects_unavailable_proxy_without_queueing(client):
+    source = ready_review_collector(app.store)
+    pool = create_pool(client)
+    endpoint = add(client, pool)
+    assert config(source, client, egressPolicy={"mode": "endpoint", "endpointId": endpoint}).status_code == 200
+    assert client.patch(f"{NODES}/{endpoint}", json={"enabled": False}).status_code == 200
+    for action in ("explorations", "repairs"):
+        refused = command(client, "POST", f"/api/v1/collectors/{source['id']}/{action}")
+        assert refused.status_code == 409 and refused.json()["code"] == "PROXY_UNAVAILABLE"
+    assert not app.store.list_operations()
+    assert not app.store.get_collector(source["id"])["activeOperationId"]
 
 
 def test_profile_route_guard_at_save_and_dispatch(admin, cipher):
@@ -315,6 +376,48 @@ async def test_transport_trip_fallback_and_probe(client, monkeypatch, caplog):
     assert result["state"] == "healthy" and result["consecutiveTransportErrors"] == 0 and result["cooldownUntil"] is None
 
 
+async def test_malformed_socks_handshake_trips_node_and_fails_over(client, monkeypatch):
+    monkeypatch.setattr(app.settings, "proxy_host_allowlist", "127.0.0.1")
+    monkeypatch.setattr(get_settings(), "proxy_host_allowlist", "127.0.0.1")
+    greetings = []
+
+    async def broken_socks(reader, writer):
+        try:
+            greetings.append(await reader.readexactly(3))
+            writer.write(b"malformed")
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def healthy_http(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async with (
+        await asyncio.start_server(broken_socks, "127.0.0.1", 0) as bad,
+        await asyncio.start_server(healthy_http, "127.0.0.1", 0) as good,
+    ):
+        pool = create_pool(client, defaultRpsPerEgress=32)
+        failed = add(client, pool, host="127.0.0.1", port=bad.sockets[0].getsockname()[1], scheme="socks5")
+        fallback = add(client, pool, host="127.0.0.1", port=good.sockets[0].getsockname()[1])
+        for count, state in enumerate(("degraded", "degraded", "tripped"), start=1):
+            egress = route(pool)
+            egress.current = next(node for node in egress.nodes if node["id"] == failed)
+            async with SourceNetwork({"93.184.216.34"}, egress=egress, request_timeout=3) as net:
+                assert (await net.fetch(TARGET.replace("https:", "http:"))).body == b"ok"
+                assert net.requests_used == 2 and egress.current["id"] == fallback
+            endpoints = client.get(POOLS).json()["items"][0]["endpoints"]
+            row = next(node for node in endpoints if node["id"] == failed)
+            assert row["state"] == state and row["consecutiveTransportErrors"] == count
+            assert row["lastErrorCode"] == "PROXY_TRANSPORT_FAILED"
+        assert greetings == [b"\x05\x01\x00"] * 3
+        assert [node["id"] for node in route(pool).nodes] == [fallback]
+
+
 async def test_wire_proxy_reuse_and_echo_scrubbing(client, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(app.settings, "proxy_host_allowlist", "127.0.0.1")
@@ -410,8 +513,68 @@ async def test_exhausted_pool_never_falls_back_to_direct_or_exposes_errors(clien
         assert sum(n["consecutiveTransportErrors"] for n in client.get(POOLS).json()["items"][0]["endpoints"]) == 3
 
 
+async def test_close_during_proxy_resolution_prevents_client_creation(client, monkeypatch):
+    pool = create_pool(client)
+    add(client, pool)
+    egress = route(pool)
+    loop = asyncio.get_running_loop()
+    resolving = asyncio.Event()
+    release = threading.Event()
+
+    def proxy(_node):
+        loop.call_soon_threadsafe(resolving.set)
+        assert release.wait(5)
+        return httpx.Proxy("http://1.1.1.1:8080")
+
+    monkeypatch.setattr(egress, "proxy", proxy)
+    net = SourceNetwork({"example.test"}, egress=egress)
+    pending = asyncio.create_task(net._client(egress.current, "example.test", False))
+    try:
+        await asyncio.wait_for(resolving.wait(), 3)
+        closing = asyncio.create_task(net.aclose())
+        await asyncio.sleep(0)
+        assert net.closed and not closing.done()
+    finally:
+        release.set()
+    with pytest.raises(SourceNetworkError, match="source_network_closed"):
+        await pending
+    await closing
+    assert not net.clients
+
+
+async def test_compatibility_context_is_private_to_each_tunnel_client(client, monkeypatch, public_dns):
+    pool = create_pool(client, defaultRpsPerEgress=32)
+    add(client, pool)
+    add(client, pool, port=8081)
+    egress = route(pool)
+    contexts = []
+    original = httpx.AsyncClient
+
+    def capture(**kwargs):
+        contexts.append(kwargs["verify"])
+        return original(**kwargs)
+
+    replies = iter([tls_connect_error("BAD_ECPOINT"), 200, httpx.ProxyError("disconnect"), 200, 200])
+
+    def respond(_):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return httpx.Response(reply)
+
+    monkeypatch.setattr(httpx, "AsyncClient", capture)
+    async with SourceNetwork({"example.test"}, egress=egress, transport=httpx.MockTransport(respond)) as net:
+        for _ in range(3):
+            assert (await net.fetch("https://example.test/")).status == 200
+        assert len(contexts) == 3 and len(set(contexts)) == 3
+        for context in contexts[1:]:
+            assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+            assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+            tls = context.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO(), server_hostname="93.184.216.34")
+            assert tls.server_hostname == "example.test"
+
+
 async def test_https_tunnel_pins_ip_checks_dns_identity_and_keeps_proxy_auth_outside_tls(client, monkeypatch, tmp_path):
-    import ssl
     from datetime import UTC, datetime, timedelta
 
     from cryptography import x509

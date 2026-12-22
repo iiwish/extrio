@@ -19,10 +19,11 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
+from socksio.exceptions import SOCKSError
 
 from extrio.access_profiles import CredentialProvider, origin
-from extrio.egress import Egress, tunnel_context
-from extrio.network_controls import NetworkError
+from extrio.egress import Egress, origin_context, tunnel_context
+from extrio.network_controls import NetworkError, address_blocked
 
 # HTTPX and httpcore can log URLs, reason phrases and raw echoed response
 # headers before application code sees a response. Limit suppression to this task.
@@ -197,7 +198,7 @@ class SourceNetwork:
         self.robots: dict[str, RobotFileParser] = {}
         self.final_urls: dict[str, str] = {}
         self.static_headers: dict[str, str] = {}
-        self._tls_compatibility: dict[tuple[str, int | None], ssl.SSLContext] = {}
+        self._tls_compatibility: set[tuple[str, int | None]] = set()
         self.max_redirects = max(0, min(max_redirects, 5))
         self.request_timeout = min(request_timeout, 30)
         self.max_attempts = max(1, min(max_attempts, 3))
@@ -222,14 +223,19 @@ class SourceNetwork:
             gate.changed.set()
         self.host_gates.clear()
         self.egress_gates.clear()
-        if self.clients:
-            self._closing = asyncio.gather(*(client.aclose() for client in self.clients.values()))
-            self.clients.clear()
+        if self.clients or self._client_lock.locked():
+            self._closing = asyncio.create_task(self._close_clients())
         return self._closing
+
+    async def _close_clients(self):
+        async with self._client_lock:
+            clients = list(self.clients.values())
+            self.clients.clear()
+        await asyncio.gather(*(client.aclose() for client in clients))
 
     async def aclose(self):
         if closing := self.close():
-            await closing
+            await asyncio.shield(closing)
 
     async def __aenter__(self) -> "SourceNetwork":
         return self
@@ -309,7 +315,7 @@ class SourceNetwork:
         for address in addresses:
             parsed = ipaddress.ip_address(address)
             local_fixture = self.allow_localhost and parsed.is_loopback and not (self.egress and self.egress.nodes)
-            if (not parsed.is_global or parsed.is_multicast) and not local_fixture:
+            if address_blocked(parsed) and not local_fixture:
                 raise SourceNetworkError("network_address_blocked")
         if parts.scheme == "http" and not self.allow_http:
             if not (self.allow_localhost and all(ipaddress.ip_address(ip).is_loopback for ip in addresses)):
@@ -398,7 +404,7 @@ class SourceNetwork:
                         result = await self._request(url, pinned_url, host_header, tls_name, headers, robots, node)
                 except TimeoutError:
                     raise SourceNetworkError("source_request_timed_out") from None
-                except (httpx.ProxyError, httpx.ConnectTimeout, httpx.ConnectError) as exc:
+                except (httpx.ProxyError, httpx.ConnectTimeout, httpx.ConnectError, SOCKSError) as exc:
                     if not node:
                         raise
                     if isinstance(exc, httpx.ConnectError) and _tls_failure(exc):
@@ -441,36 +447,35 @@ class SourceNetwork:
 
     async def _request(self, url, pinned_url, host_header, tls_name, headers, robots, node):
         peer = (tls_name, pinned_url.port)
-        if pinned_url.scheme == "https" and peer in self._tls_compatibility:
-            return await self._request_once(
-                url, pinned_url, host_header, tls_name, headers, robots, node, verify=self._tls_compatibility[peer]
-            )
+        compatibility = pinned_url.scheme == "https" and peer in self._tls_compatibility
+        options = dict(headers=headers, robots=robots, node=node)
         try:
-            return await self._request_once(url, pinned_url, host_header, tls_name, headers, robots, node)
+            return await self._request_once(url, pinned_url, host_header, tls_name, compatibility=compatibility, **options)
         except httpx.ConnectError as exc:
-            if pinned_url.scheme != "https" or not _tls_failure(exc, "BAD_ECPOINT"):
+            if compatibility or pinned_url.scheme != "https" or not _tls_failure(exc, "BAD_ECPOINT"):
                 raise
         # Some legacy TLS peers mishandle OpenSSL's default group offer. Retry
         # only that handshake failure, retaining CA/hostname checks and pinning.
-        context = httpx.create_ssl_context(verify=True, trust_env=False)
-        context.minimum_version = max(context.minimum_version, ssl.TLSVersion.TLSv1_2)
-        context.set_ecdh_curve("prime256v1")
-        result = await self._request_once(url, pinned_url, host_header, tls_name, headers, robots, node, verify=context)
-        self._tls_compatibility[peer] = context
+        result = await self._request_once(url, pinned_url, host_header, tls_name, compatibility=True, **options)
+        self._tls_compatibility.add(peer)
         return result
 
-    async def _client(self, node, tls_name, verify):
+    async def _client(self, node, tls_name, compatibility):
         # IP-pinned origins can share an address but not a TLS identity.
-        key = (node["id"] if node else None, tls_name, verify)
+        key = (node["id"] if node else None, tls_name, compatibility)
         async with self._client_lock:
+            if self.closed:
+                raise SourceNetworkError("source_network_closed")
             if key not in self.clients:
                 proxy = None
                 if node:
                     proxy = await asyncio.to_thread(self.egress.proxy, node)
                     if self.closed:
                         raise SourceNetworkError("source_network_closed")
-                    if node["scheme"] in ("http", "https"):
-                        verify = tunnel_context(tls_name, verify)
+                if node and node["scheme"] in ("http", "https"):
+                    verify = tunnel_context(tls_name, compatibility=compatibility)
+                else:
+                    verify = origin_context(compatibility=True) if compatibility else True
                 self.clients[key] = httpx.AsyncClient(
                     transport=self.transport,
                     proxy=None if self.transport else proxy,
@@ -481,13 +486,13 @@ class SourceNetwork:
                 )
             return self.clients[key]
 
-    async def _request_once(self, url, pinned_url, host_header, tls_name, headers, robots, node, *, verify=True):
+    async def _request_once(self, url, pinned_url, host_header, tls_name, *, headers, robots, node, compatibility):
         if self.rate_limit_response is not None:
             raise SourceNetworkError("source_rate_limited")
         if self.budget.max_requests is not None and self.requests_used >= self.budget.max_requests:
             raise SourceNetworkError("source_request_budget_exceeded")
         self.requests_used += 1
-        client = await self._client(node, tls_name, verify)
+        client = await self._client(node, tls_name, compatibility)
         # send(Request) bypasses the client's cookie jar on every request.
         sni = node["host"] if node and node["scheme"] == "https" else tls_name
         request = httpx.Request(

@@ -431,6 +431,23 @@ async def test_concurrent_runtime_crawls_share_host_pacing(public_dns):
     assert all(b - a >= 0.15 for a, b in zip(times, times[1:], strict=False))
 
 
+async def test_close_rejects_waiting_direct_clients_and_drains_cache_once():
+    network = SourceNetwork({"example.test", "other.test"})
+    cached = await network._client(None, "example.test", False)
+    async with network._client_lock:
+        waiters = [asyncio.create_task(network._client(None, name, False)) for name in ("example.test", "other.test")]
+        await asyncio.sleep(0)
+        closing = network.close()
+        await asyncio.sleep(0)
+        assert closing is network.close() and not closing.done()
+        assert not cached.is_closed
+    for waiter in waiters:
+        with pytest.raises(SourceNetworkError, match="source_network_closed"):
+            await waiter
+    await asyncio.gather(network.aclose(), network.aclose())
+    assert cached.is_closed and not network.clients
+
+
 async def test_close_wakes_host_waiter_without_reopening_gate():
     network = SourceNetwork({"127.0.0.1"}, max_concurrency=1)
 

@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError
 
-from extrio.network_controls import Concurrency, NetworkError, Rate, StrictModel
+from extrio.network_controls import Concurrency, NetworkError, Rate, StrictModel, address_blocked
 from extrio.store import utc_now
 
 
@@ -56,7 +56,7 @@ def address(host, port, allowlist):
         raise NetworkError("PROXY_ADDRESS_BLOCKED") from None
     allowed = {name.strip().lower() for name in allowlist.split(",")}
     for ip in addresses:
-        if (not ip.is_global or ip.is_multicast) and host.lower() not in allowed and str(ip) not in allowed:
+        if address_blocked(ip) and host.lower() not in allowed and str(ip) not in allowed:
             raise NetworkError("PROXY_ADDRESS_BLOCKED")
     if not addresses:
         raise NetworkError("PROXY_ADDRESS_BLOCKED")

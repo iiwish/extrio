@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Header, Request, Response
 
 from extrio import access_profiles as profiles
+from extrio import network_controls as network
 from extrio import proposals
 from extrio.collector_lifecycle import (
     require_active,
@@ -205,6 +206,8 @@ def update_candidate_rule(
         spec = copy.deepcopy(candidate["gatherSpec"])
         if "accessProfileRef" in body:
             _, ref = profiles.resolve(db, db.conn, body["accessProfileRef"], collector["sourceUrl"], binding=True)
+            policy = network.routing(db, db.conn, collector_id)["egressPolicy"]
+            network.resolve_route(db, db.conn, policy, authenticated=True, for_write=True)
             spec["sourceContext"]["accessProfileRef"] = collector["accessProfileRef"] = ref
         if "listDateSelector" in body:
             if mode != "list_detail" or not _valid_selector(body["listDateSelector"]):
@@ -384,6 +387,7 @@ def start_exploration(
             active = db.get_operation(collector["activeOperationId"])
             if active and active["status"] not in TERMINAL:
                 return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
+        network.plan(db, collector_id, bool(profiles.collector_ref(collector)), db.conn)
         ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
         trigger = "regeneration" if collector.get("activeRuleVersion") or collector.get("candidate") else "initial_generation"
         operation = db.create_async_command(
@@ -455,6 +459,7 @@ def start_repair(
             active = db.get_operation(collector["activeOperationId"])
             if active and active["status"] not in TERMINAL:
                 return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
+        network.plan(db, collector_id, bool(profiles.collector_ref(collector)), db.conn)
         ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
         ai_run = {
             "id": ai_run_id,

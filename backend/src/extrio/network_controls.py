@@ -2,12 +2,17 @@
 
 import hashlib
 import time
+from ipaddress import IPv4Address, IPv6Address
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from extrio import access_profiles
 from extrio.config import get_settings
+
+
+def address_blocked(ip: IPv4Address | IPv6Address) -> bool:
+    return not ip.is_global or ip.is_multicast or ip.is_reserved or getattr(ip, "is_site_local", False)
 
 
 class NetworkError(Exception):

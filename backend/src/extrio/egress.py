@@ -67,11 +67,19 @@ class Egress:
             self.current = node
 
 
-def tunnel_context(tls_name, verify):
+def origin_context(*, compatibility: bool) -> ssl.SSLContext:
+    context = httpx.create_ssl_context(verify=True, trust_env=False)
+    if compatibility:
+        context.minimum_version = max(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        context.set_ecdh_curve("prime256v1")
+    return context
+
+
+def tunnel_context(tls_name: str, *, compatibility: bool) -> ssl.SSLContext:
     # httpcore verifies a CONNECT tunnel against the CONNECT authority. That
     # authority is a pinned IP here. Verify the origin's DNS name and send its
     # SNI instead. Each context is private to that origin and TLS policy.
-    context = httpx.create_ssl_context(verify=True, trust_env=False) if verify is True else verify
+    context = origin_context(compatibility=compatibility)
     wrap = context.wrap_bio
 
     def wrap_origin(incoming, outgoing, **kwargs):
