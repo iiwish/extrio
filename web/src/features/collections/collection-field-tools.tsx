@@ -20,7 +20,11 @@ export function CollectionFieldTools({ requirement, disabled, onImportSource }: 
   const { t } = useTranslation('common')
   const [dialog, setDialog] = useState<{ type: 'template' | 'ai'; revision: number } | null>(null)
   const trigger = useRef<HTMLButtonElement | null>(null)
+  const tenderDraft = requirement.fieldDraft?.fields ?? []
+  const needsBody = tenderDraft.length === 5 && ['title', 'publishedAt', 'buyer', 'budget', 'sourceUrl'].every(key =>
+    tenderDraft.some(field => field.key === key && field.type === 'string'))
   return <>
+    {needsBody && <Button size="sm" variant="outline" disabled={disabled} onClick={() => setDialog({ type: 'template', revision: requirement.revision })}><LayoutTemplate />{t('g2.tenderBody')}</Button>}
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button ref={trigger} size="sm" variant="outline" disabled={disabled}><WandSparkles />{t('fields.tools')}<ChevronDown /></Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-52" onCloseAutoFocus={event => { if (dialog) event.preventDefault() }}>
@@ -36,7 +40,7 @@ export function CollectionFieldTools({ requirement, disabled, onImportSource }: 
 function FieldToolsDialog({ requirement, mode, revision, onClose, restoreFocus }: { requirement: CollectionDetail; mode: 'template' | 'ai'; revision: number; onClose: () => void; restoreFocus: () => void }) {
   const { t, i18n } = useTranslation('common')
   const client = useQueryClient()
-  const [templateId, setTemplateId] = useState('')
+  const [templateId, setTemplateId] = useState('tender_notices_v1')
   const [suggestionId, setSuggestionId] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const templates = useQuery({ queryKey: ['collectionTemplates'], queryFn: api.collectionTemplates, enabled: mode === 'template' })

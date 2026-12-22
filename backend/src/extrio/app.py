@@ -553,7 +553,7 @@ async def active_lifespan(_app: FastAPI):
         if not has_deleted_sources:
             store.create_collector(
                 "北京市公共资源交易演示源",
-                "采集公开招标公告，提取项目名称、采购单位、发布日期、预算和详情链接。",
+                "采集公开招标公告，提取项目名称、采购单位、发布日期、预算、详情链接和公告正文。",
                 f"http://{settings.host}:{settings.port}/demo/tenders",
                 settings.host,
             )

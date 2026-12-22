@@ -467,3 +467,23 @@ def test_proposal_request_response_contracts(admin):
         invalid = {"note": "Review", "extra": False}
         assert not schema(name).is_valid(invalid)
         assert admin.post(P + "/" + value["id"] + "/" + action, json=invalid).status_code == 422
+
+
+def test_full_notice_body_roundtrips_through_parquet_duckdb_and_query(admin):
+    from test_api_output import output_item, seed_items
+
+    source = app.store.create_collector("Notices", "Collect", "https://one.example.com/list", "one.example.com")
+    cid = source["collectionId"]
+    content = "真实段落\n" * 100 + "最后一段"
+    row = output_item("notice", source["id"], "run_body", "2026-09-01 10:00", "key", extracted={"content": content})
+    seed_items(app.store, source["id"], "run_body", [{**row, "content": content}])
+    analytics.rebuild(app.store, cid)
+    folder = analytics.directory(app.store, cid)
+    file = folder / json.loads((folder / "manifest.json").read_text())["partitions"]["run_body"]["file"]
+    sql = "select json_extract_string(extracted_json, '$.content') as body from latest_accepted_entities"
+    with duckdb.connect(str(folder.parent / "analytics.duckdb"), read_only=True) as db:
+        assert db.execute(sql).fetchall() == [(content,)]
+        assert db.execute(sql.replace("latest_accepted_entities", "read_parquet(?)"), [str(file)]).fetchall() == [(content,)]
+    query = f"select length(body) as chars from ({sql})"
+    result = admin.post(API + "/analytics/query", json={"collectionId": cid, "sql": query})
+    assert result.json()["rows"] == [{"chars": len(content)}]

@@ -545,6 +545,14 @@
   border-bottom: 0;
 }
 
+.item-body-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
 .item-list-row.has-error {
   box-shadow: inset 2px 0 #dc6666;
 }

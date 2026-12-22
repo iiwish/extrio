@@ -99,7 +99,29 @@ def selector_value(node: BeautifulSoup | Tag, selector: str, base_url: str) -> s
     return selected.get_text(" ", strip=True)
 
 
-def selector_values(node: BeautifulSoup | Tag, selector: str, base_url: str) -> list[str]:
+def article_text(node: Tag | None) -> str:
+    """Read a selected article without mutating evidence used by other selectors."""
+    if node is None or node.name in {"nav", "footer", "script", "style", "aside", "template"}:
+        return ""
+    article = copy.deepcopy(node)
+    for child in article.select(
+        "script,style,noscript,template,nav,footer,aside,form,button,iframe,object,embed,"
+        "[hidden],[aria-hidden=true],[role=navigation],[role=contentinfo],.breadcrumb,.pagination,.footer,.nav,.navbar"
+    ):
+        child.decompose()
+    for child in reversed(article.select("[style]")):
+        if re.search(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", child.get("style", ""), re.I):
+            child.decompose()
+    for block in article.select("br,p,div,section,article,h1,h2,h3,h4,h5,h6,li,tr,pre,blockquote"):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    for cell in article.select("td,th"):
+        cell.insert_after(" ")
+    lines = (" ".join(line.split()) for line in article.get_text().splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def selector_values(node: BeautifulSoup | Tag, selector: str, base_url: str, *, article=False) -> list[str]:
     raw = selector.removeprefix("css:")
     attribute = None
     if "::attr(" in raw:
@@ -114,7 +136,9 @@ def selector_values(node: BeautifulSoup | Tag, selector: str, base_url: str) -> 
 
     values: list[str] = []
     for selected in node.select(raw):
-        if attribute == "__text__":
+        if article and attribute in (None, "__text__", "__html__"):
+            value = article_text(selected)
+        elif attribute == "__text__":
             value = selected.get_text(" ", strip=True)
         elif attribute == "__html__":
             value = selected.decode_contents()
@@ -203,13 +227,21 @@ def contract_field_values(html: str, source_url: str, field_specs: dict[str, Any
     values: dict[str, Any] = {}
     for key, field in field_specs.items():
         selector = str(field["selector"])
-        matches = (
-            jsonpath_values(document, selector) if selector.startswith("jsonpath:") else selector_values(document, selector, source_url)
-        )
+        article = key in {"content", "body"} and field.get("valueType", "string") == "string"
+        is_json = selector.startswith("jsonpath:")
+        matches = jsonpath_values(document, selector) if is_json else selector_values(document, selector, source_url, article=article)
         if field.get("multipleMatchPolicy") == "error" and len(matches) > 1:
             matches = []
         value = matches[0] if matches else ""
-        value = _apply_transforms(value, field.get("transforms", []), source_url)
+        transforms = field.get("transforms", [])
+        if article:
+            if not isinstance(value, str):
+                value = ""
+            if is_json and "strip_html" in transforms:
+                value = article_text(BeautifulSoup(value, "html.parser"))
+            transforms = [t for t in transforms if t not in ("collapse_whitespace", "strip_html")]
+            value = value.strip()
+        value = _apply_transforms(value, transforms, source_url)
         if value is None:
             # regex_extract found no match: required fields surface as missing
             # through the normal onError quality gate, optional fields yield null.
@@ -359,7 +391,7 @@ def looks_like_dynamic_list_shell(html: str) -> bool:
 def extract_fields(html: str, source_url: str, profile: dict[str, Any] | None = None) -> dict[str, str]:
     profile = profile or DEFAULT_PROFILE
     soup = BeautifulSoup(html, "html.parser")
-    values = {key: selector_value(soup, rule[1], source_url) for key, rule in profile["fieldRules"].items()}
+    values = contract_field_values(html, source_url, {key: {"selector": rule[1]} for key, rule in profile["fieldRules"].items()})
     region_selector = str(profile.get("regionSelector", ""))
     values["region"] = selector_value(soup, region_selector, source_url) if region_selector else "未标注"
     values["region"] = values["region"] or "未标注"
@@ -405,7 +437,7 @@ def build_gather_spec(
             "required": required,
             "onError": "reject_item" if required else "null",
             "multipleMatchPolicy": profile.get("multipleMatchPolicy", "error") if required else "first",
-            "transforms": ["trim", "collapse_whitespace"] if key in {"title", "content"} else ["trim"],
+            "transforms": ["trim", "collapse_whitespace"] if key == "title" else ["trim"],
             **(
                 {"datetimeFormat": "RFC3339", "defaultTimezone": "Asia/Shanghai"}
                 if profile.get("fieldValueTypes", {}).get(key) == "datetime"
@@ -728,6 +760,8 @@ def build_candidate(
     profile = detect_profile(list_html)
     mode = "list_detail" if discover(list_html, collector["sourceUrl"], profile)[0] else "single"
     sample_url, sample_html = detail_samples[0] if detail_samples else (collector["sourceUrl"], list_html)
+    if profile is DEFAULT_PROFILE and BeautifulSoup(sample_html, "html.parser").select_one(".notice-content"):
+        profile = {**profile, "fieldRules": {**FIELD_RULES, "content": ("公告正文", "css:.notice-content::text", True)}}
     values = extract_fields(sample_html, sample_url, profile)
     fields = []
     for key, (label, selector, required) in profile["fieldRules"].items():
@@ -862,6 +896,12 @@ def make_item(
             contract_error = '官方原文解析证据缺失'
         elif resolution.get('error'):
             contract_error = '官方原文解析待审核：' + resolution['error']
+    content = extracted_data.get("content")
+    if isinstance(content, str) and field_specs.get("content", {}).get("required") and content:
+        if titles_consistent(content, str(detail_title or list_title or "")) or content.count("\ufffd") > len(content) * 0.01:
+            contract_error = "正文仅含标题或存在过多乱码"
+        elif re.fullmatch(r"https?://\S+", content):
+            contract_error = "正文仅包含链接"
     decision = "rejected" if required_missing or title_mismatch or contract_error else "accepted"
     identity_fields = gather_spec.get("contract", {}).get("identityFields", [])
     identity_payload = {key: extracted_data.get(key) for key in identity_fields if not _missing(extracted_data.get(key))}
@@ -888,9 +928,8 @@ def make_item(
         "region": values.get("region") or "未标注",
         "publishedAt": bound_value("publishedAt") or values.get("publishedAt") or bound_value("listPublishedAt") or "字段缺失",
         "budget": str(values.get("budget") or values.get("amount") or "不适用"),
-        "content": (
+        "content": content if isinstance(content, str) else (
             bound_value("content")
-            or values.get("content")
             or values.get("body")
             or values.get("description")
             or values.get("contentHtml")

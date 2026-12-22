@@ -39,13 +39,15 @@ def extract(data: bytes, *, allow_footer=False) -> dict:
             raise ValueError('pdf_image_or_incomplete_text_layer_requires_review')
         if known_footer:
             footer_pages.append(index + 1)
-        pages.append(text)
+        else:
+            lines = (" ".join(line.split()) for line in text.splitlines())
+            pages.append("\n".join(line for line in lines if line))
     if any(len(text.strip()) < 20 for text in pages):
         raise ValueError("pdf_image_or_incomplete_text_layer_requires_review")
     text = "\n".join(pages)
     if len(text) > 1_000_000:
         raise ValueError("pdf_text_too_large")
-    return {"text": text, "pages": len(pages), "extraction": "text_layer", **({'footerPages': footer_pages} if footer_pages else {})}
+    return {"text": text, "pages": len(reader.pages), "extraction": "text_layer", **({'footerPages': footer_pages} if footer_pages else {})}
 
 
 if __name__ == "__main__":

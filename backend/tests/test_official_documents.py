@@ -331,3 +331,23 @@ async def test_xmu_complete_amendment_is_not_an_original_link_stub(public_dns, c
     envelope = json.loads(await r.resolve({'detailUrl': 'https://ztb.xmu.edu.cn/cghw/559.chtml', 'listTitle': title}, 1))
     assert bool(envelope['content']) == complete
     assert bool(envelope['resolution']['error']) != complete
+
+
+async def test_embedded_pdf_body_preserves_all_pages_and_documents(public_dns):
+    from pypdf import PdfReader
+
+    writer = PdfWriter()
+    page = PdfReader(io.BytesIO(pdf_bytes())).pages[0]
+    writer.add_page(page)
+    writer.add_page(page)
+    stream = io.BytesIO()
+    writer.write(stream)
+    host = urlsplit(XMU).hostname
+    landing = (f'<div class="ctitle"><h1>{TITLE}</h1><div class="info"><i>2026-10-15</i></div></div>'
+               '<div class="ccontent"><iframe src="/a.pdf"></iframe><embed src="/b.pdf"></div>')
+    docs, _, _ = resolver(XMU, {(host, "/detail"): (200, {}, landing.encode()),
+                                (host, "/a.pdf"): (200, {}, stream.getvalue()), (host, "/b.pdf"): (200, {}, pdf_bytes())})
+    result = json.loads(await docs.resolve({"detailUrl": f"https://{host}/detail", "title": TITLE}, 1))
+    assert result["resolution"]["kind"] == "embedded_pdf_text"
+    assert result["content"].splitlines() == [extract(pdf_bytes())["text"]] * 3
+    assert [d["pages"] for d in result["resolution"]["documents"][1:]] == [2, 1]

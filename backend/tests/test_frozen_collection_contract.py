@@ -272,3 +272,62 @@ def test_repair_preserves_frozen_contract_digest_and_version_ref():
     _apply_repair_contract(repaired, old)
     assert repaired["gatherSpec"]["contract"] == old["contract"]
     assert repaired["gatherSpec"]["collectionVersionRef"] == old["collectionVersionRef"]
+
+
+def test_tender_template_maps_full_body_and_rejects_empty_detail():
+    from extrio.field_suggestions import TEMPLATES
+
+    fields = next(t["fields"] for t in TEMPLATES if t["id"] == "tender_notices_v1")
+    collector, discovery = frozen_tender("https://ztb.xmu.edu.cn/cghw/index.chtml", fields)
+    discovery["list"]["fields"]["content"] = copy.deepcopy(discovery["list"]["fields"]["listTitle"])
+    plan = official_tender_plan(discovery, fields)
+    assert "content" not in plan["list"]["fields"]
+    plan["detail"].update(resolution="official_notice_v1", transport="http")
+    listing = '<li><a href="/cghw/42.chtml">采购公告</a></li>'
+    url = "https://ztb.xmu.edu.cn/cghw/42.chtml"
+    body = "一、项目概况\n" + "采购范围和资格要求。\n" * 50 + "二、交付期限"
+    envelope = {"title": "采购公告", "publishedAt": "2026-12-01", "resolution": {"profile": "official_notice_v1"},
+                "content": body}
+    rule = build_candidate_from_plan(collector, app_module.contracts, plan, listing, [(url, json.dumps(envelope))])
+    spec = rule["gatherSpec"]
+    assert "content" in spec["contract"]["fingerprintFields"]
+    assert spec["contract"]["fieldBindings"]["content"] == "detail.content"
+    records, _ = discover_records_from_spec(listing, collector["sourceUrl"], spec["collect"]["list"])
+    for content in [body, None, "", "   \n  ", [], "采购公告", "https://example.org/a.pdf", "\ufffd" * 100]:
+        item = make_item({**collector, "candidate": rule}, {"id": "run_test", "ruleVersion": "candidate"},
+                         url, json.dumps({**envelope, "content": content}), 1, source_record=records[0])
+        if content == body:
+            assert item["decision"] == "accepted"
+            assert item["content"] == item["extractedData"]["content"] == body
+        else:
+            assert item["decision"] == "rejected"
+            if not isinstance(content, str) or not content.strip():
+                assert not item["content"]
+
+
+def test_generic_article_preserves_paragraphs_and_other_field_evidence():
+    from extrio.harvest import contract_field_values
+
+    html = """<article><nav>首页</nav><p>项目<b>名称</b>：设备</p><div hidden>隐藏</div>
+        <div style="display: none">不展示</div><p>采购时间<br>周三</p>
+        <table><tr><td>预算</td><td>五万元</td></tr></table>
+        <script>alert(1)</script><footer>页脚</footer></article>"""
+    fields = {"content": {"selector": "css:article::text", "transforms": ["collapse_whitespace"]},
+              "other": {"selector": "css:footer::text"}}
+    result = contract_field_values(html, "https://example.org", fields)
+    assert result == {"content": "项目名称：设备\n采购时间\n周三\n预算 五万元", "other": "页脚"}
+
+
+def test_model_body_binding_must_use_detail_and_not_list_teaser():
+    from extrio.collection_fields import constrain_rule_plan
+
+    fields = [field("title"), field("content", identity=False)]
+    collector, discovery = frozen_tender("https://example.org/news", fields)
+    discovery["list"]["fields"]["content"] = copy.deepcopy(discovery["list"]["fields"]["listTitle"])
+    raw = {"detail": {"fields": {"title": {"selector": "h1"}}}, "bindings": {"content": "list.content"}}
+    with pytest.raises(ValueError, match="detail.content"):
+        constrain_rule_plan(normalize_rule_plan(raw, discovery, fields), collector["frozenCollectionVersion"])
+    raw["detail"]["fields"]["content"] = {"selector": "article::text"}
+    plan = constrain_rule_plan(normalize_rule_plan(raw, discovery, fields), collector["frozenCollectionVersion"])
+    assert plan["bindings"]["content"] == "detail.content"
+    assert "content" not in plan["list"]["fields"]

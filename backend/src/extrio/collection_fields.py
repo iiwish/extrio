@@ -65,10 +65,10 @@ DEFAULT_COLLECTION_FIELDS: list[dict[str, Any]] = [
         "key": "content",
         "label": "公告正文",
         "type": "string",
-        "required": False,
+        "required": True,
         "identity": False,
-        "fingerprint": False,
-        "description": "公告全文的纯文本或 Markdown",
+        "fingerprint": True,
+        "description": "详情页或官方原文的完整纯文本，保留段落",
     },
     {
         "key": "category",
@@ -220,6 +220,11 @@ def constrain_rule_plan(plan: dict[str, Any], version: dict[str, Any]) -> dict[s
             plan['list']['fields']['listPublishedAt'] = rule
             plan['bindings']['listPublishedAt'] = 'list.listPublishedAt'
     stages = [plan["list"]] + ([plan["detail"]] if plan["mode"] == "list_detail" else [])
+    if plan["mode"] == "list_detail" and fields.get("content", {}).get("type") == "string":
+        if "content" not in plan["detail"]["fields"]:
+            raise ValueError("公告正文须绑定详情页字段 detail.content")
+        plan["list"]["fields"].pop("content", None)
+        plan["bindings"]["content"] = "detail.content"
     available = {key for stage in stages for key in stage["fields"]}
     missing = fields.keys() - available
     if missing:

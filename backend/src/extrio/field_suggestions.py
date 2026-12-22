@@ -4,7 +4,7 @@ import copy
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from extrio.collection_fields import validate_field_draft
+from extrio.collection_fields import DEFAULT_COLLECTION_FIELDS, validate_field_draft
 from extrio.collection_workflows import finish_command, receipt
 from extrio.store import stable_id, utc_now
 
@@ -22,6 +22,14 @@ def _field(key, label, value_type="string", *, required=False, identity=False, f
 
 
 TEMPLATES = [
+    {
+        "id": "tender_notices_v1",
+        "name": "采购标讯",
+        "version": 1,
+        "fields": [field for field in DEFAULT_COLLECTION_FIELDS if field["key"] in {
+            "title", "publishedAt", "buyer", "budget", "sourceUrl", "content"
+        }],
+    },
     {
         "id": "public_notices_v1",
         "name": "公共公告",

@@ -212,3 +212,14 @@ it('previews templates without writing and disables tools during local editing',
   await user.click(screen.getByRole('button', { name: '编辑字段' }))
   expect(screen.getByRole('button', { name: '字段工具' })).toBeDisabled()
 })
+
+it('offers a reviewed template upgrade for a five-field tender draft', async () => {
+  const fields = ['title', 'publishedAt', 'buyer', 'budget', 'sourceUrl'].map(key => ({ ...title, key, label: key }))
+  const content = { ...title, key: 'content', label: '公告正文', identity: false }
+  vi.spyOn(api, 'collectionTemplates').mockResolvedValue([{ id: 'tender_notices_v1', name: '采购标讯', version: 1, fields: [...fields, content] }])
+  const apply = vi.spyOn(api, 'applyCollectionTemplate')
+  mount(true, { ...value, fieldDraft: { fields } })
+  await userEvent.setup().click(screen.getByRole('button', { name: '查看含正文的标讯模板' }))
+  expect(await within(screen.getByRole('dialog')).findByText('公告正文')).toBeInTheDocument()
+  expect(apply).not.toHaveBeenCalled()
+})

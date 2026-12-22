@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, UnicodeDammit
 
-from extrio.harvest import selector_value, titles_consistent
+from extrio.harvest import article_text, selector_value, titles_consistent
 from extrio.source_network import SourceNetworkError
 
 RESOLUTION = "official_notice_v1"
@@ -183,6 +183,8 @@ class OfficialDocuments:
         self.write(name, response.body)
         docs.append({"role": role, "url": response.url, "requestedUrl": url, "file": name,
                      "sha256": hashlib.sha256(response.body).hexdigest()})
+        if response.body.startswith(b"%PDF-"):
+            return response, ""
         return response, UnicodeDammit(response.body).unicode_markup or response.body.decode("utf-8", errors="replace")
 
     async def resolve(self, record: dict, index: int) -> str:
@@ -210,7 +212,7 @@ class OfficialDocuments:
                     soup = BeautifulSoup(html, "html.parser")
                     value.update(title=selector_value(soup, a, final), publishedAt=date_text(selector_value(soup, b, final)))
                     body = soup.select_one(c)
-                    body_text = text(body)
+                    body_text = article_text(body)
                     complete_amendment = (self.host == 'ztb.xmu.edu.cn' and '更正内容' in body_text
                                           and '其余内容不变' in body_text and bool(re.search('截止时间|开标时间', body_text)))
                     originals = list(dict.fromkeys(urljoin(final, n["href"]) for n in body.select("a[href]")
@@ -282,7 +284,7 @@ class OfficialDocuments:
             raise ValueError("linked_original_project_or_stage_mismatch")
         if landing_date and (landing_date < published if self.profile in ORIGINAL_DATE_PROFILES else landing_date != published):
             raise ValueError("linked_original_publication_date_mismatch")
-        value.update(title=landing_title, publishedAt=published, content=text(soup.select_one(".vF_detail_content")))
+        value.update(title=landing_title, publishedAt=published, content=article_text(soup.select_one(".vF_detail_content")))
         value["resolution"].update(kind="publisher_linked_original", originalTitle=title, originalUrl=url)
         if self.profile in ORIGINAL_DATE_PROFILES:
             value['resolution'].update(originalPublishedAt=published, publisherPublishedAt=landing_date)

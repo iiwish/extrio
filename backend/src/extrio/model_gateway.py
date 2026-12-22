@@ -578,9 +578,9 @@ def normalize_rule_plan(
 
 def official_tender_plan(discovery: dict, expected: list[dict]) -> dict | None:
     """Bind the verified model list to the application-owned official document envelope."""
-    if discovery["mode"] != "list_detail" or {f["key"]: f["type"] for f in expected} != {
-        "title": "string", "publishedAt": "string", "buyer": "string", "budget": "string", "sourceUrl": "string"
-    }:
+    types = {f["key"]: f["type"] for f in expected}
+    base = {"title": "string", "publishedAt": "string", "buyer": "string", "budget": "string", "sourceUrl": "string"}
+    if discovery["mode"] != "list_detail" or types not in (base, {**base, "content": "string"}):
         return None
     discovery = copy.deepcopy(discovery)
     fields = discovery["list"]["fields"]
@@ -597,6 +597,11 @@ def official_tender_plan(discovery: dict, expected: list[dict]) -> dict | None:
         "buyer": capture(r"(?:采购人|采购单位|招标人)(?:信息)?\s*(?:名\s*称)?\s*[:：]\s*([^\s，,。；;]{2,60})"),
         "budget": capture(r"预算(?:金额|价)?\s*(?:[:：]\s*(?:人民币)?|[（(]人民币[）)])\s*([0-9][0-9,.]*\s*万?元)"),
     }
+    for key in ("buyer", "budget"):
+        fields.pop(key, None)
+    if "content" in types:
+        fields.pop("content", None)
+        detail["content"] = {"selector": "$.content", "transforms": ["trim"]}
     return normalize_rule_plan({
         "detail": {"responseType": "json", "fields": detail},
         "rationale": "模型识别公告列表与详情链接，官方原文解析器提供标题、日期和正文，采购人和预算按正文标签提取。",
@@ -871,6 +876,8 @@ Only the internal list.detailUrl handoff may be additional. Missing optional val
 Every field requires selector, valueType, required, onError, multipleMatchPolicy, and transforms.
 Include label when it improves review clarity.
 CSS field selectors are evaluated relative to each list item or the detail document and end in ::text, ::html, or ::attr(name).
+For a requested text body, bind content to the complete detail article container (::text) or JSON content field.
+Exclude navigation, footers, titles alone and list summaries. Do not collapse paragraphs or treat PDF links as text.
 JSON fields use jsonpath: selectors. Preserve any proven url_path transform from discovery for numeric detail IDs.
 For a browser-rendered list with static HTML details, detail.transport may explicitly be http; otherwise omit it to inherit transport.
 When a selector alone cannot isolate the value you may append one regex_extract transform object:

@@ -50,6 +50,17 @@ describe('ItemsPage operational list', () => {
     expect(sourceContext.split(seedRuns[0].items[0].sourceHost)).toHaveLength(2)
   })
 
+  it('shows a bounded, inert preview without truncating stored text', async () => {
+    const item = { ...seedRuns[0].items[0], content: '<script>unsafe()</script><p>采购范围</p><p>' + '设备'.repeat(100) + '</p>' }
+    vi.stubGlobal('fetch', vi.fn(async () => json({ items: [item], page: { nextCursor: null } })))
+    renderPage()
+    const preview = await screen.findByText(/^采购范围 设备/)
+    expect(preview).toHaveClass('item-body-preview')
+    expect(preview.textContent).toHaveLength(121)
+    expect(preview.textContent).toMatch(/…$/)
+    expect(item.content).toContain('设备'.repeat(100))
+  })
+
   it('searches the list while leaving source, collector, and decision filters available', async () => {
     const user = userEvent.setup()
     renderPage()
