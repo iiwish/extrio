@@ -135,6 +135,10 @@
     "incorrect": "Incorrect password. Try again."
   },
   "runtime": {
+    "pdf": "General PDF parsing",
+    "ocrOn": "OCR enabled",
+    "ocrOff": "OCR configured but disabled",
+    "ocrMissing": "OCR not configured",
     "title": "Instance health",
     "refresh": "Refresh instance health",
     "ready": "Ready for collection jobs",

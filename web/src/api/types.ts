@@ -45,11 +45,14 @@ export type UserPage = Schemas['UserPage']
 export type CreateUserInput = Schemas['CreateUserInput']
 export type UpdateUserInput = Schemas['UpdateUserInput']
 
-// NetworkError codes returned by G1-A but missing from the 1.21.0 error enum.
-type NetworkErrorCode = 'NETWORK_DATABASE_CAPACITY' | 'NETWORK_CONFIG_INVALID' | 'ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT'
-  | 'PROXY_ADDRESS_BLOCKED' | 'PROXY_AUTH_REQUIRED' | 'PROXY_IN_USE' | 'PROXY_NOT_FOUND' | 'PROXY_UNAVAILABLE'
 export type PlatformError = Schemas['PlatformError']
-export type NetworkError = Omit<PlatformError, 'code'> & { code: NetworkErrorCode }
+export type Site = Schemas['Site']
+export type SiteList = Schemas['SiteList']
+export type SitePauseResult = Schemas['SitePauseResult']
+export type SiteResumeResult = Schemas['SiteResumeResult']
+export type SiteNetworkInput = Schemas['SiteNetworkInput']
+export type SiteNetworkResult = Schemas['SiteNetworkResult']
+export type FailureClusterList = Schemas['FailureClusterList']
 export type Operation = Schemas['Operation']
 export type RuntimeDiagnostics = Schemas['RuntimeDiagnostics']
 export type RunEvidenceStatus = Schemas['RunEvidence']

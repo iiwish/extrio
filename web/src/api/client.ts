@@ -62,7 +62,7 @@ import type {
   Operation,
   RuntimeDiagnostics,
   RunEvidenceStatus,
-  PlatformError, NetworkError,
+  PlatformError, SiteList, SitePauseResult, SiteResumeResult, SiteNetworkInput, SiteNetworkResult, FailureClusterList,
   PlatformSettings,
   PlatformSettingsInput,
   RepairInput,
@@ -92,7 +92,7 @@ export class ApiRequestError extends Error {
   pointer?: string | null
   readonly status?: number
 
-  constructor(error: PlatformError | NetworkError, status?: number) {
+  constructor(error: PlatformError, status?: number) {
     super(error.message)
     this.status = status
     this.name = 'ApiRequestError'
@@ -134,7 +134,7 @@ async function request<T>(path: string, init?: RequestInit, retried = false): Pr
     if (response.status === 401 && !path.startsWith('/auth/')) {
       window.dispatchEvent(new Event('extrio:auth-required'))
     }
-    const error = (await response.json().catch(() => null)) as PlatformError | NetworkError | null
+    const error = (await response.json().catch(() => null)) as PlatformError | null
     // Replay only an explicitly rejected command, once, with the original idempotency key.
     if (!retried && response.status === 403 && error?.code === 'STEP_UP_REQUIRED' &&
       !path.startsWith('/auth/') && await confirmPassword?.()) {
@@ -420,6 +420,11 @@ export const api = {
     command<CollectorDetail>(`/collectors/${id}/candidate-rule`, { method: 'PATCH', body: JSON.stringify(input) }),
   operation: (id: string) => request<Operation>(`/operations/${id}`),
   cancelOperation: (id: string) => command<Operation>(`/operations/${encodeURIComponent(id)}/cancel`),
+  sites: (query: Record<string, string | number | undefined>, signal?: AbortSignal) => workspacePage<SiteList>('sites', query, signal),
+  failureClusters: (query: { windowHours: number; host?: string; errorCode?: string }, signal?: AbortSignal) => workspacePage<FailureClusterList>('failure-clusters', query, signal),
+  pauseSite: (host: string) => request<SitePauseResult>(`/sites/${encodeURIComponent(host)}/pause-schedules`, { method: 'POST' }),
+  resumeSite: (host: string) => request<SiteResumeResult>(`/sites/${encodeURIComponent(host)}/resume-schedules`, { method: 'POST' }),
+  updateSiteNetwork: (host: string, input: SiteNetworkInput) => request<SiteNetworkResult>(`/sites/${encodeURIComponent(host)}/network-policy`, { method: 'POST', body: JSON.stringify(input) }),
   runtime: () => request<RuntimeDiagnostics>('/runtime'),
   runEvidence: (id: string) => request<RunEvidenceStatus>(`/runs/${encodeURIComponent(id)}/evidence`),
   publish: (id: string, reviewDecisions: Record<string, FieldReviewDecision>) =>

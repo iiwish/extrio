@@ -65,7 +65,7 @@ function validatePayload(stage: Stage, query: unknown, body: unknown) {
     } else params(body,65536)
   } else check(body === undefined)
 }
-function parse(stage: Stage, base: Request, page: boolean) {
+function parse(stage: Stage, base: Request, page: boolean, pageParameter?: string) {
   const result = {...base, method: stage.method}
   delete result.contentType
   delete result.body
@@ -101,7 +101,7 @@ function parse(stage: Stage, base: Request, page: boolean) {
     if ('pageParam' in config) key(config.pageParam)
     if ('pageSizeParam' in config || 'pageSize' in config) {
       key(config.pageSizeParam)
-      check(config.pageSizeParam !== config.pageParam && 'pageSize' in config)
+      check(config.pageSizeParam !== (config.pageParam ?? pageParameter) && 'pageSize' in config)
     }
     for (const [name,max] of Object.entries({startPage:2**31,step:100000,pageSize:10000})) {
       const n = config[name]
@@ -113,13 +113,13 @@ function parse(stage: Stage, base: Request, page: boolean) {
   return result
 }
 
-export function requestChanges(candidate: CandidateRule, draft: Draft, page: boolean) {
+export function requestChanges(candidate: CandidateRule, draft: Draft, page: boolean, pageParameter = candidate.pagination.type === 'page' ? candidate.pagination.parameter : 'page') {
   const {collect,sourceContext} = candidate.gatherSpec
   const original = requestDraft(candidate)
   const changes: Partial<CandidateRuleEditInput> = {}
   const differs = (a: unknown,b: unknown) => JSON.stringify(a) !== JSON.stringify(b)
   try {
-    const list = parse(draft.list,collect.list.request,page)
+    const list = parse(draft.list,collect.list.request,page,pageParameter)
     check(sourceContext.transport !== 'browser' || list.method === 'GET')
     if (differs(draft.list,original.list) || (!page && original.list.pagination)) changes.listRequest = list
     if (draft.detail && collect.detail && differs(draft.detail,original.detail)) {

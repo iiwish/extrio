@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   vi.spyOn(api, 'platformSettings').mockResolvedValue({ allowAnonymousHttp: true, updatedAt: null, updatedBy: null })
   vi.spyOn(api, 'users').mockResolvedValue([])
-  vi.spyOn(api, 'runtime').mockResolvedValue({ ready: false, reason: 'worker_unavailable', liveWorkers: 0, mismatchedWorkers: 0, workers: [], queue: { queuedJobs: 0, runningJobs: 0, oldestDueSeconds: 0 }, heartbeatMaxAgeSeconds: 20, checkedAt: '2026-09-10T00:00:00Z' })
+  vi.spyOn(api, 'runtime').mockResolvedValue({ ocr: { enabled: false, configured: false }, ready: false, reason: 'worker_unavailable', liveWorkers: 0, mismatchedWorkers: 0, workers: [], queue: { queuedJobs: 0, runningJobs: 0, oldestDueSeconds: 0 }, heartbeatMaxAgeSeconds: 20, checkedAt: '2026-09-10T00:00:00Z' })
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 const empty = { providers: [], models: [], defaultModelId: null, updatedAt: null }

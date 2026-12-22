@@ -135,6 +135,10 @@
     "incorrect": "密码不正确，请重试。"
   },
   "runtime": {
+    "pdf": "通用 PDF 解析",
+    "ocrOn": "OCR 已启用",
+    "ocrOff": "OCR 已配置但未启用",
+    "ocrMissing": "OCR 未配置",
     "title": "实例运行状态",
     "refresh": "刷新实例状态",
     "ready": "可接收采集任务",

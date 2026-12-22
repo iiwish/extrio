@@ -40,3 +40,10 @@ it('permits click selectors only in Browser and prohibits Browser POST', () => {
   draft.list.method = 'POST'
   expect(requestChanges(candidate,draft,false)).toBeNull()
 })
+
+it('checks page size against the inherited edited parameter unless explicitly overridden', () => {
+  const draft = requestDraft(candidateRule)
+  draft.list.pagination = '{"location":"query","pageSizeParam":"offset","pageSize":20}'
+  expect(requestChanges(candidateRule,draft,true,'offset')).toBeNull()
+  expect(requestChanges(candidateRule,draft,true,'page')).not.toBeNull()
+})

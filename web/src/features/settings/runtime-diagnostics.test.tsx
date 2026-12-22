@@ -22,3 +22,14 @@ it('reports live slot use and proxy cooldowns', async () => {
   expect(await screen.findByText(/HTTP 2\/8 · 浏览器 1\/2 · AI 0\/2/)).toBeVisible()
   expect(screen.getByText(/降级 1 · 熔断冷却 3/)).toBeVisible()
 })
+
+it.each([
+  [false, false, 'OCR 未配置'],
+  [true, false, 'OCR 已配置但未启用'],
+  [true, true, 'OCR 已启用'],
+] as const)('shows only OCR status for configured=%s enabled=%s', async (configured, enabled, label) => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ready: true, ocr: { configured, enabled, url: 'private-url', token: 'secret-key' } })))
+  render(<QueryClientProvider client={new QueryClient()}><RuntimeDiagnosticsSection /></QueryClientProvider>)
+  expect(await screen.findByText(label)).toBeVisible()
+  expect(document.body).not.toHaveTextContent(/private-url|secret-key/)
+})

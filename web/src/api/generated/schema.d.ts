@@ -4,6 +4,91 @@
  */
 
 export interface paths {
+    "/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator or engineer session. Active sources grouped by normalized host in ascending order. Use windowHours 168 for seven days. */
+        get: operations["listSites"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/failure-clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator or engineer session. Failed, partially succeeded, timed out and auth expired runs by latest update in the selected window. */
+        get: operations["listFailureClusters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sites/{host}/pause-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator or engineer session. Pause all enabled schedules. */
+        post: operations["pauseSiteSchedules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sites/{host}/resume-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator or engineer session. Resume recorded pauses or previously triggered legacy schedules. Skip unverified authentication failures and unavailable or stale profile bindings. */
+        post: operations["resumeSiteSchedules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sites/{host}/network-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator or engineer session. Apply routing changes atomically to active sources. Authentication conflicts reject the whole request. */
+        post: operations["updateSiteNetworkPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/proxy-pools": {
         parameters: {
             query?: never;
@@ -1485,6 +1570,68 @@ export interface components {
             createdAt: string;
             updatedAt: string;
         };
+        SiteList: {
+            items: components["schemas"]["Site"][];
+            pagination: components["schemas"]["NumberedPagination"];
+            windowHours: number;
+        };
+        Site: {
+            host: string;
+            /**
+             * @description Healthy for successes only, degraded for both successes and failures, failing for failures only, idle for neither.
+             * @enum {unknown}
+             */
+            health: "healthy" | "degraded" | "failing" | "idle";
+            collectorCount: number;
+            activeScheduleCount: number;
+            /** @description Disabled schedules with a recorded pause or legacy evidence of a prior trigger. */
+            pausedScheduleCount: number;
+            authenticatedCollectorCount: number;
+            rateLimitOverrideCount: number;
+            /** @description direct, mixed or the common proxy pool name including fixed endpoints. */
+            egressSummary: string;
+            recentRuns: number;
+            /** @description Includes partial success, timeout and expired authentication. Excludes cancellation. */
+            failedRuns: number;
+            /** @description Successes divided by successes plus failedRuns, null if neither. */
+            successRate: number | null;
+            /** Format: date-time */
+            lastRunAt: string | null;
+        };
+        SitePauseResult: {
+            host: string;
+            pausedCount: number;
+        };
+        SiteResumeResult: {
+            host: string;
+            resumedCount: number;
+            skippedAuthExpiredCount: number;
+        };
+        SiteNetworkInput: {
+            egressPolicy?: components["schemas"]["EgressPolicy"];
+            rateLimitOverride?: components["schemas"]["RateLimitOverride"];
+        };
+        SiteNetworkResult: {
+            host: string;
+            updatedCount: number;
+        };
+        FailureClusterList: {
+            items: components["schemas"]["FailureCluster"][];
+            windowHours: number;
+        };
+        FailureCluster: {
+            host: string;
+            errorCode: string;
+            failureCount: number;
+            affectedCollectorCount: number;
+            /** @description Most recently affected sources first. */
+            affectedCollectorIds: string[];
+            /** Format: date-time */
+            latestFailedAt: string;
+            sampleRunId: string;
+            /** @description Safe worker message or redaction marker. */
+            sampleErrorMessage: string;
+        };
         /** @description Administrator or engineer session. A bound access profile requires direct access or one static endpoint. */
         EgressPolicy: {
             /** @constant */
@@ -1575,6 +1722,12 @@ export interface components {
             modelExposure: components["schemas"]["AccessProfileInput"]["modelExposure"];
         };
         RuntimeDiagnostics: {
+            readonly ocr: {
+                /** @description An OCR endpoint was supplied. */
+                configured: boolean;
+                /** @description Endpoint passes local validation. Does not indicate service availability. */
+                enabled: boolean;
+            };
             /** @description Combined limits and usage reported by live workers. Administrator or engineer only. */
             slots?: {
                 http: components["schemas"]["WorkerSlot"];
@@ -2191,7 +2344,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "ACCESS_PROFILE_NOT_FOUND" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "ACCESS_PROFILE_NOT_FOUND" | "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "SITE_NOT_FOUND" | "NETWORK_CONFIG_INVALID" | "NETWORK_DATABASE_CAPACITY" | "PROXY_ADDRESS_BLOCKED" | "PROXY_AUTH_REQUIRED" | "PROXY_IN_USE" | "PROXY_NOT_FOUND" | "PROXY_UNAVAILABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -2780,6 +2933,8 @@ export interface components {
             collectorId: string;
             revision: number;
             enabled: boolean;
+            /** @description A previously enabled schedule is paused. Legacy records may omit this flag. */
+            readonly paused?: boolean;
             cronExpression: string;
             /** @constant */
             timezone: "Asia/Shanghai";
@@ -3912,6 +4067,7 @@ export interface components {
         };
     };
     parameters: {
+        WindowHours: number;
         /** @description Opt into numbered pagination and full-dataset filtering. Out-of-range pages clamp to the last page; empty results use page 1 of 1. Counts describe the lifecycle or collector scope before search/status filtering. Omit page for legacy reads. */
         NumberedPage: number;
         /** @description Literal case-insensitive text search for numbered lists. */
@@ -3949,6 +4105,134 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listSites: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive substring. */
+                host?: string;
+                health?: "all" | "healthy" | "degraded" | "failing" | "idle";
+                windowHours?: components["parameters"]["WindowHours"];
+                /** @description Opt into numbered pagination and full-dataset filtering. Out-of-range pages clamp to the last page; empty results use page 1 of 1. Counts describe the lifecycle or collector scope before search/status filtering. Omit page for legacy reads. */
+                page?: components["parameters"]["NumberedPage"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Host statistics for runs created in the selected window. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    listFailureClusters: {
+        parameters: {
+            query?: {
+                /** @description Exact normalized host. */
+                host?: string;
+                errorCode?: string;
+                windowHours?: components["parameters"]["WindowHours"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Failure clusters ordered by descending failure count. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailureClusterList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    pauseSiteSchedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied to the exact normalized host. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitePauseResult"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    resumeSiteSchedules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied to the exact normalized host. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteResumeResult"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateSiteNetworkPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteNetworkInput"];
+            };
+        };
+        responses: {
+            /** @description Applied to the exact normalized host. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteNetworkResult"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
     listProxyPools: {
         parameters: {
             query?: never;

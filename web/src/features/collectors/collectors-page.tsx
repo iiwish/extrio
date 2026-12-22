@@ -1,3 +1,4 @@
+import { Governance, SourceTabs } from './governance'
 import { IntakeBatches } from './intake-batches'
 import { useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
@@ -61,10 +62,11 @@ export function CollectorsPage() {
   const [searchParams] = useSearchParams()
   const lifecycle = searchParams.get('lifecycle') === 'archived' ? 'archived' : 'active'
   const requestedView = searchParams.get('view')
+  const governance = canCreateCollector && (requestedView === 'sites' || requestedView === 'clusters')
   const filter: CollectorFilter = requestedView === 'attention' || requestedView === 'published' ? requestedView : 'all'
   const search = searchParams.get('q') ?? ''
   const collectionFilter = searchParams.get('collection') ?? 'all'
-  const list = useListQuery({ queryKey: ['collectors', 'list', lifecycle, filter, search, collectionFilter],
+  const list = useListQuery({ enabled: !governance, queryKey: ['collectors', 'list', lifecycle, filter, search, collectionFilter],
     queryFn: (page, signal) => api.collectorsPage({ ...page, lifecycle, view: filter, q: search.trim() || undefined, collectionId: collectionFilter === 'all' ? undefined : collectionFilter }, signal) })
   const { query } = list
   const collectors = query.data?.items ?? []
@@ -87,11 +89,12 @@ export function CollectorsPage() {
     updateParams({ view: next === 'all' ? null : next })
   }
 
+  if (governance) return <Governance key={requestedView} clusters={requestedView === 'clusters'} />
   return (
     <ListWorkspace className="page-frame entity-page collectors-page" label={t('list.aria')}
       count={query.data?.total} loading={query.isLoading} refreshing={query.isFetching} failed={query.isError} showSummary={false} resetKey={list.resetKey} pagination={list.pagination}
       notices={<QueryError error={query.error} onRetry={refresh} retrying={query.isFetching} />}
-      toolbar={<div role="group" className="filter-card collector-toolbar" aria-label={t('list.toolbarAria')}>
+      toolbar={<>{canCreateCollector && <SourceTabs active="sources" />}<div role="group" className="filter-card collector-toolbar" aria-label={t('list.toolbarAria')}>
         <div className="segmented" role="group" aria-label={t('list.filterGroupAria')}>
           <Button aria-pressed={filter === 'all'} variant={filter === 'all' ? 'secondary' : 'ghost'} size="sm" onClick={() => setFilter('all')}>{t('list.filterAll')} <span>{count('all')}</span></Button>
           <Button aria-pressed={filter === 'attention'} variant={filter === 'attention' ? 'secondary' : 'ghost'} size="sm" onClick={() => setFilter('attention')}>{t('list.filterAttention')} <span>{count('attention')}</span></Button>
@@ -105,7 +108,7 @@ export function CollectorsPage() {
           {canCreateCollector && <IntakeBatches />}
           {canCreateCollector && <Button asChild size="sm"><Link to={createCollectorPath}><Plus />{t('list.create')}</Link></Button>}
         </div>
-      </div>}>
+      </div></>}>
       <h1 className="sr-only">{t('common:nav.collectors')}</h1>
       <div className="object-list collector-object-list">
         <div className="object-list-head collector-list-grid" aria-hidden="true">

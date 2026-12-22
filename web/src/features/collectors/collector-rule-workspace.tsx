@@ -80,7 +80,7 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
   const candidate = collector.candidate
   const stages = candidate?.gatherSpec.collect
   const showRequests = stages && (stages.list.filterVariants?.length || [stages.list.request, stages.detail?.request].some(
-    request => request && (request.method === 'POST' || request.queryParams || 'pagination' in request),
+    request => request && (request.method === 'POST' || request.queryParams || request.headers || 'pagination' in request),
   ))
   const ruleState = !candidate ? t('config.ruleState.none') : collector.status === 'published' ? t('config.ruleState.active') : t('config.ruleState.candidate')
   const pagination = candidate?.pagination.type === 'next_link'
@@ -286,7 +286,7 @@ function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate:
   const [draft, setDraft] = useState<RuleEditorDraft>(() => ruleEditorDraft(candidate, t))
   const [requests, setRequests] = useState(() => requestDraft(candidate))
   const page = draft.paginationType === 'page'
-  const changes = requestChanges(candidate, requests, page)
+  const changes = requestChanges(candidate, requests, page, draft.pageParameter.trim())
   const input = { ...ruleEditInput(draft, candidate.mode), ...changes }
   const original = ruleEditInput(ruleEditorDraft(candidate, t), candidate.mode)
   const changed = JSON.stringify(input) !== JSON.stringify(original)

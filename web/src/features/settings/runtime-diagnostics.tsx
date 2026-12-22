@@ -28,6 +28,7 @@ export function RuntimeDiagnosticsSection() {
         <div><dt>{t('runtime.running')}</dt><dd>{state.queue?.runningJobs ?? '-'}</dd></div>
         <div><dt>{t('runtime.oldest')}</dt><dd>{t('runtime.seconds', { count: state.queue?.oldestDueSeconds ?? 0 })}</dd></div>
       </dl>
+      {state.ocr && <p className="my-2 text-sm">{t('runtime.pdf')} · <span className="rounded border px-2 py-0.5">{t(state.ocr.enabled ? 'runtime.ocrOn' : state.ocr.configured ? 'runtime.ocrOff' : 'runtime.ocrMissing')}</span></p>}
       {state.slots && <p className="my-2 text-sm">{t('network.usage')} · {(['http', 'browser', 'ai'] as const).map(key => {
         const slot = state.slots![key]
         return t('network.' + key) + ' ' + slot.used + '/' + slot.limit
