@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from extrio import authz
 from extrio.collection_workflows import lock_collector
 from extrio.collector_lifecycle import definition_command, lifecycle_command, lifecycle_plan
 from extrio.integrity import IntegrityError
@@ -166,12 +167,18 @@ def read(store, actor, key=None, status=None, page=1, limit=50):
         now = utc_now()
         own = actor.get("agentTokenId") and "read:all" not in actor["scopes"]
         if key:
-            result = fetch(store, conn, key)
+            row = conn.execute("SELECT * FROM agent_proposals WHERE id=?", (key,)).fetchone()
+            result = view(store, row)
+            if not authz.authorize(actor, "proposal.read", {"collectionId": row["collection_id"]}).allowed:
+                raise Error("FORBIDDEN", 403)
             if own and result["proposedBy"]["id"] != actor["id"]:
                 raise Error("PROPOSAL_NOT_FOUND", 404)
             return result
         filters = []
         params = ()
+        if ids := actor.get("allowedCollectionIds"):
+            filters.append("collection_id IN (" + ",".join("?" for _ in ids) + ")")
+            params += tuple(ids)
         if status == "pending":
             filters.append("status='pending' AND expires_at>?")
             params += (now,)
@@ -208,6 +215,14 @@ def create(store, spec, actor, audit, idempotency_key=None):
             target, rev, extras = locked_target(scoped, spec.targetType, spec.targetId, spec.action)
         except ValueError as exc:
             raise Error("TARGET_NOT_FOUND", 404) from exc
+        if spec.targetType == "delivery":
+            owner = scoped.delivery_owner(target["id"])
+        elif spec.targetType == "collection":
+            owner = spec.targetId
+        else:
+            owner = target.get("collectionId")
+        if not authz.authorize(actor, "proposal.create", {"collectionId": owner}).allowed:
+            raise Error("FORBIDDEN", 403)
         if rev != spec.expectedRevision:
             raise Error("REVISION_CONFLICT")
         before = {**summary(target), **extras}
@@ -236,7 +251,7 @@ def create(store, spec, actor, audit, idempotency_key=None):
         conn.execute(
             """INSERT INTO agent_proposals(id,target_type,target_id,action,expected_revision,target_digest,
         payload_json,payload_digest,impact_summary_json,rationale,status,proposed_by_actor_type,proposed_by_id,proposed_by_name,
-        web_review_path,expires_at,created_at,receipt_json) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)""",
+        web_review_path,expires_at,created_at,receipt_json,collection_id) VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)""",
             (
                 key,
                 spec.targetType,
@@ -255,6 +270,7 @@ def create(store, spec, actor, audit, idempotency_key=None):
                 expires,
                 utc_now(),
                 encode(rec),
+                owner,
             ),
         )
         if idempotency_key:
@@ -286,7 +302,8 @@ def execute(store, p, target, extras, audit, publish):
 
 
 def decide(store, key, approve, note, actor, audit, publish):
-    if actor.get("agentTokenId") or actor["id"] == "user_local_development" or actor["role"] not in ("reviewer", "administrator"):
+    action = "proposal.approve" if approve else "proposal.reject"
+    if not authz.authorize(actor, action).allowed:
         raise Error("FORBIDDEN", 403)
     if not approve and not note:
         raise Error("DECISION_NOTE_REQUIRED", 422)
@@ -299,9 +316,7 @@ def decide(store, key, approve, note, actor, audit, publish):
         user = conn.execute(
             f"SELECT role FROM auth_users WHERE id=? AND enabled={store.dialect.bool_true()}" + suffix, (actor["id"],)
         ).fetchone()
-        if not user or user["role"] not in ("reviewer", "administrator"):
-            raise Error("FORBIDDEN", 403)
-        if approve and user["role"] != "administrator" and p["action"] != "publish_rule":
+        if not user or not authz.authorize({**actor, "role": user["role"]}, action, p).allowed:
             raise Error("FORBIDDEN", 403)
         if p["status"] != "pending" or p["expiresAt"] <= utc_now():
             raise Error("PROPOSAL_NOT_PENDING")

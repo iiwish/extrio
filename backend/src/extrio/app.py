@@ -25,11 +25,8 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import AfterValidator
 from starlette.background import BackgroundTask
 
-from extrio import agent_tokens, analytics, proposals, snapshots, storage_sinks
+from extrio import agent_tokens, analytics, authz, proposals, snapshots, storage_sinks
 from extrio.auth import (
-    ROLE_ADMINISTRATOR,
-    ROLE_ENGINEER,
-    ROLE_REVIEWER,
     hash_password,
     new_session,
     session_token_hash,
@@ -507,21 +504,60 @@ async def lifespan(_app: FastAPI):
             await asyncio.to_thread(store.close)
 
 
-class ScopeDenied(Exception):
-    pass
+class AccessDenied(Exception):
+    def __init__(self, code="FORBIDDEN"):
+        self.code = code
 
 
-async def enforce_agent_scope(request: Request):
+def enforce(request, action, resource=None):
+    decision = authz.authorize(request.state.auth_user, action, resource)
+    if not decision.allowed:
+        request.state.denied_policy = authz.POLICIES.get(action)
+        raise AccessDenied(decision.code)
+
+
+def check_owner(request, collection_id, **attributes):
+    enforce(request, request.state.action, {"collectionId": collection_id, **attributes})
+
+
+def enforce_route(request: Request):
     actor = request.state.auth_user
-    if actor and actor.get("agentTokenId"):
-        if not agent_tokens.permitted(request.method, request.scope["route"].path, actor["scopes"]):
-            raise ScopeDenied
-    elif not settings.auth_enabled and request.url.path.startswith("/api/v1/agent-tokens"):
-        raise AuthRequired
+    path = request.scope["route"].path
+    agent = actor and actor.get("agentTokenId")
+    if path in {"/healthz", "/readyz"} or (not agent and (
+        not path.startswith("/api/v1/") or path in {"/api/v1/auth/state", "/api/v1/auth/login", "/api/v1/auth/setup", "/api/v1/auth/logout"}
+    )):
+        return
+    action = authz.ROUTES.get(f"{request.method} {path.removeprefix('/api/v1')}")
+    if action is None and request.method == "GET":
+        action = "console.read"
+    enforce(request, action)
+    request.state.action = action
+    ids = actor.get("allowedCollectionIds") or ()
+    request.state.allowed_ids = ids
+    if not ids:
+        return
+    params = request.path_params
+    if "collection_id" in params:
+        check_owner(request, params["collection_id"])
+    if "collector_id" in params:
+        source = store.get_collector(params["collector_id"], include_deleted=True)
+        check_owner(request, (source or {}).get("collectionId"))
+    for key, load in (("run_id", store.get_run), ("operation_id", store.get_operation),
+                      ("ai_run_id", store.get_ai_run), ("item_id", store.get_item)):
+        if key in params:
+            row = load(params[key])
+            check_owner(request, authz.history_owner(row), kind=(row or {}).get("kind"))
+    if "delivery_id" in params:
+        check_owner(request, store.delivery_owner(params["delivery_id"]))
+    if "collectionId" in request.query_params:
+        check_owner(request, request.query_params["collectionId"])
+    if "runId" in request.query_params:
+        check_owner(request, authz.history_owner(store.get_run(request.query_params["runId"])))
 
 
 app = FastAPI(
-    dependencies=[Depends(enforce_agent_scope)],
+    dependencies=[Depends(enforce_route)],
     title="Extrio Control Plane API",
     version=str(contracts.openapi["info"]["version"]),
     lifespan=lifespan,
@@ -553,7 +589,7 @@ async def request_id_middleware(request: Request, call_next):
             return platform_error(request, "AUTH_REQUIRED", "Agent Token 无效、已过期或已撤销", 401)
         # FastAPI's built-in docs and other non-APIRoutes skip route dependencies.
         if request.url.path not in {"/healthz", "/readyz"} and not request.url.path.startswith("/api/v1/"):
-            return await scope_denied(request, ScopeDenied())
+            return await access_denied(request, AccessDenied())
     elif not settings.auth_enabled:
         request.state.auth_user = {
             "id": "user_local_development",
@@ -616,51 +652,21 @@ class AuthRequired(Exception):
     """Raised by role guards when no session user is resolved (defensive; middleware 401s first)."""
 
 
-class RoleDenied(Exception):
-    """Raised by role guards when the authenticated user lacks a required role."""
-
-    def __init__(self, required: tuple[str, ...]):
-        super().__init__("、".join(required))
-        self.required = required
-
-
-# Role matrix (v0.4): GETs stay open to any authenticated user; mutations require roles.
-ADMIN_ONLY = (ROLE_ADMINISTRATOR,)
-ENGINEER_OR_ADMIN = (ROLE_ENGINEER, ROLE_ADMINISTRATOR)
-REVIEWER_OR_ADMIN = (ROLE_REVIEWER, ROLE_ADMINISTRATOR)
-
-
 @app.exception_handler(AuthRequired)
 async def auth_required_handler(request: Request, exc: AuthRequired):
     return platform_error(request, "AUTH_REQUIRED", "请先登录", 401)
 
 
-@app.exception_handler(RoleDenied)
-async def role_denied_handler(request: Request, exc: RoleDenied):
-    required = "、".join(exc.required)
-    return platform_error(request, "FORBIDDEN", f"当前角色无权执行该操作，需要 {required} 角色", 403)
-
-
-def require_roles(*roles: str):
-    """Dependency factory enforcing that the authenticated user holds one of ``roles``.
-
-    The local development profile resolves a synthetic administrator. Explicit
-    bearer credentials always retain their assigned role.
-    """
-
-    def dependency(request: Request) -> None:
-        user = request.state.auth_user
-        if user is None:
-            raise AuthRequired
-        if str(user.get("role")) not in roles:
-            raise RoleDenied(roles)
-
-    return Depends(dependency)
-
-
-@app.exception_handler(ScopeDenied)
-async def scope_denied(request: Request, exc: ScopeDenied):
-    return platform_error(request, "FORBIDDEN", "Agent Token 未获此操作的作用域授权", 403)
+@app.exception_handler(AccessDenied)
+async def access_denied(request: Request, exc: AccessDenied):
+    if exc.code == "STEP_UP_REQUIRED":
+        return platform_error(request, exc.code, "请重新验证当前账号密码后再试", 403)
+    if exc.code == "AUTH_REQUIRED":
+        return platform_error(request, exc.code, "请先登录", 401)
+    policy = getattr(request.state, "denied_policy", None)
+    if policy and request.state.auth_user["role"] not in policy.roles:
+        return platform_error(request, exc.code, f"当前角色无权执行该操作，需要 {'、'.join(policy.roles)} 角色", 403)
+    return platform_error(request, exc.code, "当前身份无权执行该操作或访问该资源", 403)
 
 
 @app.get("/api/v1/agent-identity")
@@ -670,12 +676,12 @@ def agent_identity(request: Request):
     return request.state.auth_user
 
 
-@app.get("/api/v1/agent-tokens", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.get("/api/v1/agent-tokens")
 def list_agent_tokens():
     return {"items": agent_tokens.list_tokens(store)}
 
 
-@app.post("/api/v1/agent-tokens", status_code=201, dependencies=[require_roles(*ADMIN_ONLY)])
+@app.post("/api/v1/agent-tokens", status_code=201)
 def issue_agent_token(request: Request, response: Response, spec: agent_tokens.TokenRequest,
                       idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     response.headers["Cache-Control"] = "no-store"
@@ -687,7 +693,17 @@ def issue_agent_token(request: Request, response: Response, spec: agent_tokens.T
         return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "此请求已签发 Token，无法再次显示明文", 409)
 
 
-@app.post("/api/v1/agent-tokens/{token_id}/revoke", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.post("/api/v1/agent-tokens/{token_id}/rotate", status_code=201)
+def rotate_agent_token(token_id: str, request: Request, response: Response, spec: agent_tokens.RotationRequest | None = None):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = agent_tokens.rotate(store, token_id, spec or agent_tokens.RotationRequest(), request_audit(request))
+    except IdempotencyConflict:
+        return platform_error(request, "TOKEN_NOT_ROTATABLE", "仅可轮换有效且未轮换的 Token", 409)
+    return result or platform_error(request, "AGENT_TOKEN_NOT_FOUND", "Agent Token 不存在", 404)
+
+
+@app.post("/api/v1/agent-tokens/{token_id}/revoke")
 def revoke_agent_token(token_id: str, request: Request):
     result = agent_tokens.revoke(store, token_id, request_audit(request))
     return result or platform_error(request, "AGENT_TOKEN_NOT_FOUND", "Agent Token 不存在", 404)
@@ -731,7 +747,7 @@ def auth_state_view(request: Request) -> dict[str, Any]:
         "authEnabled": settings.auth_enabled,
         "setupRequired": settings.auth_enabled and store.auth_setup_required(),
         "authenticated": request.state.auth_user is not None,
-        "user": request.state.auth_user,
+        "user": {k: v for k, v in request.state.auth_user.items() if k != "reauthenticatedAt"} if request.state.auth_user else None,
     }
 
 
@@ -789,14 +805,7 @@ def setup_auth(request: Request, raw_body: RequestBody):
     return authenticated_response(request, user, password_hash)
 
 
-@app.post("/api/v1/auth/login")
-def login(request: Request, raw_body: RequestBody):
-    if not settings.auth_enabled:
-        return platform_error(request, "FORBIDDEN", "当前部署未启用身份认证", 409)
-    body, body_error = read_contract_body(request, raw_body, required={"username", "password"})
-    if body_error:
-        return body_error
-    username = str(body.get("username", "")).strip()
+def login_limit(request, username):
     client_host = trusted_client_identity(
         request.client.host if request.client else "unknown",
         request.headers.get("X-Forwarded-For", ""),
@@ -806,6 +815,37 @@ def login(request: Request, raw_body: RequestBody):
         response = platform_error(request, "RATE_LIMITED", "登录尝试过于频繁，请稍后再试", 429, retryable=True)
         response.headers["Retry-After"] = "60"
         return response
+
+
+@app.post("/api/v1/auth/reauthenticate", status_code=204)
+def reauthenticate(request: Request, raw_body: RequestBody):
+    body, error = read_contract_body(request, raw_body, required={"password"})
+    if error:
+        return error
+    if not isinstance(body["password"], str):
+        return platform_error(request, "VALIDATION_FAILED", "密码必须是字符串", 422)
+    actor = request.state.auth_user
+    if limited := login_limit(request, actor["username"]):
+        return limited
+    credentials = store.get_auth_credentials(actor["username"])
+    if not credentials or credentials["id"] != actor["id"] or not verify_password(body["password"], credentials["passwordHash"]):
+        return platform_error(request, "INVALID_CREDENTIALS", "密码不正确", 401)
+    token_hash = session_token_hash(request.cookies.get(settings.auth_cookie_name, ""))
+    if not store.reauthenticate_session(token_hash, actor["id"], credentials["passwordHash"]):
+        raise AuthRequired
+    return Response(status_code=204)
+
+
+@app.post("/api/v1/auth/login")
+def login(request: Request, raw_body: RequestBody):
+    if not settings.auth_enabled:
+        return platform_error(request, "FORBIDDEN", "当前部署未启用身份认证", 409)
+    body, body_error = read_contract_body(request, raw_body, required={"username", "password"})
+    if body_error:
+        return body_error
+    username = str(body.get("username", "")).strip()
+    if limited := login_limit(request, username):
+        return limited
     credentials = store.get_auth_credentials(username)
     password_valid = verify_password(str(body.get("password", "")), credentials.get("passwordHash") if credentials else None)
     if credentials is None or not password_valid or not credentials.get("enabled", True):
@@ -826,12 +866,12 @@ def logout(request: Request):
     return response
 
 
-@app.get("/api/v1/users", dependencies=[require_roles(ROLE_ADMINISTRATOR)])
+@app.get("/api/v1/users")
 def list_users():
     return page(store.list_users())
 
 
-@app.post("/api/v1/users", status_code=201, dependencies=[require_roles(ROLE_ADMINISTRATOR)])
+@app.post("/api/v1/users", status_code=201)
 def create_user(
     request: Request,
     raw_body: RequestBody,
@@ -868,7 +908,7 @@ def create_user(
         return user
 
 
-@app.patch("/api/v1/users/{user_id}", dependencies=[require_roles(ROLE_ADMINISTRATOR)])
+@app.patch("/api/v1/users/{user_id}")
 def update_user(
     user_id: str,
     request: Request,
@@ -996,7 +1036,7 @@ def get_collector_lifecycle(collector_id: str, request: Request):
         raise LifecycleError(str(exc)) from exc
 
 
-@app.post("/api/v1/collectors/{collector_id}/lifecycle", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/lifecycle")
 def manage_collector_lifecycle(
     collector_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1025,7 +1065,7 @@ def get_collector_reassignment(collector_id: str, request: Request, target_colle
         raise LifecycleError(str(exc)) from exc
 
 
-@app.post("/api/v1/collectors/{collector_id}/reassignment", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/reassignment")
 def reassign_collector(
     collector_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1069,7 +1109,7 @@ def collection_field_suggestions(collection_id: str, request: Request):
         return collection_workflow_error(request, exc)
 
 
-@app.post("/api/v1/collections/{collection_id}/apply-template", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collections/{collection_id}/apply-template")
 def apply_collection_template(
     collection_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1077,7 +1117,7 @@ def apply_collection_template(
     return execute_field_workflow(request, raw_body, collection_id, "apply-template", idempotency_key)
 
 
-@app.post("/api/v1/collections/{collection_id}/field-suggestions", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collections/{collection_id}/field-suggestions", status_code=202)
 def start_field_suggestion(
     collection_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1085,7 +1125,7 @@ def start_field_suggestion(
     return execute_field_workflow(request, raw_body, collection_id, "field-suggestions", idempotency_key)
 
 
-@app.post("/api/v1/collections/{collection_id}/field-suggestions/{suggestion_id}/apply", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collections/{collection_id}/field-suggestions/{suggestion_id}/apply")
 def apply_field_suggestion(
     collection_id: str, suggestion_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1121,14 +1161,15 @@ def execute_field_workflow(request, raw_body: bytes, collection_id, kind, key, s
 
 @app.get("/api/v1/collections")
 def list_collections(
+    request: Request,
     page_number: int | None = Query(None, alias="page", ge=1), limit: int = Query(50, ge=1, le=200),
     status: str = Query("active", pattern="^(active|archived|all)$"), q: str | None = Query(None, max_length=500),
     sort: str = Query("updated_desc", pattern="^(updated_asc|updated_desc)$"),
 ):
     if page_number is not None:
         from extrio.workspace_pagination import collection_page
-        return collection_page(store, page_number, limit, status, q, sort)
-    values = store.list_collections()
+        return collection_page(store, page_number, limit, status, q, sort, request.state.allowed_ids)
+    values = [row for row in store.list_collections() if not request.state.allowed_ids or row["id"] in request.state.allowed_ids]
     return {"items": values, "total": len(values)}
 
 
@@ -1160,7 +1201,7 @@ def collection_detail(collection_id: str, request: Request):
     value = store.get_collection(collection_id)
     if value is None:
         return platform_error(request, "COLLECTION_NOT_FOUND", COLLECTION_ERRORS["COLLECTION_NOT_FOUND"][1], 404)
-    sources = store.collection_sources(collection_id)
+    sources = [authz.visible_source(store, row, request.state.allowed_ids) for row in store.collection_sources(collection_id)]
     return {
         **value,
         "sources": sources,
@@ -1187,8 +1228,7 @@ def execute_collection_command(request: Request, raw_body: bytes, collection_id:
     if method != "POST" and (type(body["revision"]) is not int or body["revision"] < 1):
         return platform_error(request, "VALIDATION_FAILED", "revision 必须是正整数", 422, pointer="/revision")
     if method == "PATCH":
-        if request.state.auth_user.get("agentTokenId") and set(body) != {"revision", "fieldDraft"}:
-            raise ScopeDenied
+        check_owner(request, collection_id, keys=set(body))
         if "fieldDraft" in body:
             try:
                 validate_field_draft(body["fieldDraft"])
@@ -1224,12 +1264,12 @@ def execute_collection_command(request: Request, raw_body: bytes, collection_id:
     return JSONResponse(value, status_code=status, headers=headers)
 
 
-@app.post("/api/v1/collections", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collections")
 def create_collection(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     return execute_collection_command(request, raw_body, None, idempotency_key)
 
 
-@app.patch("/api/v1/collections/{collection_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.patch("/api/v1/collections/{collection_id}")
 def update_collection(
     collection_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1237,7 +1277,7 @@ def update_collection(
     return execute_collection_command(request, raw_body, collection_id, idempotency_key)
 
 
-@app.delete("/api/v1/collections/{collection_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.delete("/api/v1/collections/{collection_id}")
 def delete_collection(
     collection_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1248,7 +1288,6 @@ def delete_collection(
 @app.post(
     "/api/v1/collections/{collection_id}/publish-version",
     status_code=201,
-    dependencies=[require_roles(*REVIEWER_OR_ADMIN)],
 )
 def publish_collection_version(
     collection_id: str,
@@ -1315,14 +1354,18 @@ def get_collection_version(collection_id: str, version_id: str, request: Request
 
 @app.get("/api/v1/collectors")
 def list_collectors(
+    request: Request,
     limit: int = Query(50, ge=1, le=200), lifecycle: str = Query("active", pattern="^(active|archived|all)$"),
     page_number: int | None = Query(None, alias="page", ge=1), q: str | None = Query(None, max_length=500),
     view: str = Query("all", pattern="^(all|attention|published)$"), collection_id: str | None = Query(None, alias="collectionId"),
 ):
     if page_number is not None:
         from extrio.workspace_pagination import collector_page
-        return collector_page(store, page_number, limit, lifecycle, view, q, collection_id)
-    return page([value for value in store.list_collectors() if lifecycle == "all" or value["lifecycle"] == lifecycle], limit)
+        return collector_page(store, page_number, limit, lifecycle, view, q, collection_id, request.state.allowed_ids)
+    ids = request.state.allowed_ids
+    return page([authz.visible_source(store, row, ids) for row in store.list_collectors()
+                 if (lifecycle == "all" or row["lifecycle"] == lifecycle) and (not ids or row["collectionId"] in ids)
+                 and (not collection_id or row["collectionId"] == collection_id)], limit)
 
 
 @app.get("/api/v1/collectors/{collector_id}/collection-migration")
@@ -1335,7 +1378,7 @@ def get_collection_migration(collector_id: str, request: Request, target_version
         return collection_workflow_error(request, exc)
 
 
-@app.post("/api/v1/collectors/{collector_id}/collection-migration", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/collection-migration")
 def migrate_collection_version(
     collector_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1343,7 +1386,7 @@ def migrate_collection_version(
     return execute_migration(request, raw_body, collector_id, idempotency_key)
 
 
-@app.post("/api/v1/collectors/{collector_id}/collection-migration/cancel", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/collection-migration/cancel")
 def cancel_collection_migration(
     collector_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1382,7 +1425,7 @@ def get_model_setting():
     return legacy_model_setting_from_configuration(configured) if configured else model_setting_view(store.get_platform_setting("model"))
 
 
-@app.put("/api/v1/settings/model", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.put("/api/v1/settings/model")
 def update_model_setting(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
@@ -1443,7 +1486,7 @@ def get_model_configuration():
     return model_configuration_view(store.get_platform_setting("model-configurations"))
 
 
-@app.put("/api/v1/settings/models", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.put("/api/v1/settings/models")
 def update_model_configuration(
     request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1506,7 +1549,7 @@ def get_platform_settings():
     }
 
 
-@app.put("/api/v1/settings/platform", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.put("/api/v1/settings/platform")
 def update_platform_settings(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
@@ -1539,7 +1582,8 @@ def get_collector(collector_id: str, request: Request):
     collector = store.get_collector(collector_id)
     if not collector:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    enriched = dict(collector)
+    check_owner(request, collector.get("collectionId"))
+    enriched = dict(authz.visible_source(store, collector, request.state.allowed_ids))
     version_id = collector.get("pendingCollectionVersion") or collector.get("collectionVersion")
     version = store.get_collection_version(version_id)
     enriched["collectionFields"] = version["fields"] if version and version["collectionId"] == collector["collectionId"] else []
@@ -1553,7 +1597,7 @@ def get_collector(collector_id: str, request: Request):
     return enriched
 
 
-@app.patch("/api/v1/collectors/{collector_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.patch("/api/v1/collectors/{collector_id}")
 def update_collector_definition(
     collector_id: str,
     request: Request,
@@ -1696,7 +1740,7 @@ def _validate_candidate_against_latest_samples(
     return preview_items
 
 
-@app.patch("/api/v1/collectors/{collector_id}/candidate-rule", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.patch("/api/v1/collectors/{collector_id}/candidate-rule")
 def update_candidate_rule(
     collector_id: str,
     request: Request,
@@ -1897,7 +1941,7 @@ def update_candidate_rule(
         return collector
 
 
-@app.post("/api/v1/collectors/{collector_id}/collection-policy", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/collection-policy")
 def save_collection_policy(
     collector_id: str,
     request: Request,
@@ -1930,7 +1974,7 @@ def save_collection_policy(
         return updated
 
 
-@app.put("/api/v1/collectors/{collector_id}/schedule", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.put("/api/v1/collectors/{collector_id}/schedule")
 def update_collector_schedule(
     collector_id: str,
     request: Request,
@@ -1960,7 +2004,7 @@ def update_collector_schedule(
         return updated
 
 
-@app.post("/api/v1/collectors", status_code=201, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors", status_code=201)
 def create_collector(
     request: Request, raw_body: RequestBody, response: Response,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -1972,6 +2016,7 @@ def create_collector(
     )
     if body_error:
         return body_error
+    check_owner(request, str(body.get("collectionId", "")).strip())
     scope = principal_scope(request, "POST:/collectors")
     with store.command() as db:
         if found := replay(scope, idempotency_key, body, request, db=db):
@@ -2021,7 +2066,7 @@ def create_collector(
         return collector
 
 
-@app.post("/api/v1/collectors/batch", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/batch")
 def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
@@ -2154,7 +2199,7 @@ def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency
         return value
 
 
-@app.post("/api/v1/collectors/{collector_id}/explorations", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/explorations", status_code=202)
 def start_exploration(
     collector_id: str,
     request: Request,
@@ -2178,6 +2223,8 @@ def start_exploration(
         replay_body["guidance"] = guidance
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/explorations")
     with store.command(collector_id, source_work=True) as db:
+        if request.state.allowed_ids:
+            check_owner(request, (db.get_collector(collector_id) or {}).get("collectionId"))
         if found := replay(scope, idempotency_key, replay_body, request, db=db):
             return found
         collector = db.get_collector(collector_id)
@@ -2220,7 +2267,7 @@ def start_exploration(
         return operation
 
 
-@app.post("/api/v1/collectors/{collector_id}/repairs", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/repairs", status_code=202)
 def start_repair(
     collector_id: str,
     request: Request,
@@ -2242,6 +2289,8 @@ def start_repair(
     replay_body = {"collectorId": collector_id, "note": note}
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/repairs")
     with store.command(collector_id, source_work=True) as db:
+        if request.state.allowed_ids:
+            check_owner(request, (db.get_collector(collector_id) or {}).get("collectionId"))
         if found := replay(scope, idempotency_key, replay_body, request, db=db):
             return found
         collector = db.get_collector(collector_id)
@@ -2298,7 +2347,6 @@ def download_evidence_bundle(
     until: str | None = Query(None),
     rule_version_id: str | None = Query(None, alias="ruleVersionId"),
 ):
-    # Read endpoint for any authenticated role (mirrors items/export): intentionally no require_roles.
     if store.get_collector(collector_id, include_deleted=True) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     try:
@@ -2332,7 +2380,7 @@ def get_operation(operation_id: str, request: Request, response: Response):
     return operation
 
 
-@app.post("/api/v1/operations/{operation_id}/cancel", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/operations/{operation_id}/cancel")
 def cancel_operation(operation_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     from extrio.job_control import request_cancel
 
@@ -2344,8 +2392,7 @@ def cancel_operation(operation_id: str, request: Request, idempotency_key: str |
                 operation = db.get_operation(operation_id)
                 if operation is None:
                     return platform_error(request, "OPERATION_NOT_FOUND", "Operation 不存在", 404)
-                if operation.get("kind") != "run":
-                    raise ScopeDenied
+                check_owner(request, authz.history_owner(operation), kind=operation.get("kind"))
             scope = principal_scope(request, f"POST:/operations/{operation_id}/cancel")
             body = {"operationId": operation_id}
             if found := replay(scope, idempotency_key, body, request, db=db):
@@ -2361,14 +2408,16 @@ def cancel_operation(operation_id: str, request: Request, idempotency_key: str |
 
 @app.get("/api/v1/ai-runs")
 def list_ai_runs(
+    request: Request,
     limit: int = Query(50, ge=1, le=200), collector_id: str | None = Query(None, alias="collectorId"),
     page_number: int | None = Query(None, alias="page", ge=1), q: str | None = Query(None, max_length=500),
     status: str = Query("all", pattern="^(all|running|attention|review)$"),
 ):
     if page_number is not None:
         from extrio.workspace_pagination import history_page
-        return history_page(store, "ai-runs", page_number, limit, status, q, collector_id)
-    return page(store.list_ai_runs(collector_id), limit)
+        return history_page(store, "ai-runs", page_number, limit, status, q, collector_id, request.state.allowed_ids)
+    ids = request.state.allowed_ids
+    return page([row for row in store.list_ai_runs(collector_id) if not ids or authz.history_owner(row) in ids], limit)
 
 
 @app.get("/api/v1/ai-runs/{ai_run_id}")
@@ -2377,7 +2426,7 @@ def get_ai_run(ai_run_id: str, request: Request):
     return ai_run if ai_run else platform_error(request, "AI_RUN_NOT_FOUND", "AI 任务不存在", 404)
 
 
-@app.post("/api/v1/collectors/{collector_id}/publish", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/publish")
 def publish_rule(
     collector_id: str, request: Request, raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
@@ -2471,27 +2520,29 @@ def recovery_command(request, raw_body: bytes, key, *, run_id=None, batch_id=Non
     return JSONResponse(public(value), status_code=status, headers={'Idempotency-Replayed': str(replayed).lower()})
 
 
-@app.post('/api/v1/runs/{run_id}/recovery', dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post('/api/v1/runs/{run_id}/recovery')
 def start_recovery(
     run_id: str, request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias='Idempotency-Key')
 ):
     return recovery_command(request, raw_body, idempotency_key, run_id=run_id)
 
 
-@app.post('/api/v1/recovery-batches/{batch_id}/cancel', dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post('/api/v1/recovery-batches/{batch_id}/cancel')
 def cancel_recovery(
     batch_id: str, request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias='Idempotency-Key')
 ):
     return recovery_command(request, raw_body, idempotency_key, batch_id=batch_id)
 
 
-@app.post("/api/v1/collectors/{collector_id}/runs", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/runs", status_code=202)
 def start_run(collector_id: str, request: Request, response: Response, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
     body = {"collectorId": collector_id}
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/runs")
     with store.command(collector_id, source_work=True) as db:
+        if request.state.allowed_ids:
+            check_owner(request, (db.get_collector(collector_id) or {}).get("collectionId"))
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         try:
@@ -2507,7 +2558,7 @@ def start_run(collector_id: str, request: Request, response: Response, idempoten
         return operation
 
 
-@app.post('/api/v1/collectors/{collector_id}/reprocess-rejected', status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post('/api/v1/collectors/{collector_id}/reprocess-rejected', status_code=202)
 def reprocess_rejected(collector_id: str, request: Request, response: Response,
                        idempotency_key: str | None = Header(None, alias='Idempotency-Key')):
     if error := require_idempotency(request, idempotency_key):
@@ -2536,16 +2587,17 @@ def get_overview(request: Request, timezone: str = Query(default="UTC", max_leng
 
 @app.get("/api/v1/runs")
 def list_runs(
+    request: Request,
     collector_id: str | None = Query(None, alias="collectorId"),
     limit: int = Query(50, ge=1, le=200), page_number: int | None = Query(None, alias="page", ge=1),
     q: str | None = Query(None, max_length=500), status: str = Query("all", pattern="^(all|attention|succeeded)$"),
 ):
     if page_number is not None:
         from extrio.workspace_pagination import history_page
-        return history_page(store, "runs", page_number, limit, status, q, collector_id)
-    if collector_id:
-        return page(store.list_runs_for_collector(collector_id)[::-1], limit)
-    return page(store.list_runs(), limit)
+        return history_page(store, "runs", page_number, limit, status, q, collector_id, request.state.allowed_ids)
+    ids = request.state.allowed_ids
+    rows = store.list_runs_for_collector(collector_id)[::-1] if collector_id else store.list_runs()
+    return page([row for row in rows if not ids or authz.history_owner(row) in ids], limit)
 
 
 @app.get("/api/v1/runs/{run_id}")
@@ -2610,13 +2662,6 @@ def sink_url_error(value: Any) -> str | None:
     if parsed.username or parsed.password:
         return "Sink URL 不能嵌入用户名或密码"
     return None
-
-
-def require_sink_access(request, kind, *, event=""):
-    actor = request.state.auth_user
-    if kind != "webhook" or event.startswith("run:"):
-        if actor["role"] != ROLE_ADMINISTRATOR or actor.get("agentTokenId"):
-            raise RoleDenied(ADMIN_ONLY)
 
 
 def validate_sink_target(request, kind, body, current=None):
@@ -2748,6 +2793,7 @@ def list_items(
         return platform_error(request, "INVALID_CURSOR", "page 与 cursor 不能同时使用", 400)
     try:
         result = store.list_items_cursor(
+            allowed_ids=request.state.allowed_ids,
             fields=fields, compact=compact if compact is not None else bool(request.state.auth_user.get("agentTokenId")),
             include_raw=include_raw, include_lineage=include_lineage,
             limit=limit,
@@ -2800,6 +2846,7 @@ def export_items(
     if collection_id is not None and not store.get_collection(collection_id):
         return platform_error(request, "COLLECTION_NOT_FOUND", "Collection 不存在", 404)
     filters["collection_id"] = collection_id
+    filters["allowed_ids"] = request.state.allowed_ids
     if format in {"duckdb", "parquet"}:
         with ExitStack() as resources:
             if not EXPORT_SLOTS.acquire(blocking=False):
@@ -2879,7 +2926,7 @@ def list_sinks(collector_id: str, request: Request):
     return {"items": sinks, "page": {"nextCursor": None}}
 
 
-@app.post("/api/v1/collectors/{collector_id}/sinks", status_code=201, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/sinks", status_code=201)
 def create_sink(
     collector_id: str,
     request: Request,
@@ -2892,7 +2939,7 @@ def create_sink(
     if body_error:
         return body_error
     sink_type = str(body.get("type") or "webhook")
-    require_sink_access(request, sink_type)
+    enforce(request, authz.sink_action(sink_type, edit=True))
     with store.command(collector_id) as db:
         scope = f"POST:/collectors/{collector_id}/sinks"
         if found := replay(scope, idempotency_key, body, request, db=db):
@@ -2918,7 +2965,7 @@ def create_sink(
         return value
 
 
-@app.put("/api/v1/collectors/{collector_id}/sinks/{sink_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.put("/api/v1/collectors/{collector_id}/sinks/{sink_id}")
 def update_sink(
     collector_id: str,
     sink_id: str,
@@ -2935,7 +2982,7 @@ def update_sink(
         current = get_collector_sink(db, collector_id, sink_id)
         if current is None:
             return sink_not_found(request)
-        require_sink_access(request, current["type"])
+        enforce(request, authz.sink_action(current["type"], edit=True))
         scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
@@ -2954,7 +3001,7 @@ def update_sink(
         return value
 
 
-@app.delete("/api/v1/collectors/{collector_id}/sinks/{sink_id}", status_code=204, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.delete("/api/v1/collectors/{collector_id}/sinks/{sink_id}", status_code=204)
 def delete_sink(
     collector_id: str,
     sink_id: str,
@@ -2970,7 +3017,7 @@ def delete_sink(
         kind = current["type"] if current else db.deleted_sink_type(scope, idempotency_key)
         if kind is None:
             return sink_not_found(request)
-        require_sink_access(request, kind)
+        enforce(request, authz.sink_action(kind))
         try:
             replayed = db.idempotency_replay(scope, idempotency_key, body)
         except IdempotencyConflict:
@@ -2984,7 +3031,7 @@ def delete_sink(
         return Response(status_code=204)
 
 
-@app.post("/api/v1/collectors/{collector_id}/sinks/{sink_id}/test", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/collectors/{collector_id}/sinks/{sink_id}/test", status_code=202)
 def test_sink(
     collector_id: str,
     sink_id: str,
@@ -3000,7 +3047,7 @@ def test_sink(
         current = get_collector_sink(db, collector_id, sink_id)
         if current is None:
             return sink_not_found(request)
-        require_sink_access(request, current["type"])
+        enforce(request, authz.sink_action(current["type"]))
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         delivery = db.enqueue_delivery(
@@ -3019,7 +3066,7 @@ def list_deliveries(collector_id: str, request: Request):
     if store.get_collector(collector_id, include_deleted=True) is None:
         return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
     items = []
-    for delivery in store.list_deliveries_for_collector(collector_id):
+    for delivery in store.list_deliveries_for_collector(collector_id, allowed_ids=request.state.allowed_ids):
         attempts = store.list_delivery_attempts(delivery["id"])
         items.append({**delivery_view(delivery), "latestAttempt": attempts[-1] if attempts else None})
     return {"items": items, "page": {"nextCursor": None}}
@@ -3033,7 +3080,7 @@ def get_delivery(delivery_id: str, request: Request):
     return {**delivery_view(delivery), "attempts": store.list_delivery_attempts(delivery_id)}
 
 
-@app.post("/api/v1/deliveries/{delivery_id}/redeliver", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/deliveries/{delivery_id}/redeliver")
 def redeliver_delivery(
     delivery_id: str,
     request: Request,
@@ -3050,7 +3097,7 @@ def redeliver_delivery(
         sink = get_collector_sink(db, delivery["collectorId"], delivery["sinkId"])
         if sink is None:
             return sink_not_found(request)
-        require_sink_access(request, sink["type"], event=delivery["itemEventId"])
+        enforce(request, authz.sink_action(sink["type"], event=delivery["itemEventId"]))
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         try:
@@ -3069,8 +3116,9 @@ def custom_openapi():
 app.openapi = custom_openapi
 
 
-@app.post("/api/v1/analytics/query", dependencies=[require_roles(ROLE_ADMINISTRATOR, ROLE_ENGINEER, ROLE_REVIEWER, "viewer")])
+@app.post("/api/v1/analytics/query")
 def query_analytics(request: Request, spec: analytics.Query):
+    check_owner(request, spec.collectionId)
     try:
         return analytics.query(store, spec)
     except analytics.QueryBusy:
@@ -3085,7 +3133,7 @@ def query_analytics(request: Request, spec: analytics.Query):
         return platform_error(request, "INVALID_ANALYTICS_QUERY", "Expected one read-only SELECT within the query budget", 422)
 
 
-@app.post("/api/v1/analytics/rebuild", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.post("/api/v1/analytics/rebuild")
 def rebuild_analytics(request: Request, spec: analytics.Rebuild | None = None):
     try:
         return analytics.rebuild(store, spec.collectionId if spec else None)
@@ -3093,7 +3141,7 @@ def rebuild_analytics(request: Request, spec: analytics.Rebuild | None = None):
         return platform_error(request, "COLLECTION_NOT_FOUND", "Collection not found", 404)
 
 
-@app.get("/api/v1/analytics/status", dependencies=[require_roles(*ADMIN_ONLY)])
+@app.get("/api/v1/analytics/status")
 def analytics_status():
     return analytics.status(store)
 
@@ -3103,7 +3151,7 @@ async def proposal_error(request: Request, exc: proposals.Error):
     return platform_error(request, exc.code, "Proposal cannot be processed", exc.status)
 
 
-@app.post("/api/v1/proposals", status_code=201, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
+@app.post("/api/v1/proposals", status_code=201)
 def create_proposal(request: Request, spec: proposals.Proposal, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if idempotency_key is not None and (error := require_idempotency(request, idempotency_key)):
         return error
@@ -3124,13 +3172,13 @@ def get_proposal(proposal_id: str, request: Request):
     return proposals.read(store, request.state.auth_user, key=proposal_id)
 
 
-@app.post("/api/v1/proposals/{proposal_id}/approve", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+@app.post("/api/v1/proposals/{proposal_id}/approve")
 def approve_proposal(proposal_id: str, request: Request, spec: proposals.Decision | None = None):
     return proposals.decide(store, proposal_id, True, spec.note if spec else "", request.state.auth_user, request_audit(request),
                             publish_reviewed)
 
 
-@app.post("/api/v1/proposals/{proposal_id}/reject", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
+@app.post("/api/v1/proposals/{proposal_id}/reject")
 def reject_proposal(proposal_id: str, request: Request, spec: proposals.Decision):
     return proposals.decide(store, proposal_id, False, spec.note, request.state.auth_user, request_audit(request), publish_reviewed)
 

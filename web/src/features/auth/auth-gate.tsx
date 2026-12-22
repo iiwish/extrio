@@ -1,9 +1,10 @@
 import { AlertCircle, Eye, EyeOff, LoaderCircle, LockKeyhole } from 'lucide-react'
 import { createContext, type FormEvent, type ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { api, ApiRequestError } from '@/api/client'
+import { api, ApiRequestError, onStepUp } from '@/api/client'
 import type { AuthState, AuthUser } from '@/api/types'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 
 interface AuthContextValue {
@@ -73,6 +74,65 @@ function AuthForm({ state, onAuthenticated }: { state: AuthState; onAuthenticate
   )
 }
 
+function PasswordConfirmation() {
+  const { t } = useTranslation('settings')
+  const [confirm, setConfirm] = useState<((ok: boolean) => void) | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let pending: ((ok: boolean) => void) | undefined
+    const unregister = onStepUp(() => new Promise<boolean>(resolve => {
+      if (pending) return resolve(false)
+      pending = resolve
+      setError('')
+      setConfirm(() => (ok: boolean) => {
+        pending = undefined
+        setConfirm(null)
+        resolve(ok)
+      })
+    }))
+    return () => { unregister(); pending?.(false) }
+  }, [])
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !confirm) return
+    const form = event.currentTarget
+    const password = String(new FormData(form).get('password'))
+    form.reset()
+    setBusy(true)
+    setError('')
+    try {
+      await api.reauthenticate(password)
+      confirm(true)
+    } catch (reason) {
+      const code = reason instanceof ApiRequestError ? reason.code : ''
+      setError(t(code === 'RATE_LIMITED' ? 'tokens.limited' : code === 'INVALID_CREDENTIALS' ? 'tokens.incorrect' : 'tokens.failure'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <Dialog open={!!confirm} onOpenChange={open => { if (!open && !busy) confirm?.(false) }}>
+    <DialogContent showCloseButton={!busy}>
+      <DialogHeader>
+        <DialogTitle>{t('tokens.verify')}</DialogTitle>
+        <DialogDescription>{t('tokens.verifyHint')}</DialogDescription>
+      </DialogHeader>
+      <form className="grid gap-4" onSubmit={submit}>
+        <Input type="password" autoComplete="current-password" name="password" required
+          aria-label={t('auth:form.password')} disabled={busy} />
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={() => confirm?.(false)}>{t('common:action.cancel')}</Button>
+          <Button type="submit" disabled={busy}>{t('tokens.retry')}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
+}
+
 export function AuthGate({ children }: { children: ReactNode }) {
   const { t } = useTranslation(['auth', 'common'])
   const [state, setState] = useState<AuthState | null>(null)
@@ -111,5 +171,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
     await loadState()
   }
 
-  return <AuthContext.Provider value={{ authEnabled: state.authEnabled, user: state.user, logout }}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider value={{ authEnabled: state.authEnabled, user: state.user, logout }}>
+    {children}
+    {state.authEnabled && <PasswordConfirmation key={state.user.id} />}
+  </AuthContext.Provider>
 }

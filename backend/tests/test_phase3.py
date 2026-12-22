@@ -31,7 +31,7 @@ from extrio.worker import Worker
 def test_snapshot_formats(admin, tmp_path, monkeypatch):
     source, _ = seed_entity_query(app.store)
     cid = source["collectionId"]
-    _, headers = create(admin)
+    _, headers = create(admin, scopes=["data:export"])
     route = "/api/v1/items/export"
     for fmt in ("duckdb", "parquet", "jsonl", "csv"):
         result = admin.get(route, params={"format": fmt, "collectionId": cid}, headers=headers)

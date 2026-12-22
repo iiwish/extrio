@@ -102,7 +102,7 @@ def test_create_source_points_to_unavailable_collection(admin, code, status):
 
 def test_semantic_views_and_projection(admin):
     source, _ = seed_entity_query(app.store)
-    _, headers = create(admin)
+    _, headers = create(admin, scopes=["data:read", "data:export"])
     params = {"collectorId": source["id"], "entityKey": "key_000", "fields": ["title,buyer", "missing"]}
     for view, ids in [("observations", ["latest", "old_000"]), ("entities", ["latest"]), ("latest_entities", ["latest"]),
                       ("latest_accepted_entities", ["old_000"])]:
@@ -146,7 +146,7 @@ async def test_cli_live_actions(admin, monkeypatch):
     async def invoke(*args):
         return await user_cli.execute(user_cli.parse(args), transport=transport)
 
-    token = await invoke("tokens", "create", "--name", "cli", "--role", "engineer", "--scopes", "collections:write,data:read")
+    token = await invoke("tokens", "create", "--name", "cli", "--role", "engineer", "--scopes", "collections:write,data:read,data:export")
     assert (await invoke("tokens", "list"))["items"][0]["id"] == token["id"]
     auth = ["--token", token["token"]]
     collection = await invoke(*auth, "collections", "create", "--name", "News", "--intent", "New")
@@ -264,7 +264,7 @@ def test_agent_cancel_distinguishes_missing_from_non_run(admin):
 
 def test_projection_and_export_validation(admin):
     seed_entity_query(app.store)
-    _, bearer = create(admin)
+    _, bearer = create(admin, scopes=["data:read", "data:export"])
     for path in ("items", "items/export?format=csv", "items/export?format=jsonl"):
         response = admin.get("/api/v1/" + path + ("&" if "?" in path else "?") + "collectorId=missing", headers=bearer)
         assert response.status_code == 404 and response.json()["code"] == "COLLECTOR_NOT_FOUND"
@@ -337,3 +337,204 @@ def test_scoped_window_reuse_and_post_rank_filters(admin, monkeypatch):
     summary = store.dataset_summary(source["collectionId"])
     assert (summary["observationCount"], summary["latestAcceptedEntityCount"], summary["pendingQualityCount"]) == (207, 206, 1)
     check_window("owner.collection_id", source["collectionId"])
+
+
+def test_authorization_matrix_and_openapi_parity():
+    import re
+
+    from extrio import authz
+    from extrio.auth import ROLES
+    from extrio.store import utc_now
+
+    groups = {
+        ("administrator",): (
+            "user.read user.manage token.read token.manage token.revoke settings.manage analytics.manage sink.operate sink.manage"
+        ),
+        ("administrator", "reviewer"): "collection.publish rule.publish proposal.approve proposal.reject",
+        ("administrator", "engineer"): (
+            "collection.create collection.edit collection.manage collector.create collector.manage ai.explore "
+            "run.trigger run.cancel run.recover webhook.manage proposal.create"
+        ),
+        ROLES: (
+            "identity.read console.read auth.reauthenticate collection.read collection.detail collector.read run.read "
+            "item.read data.export analytics.query delivery.read proposal.read"
+        ),
+    }
+    roles = {action: group for group, names in groups.items() for action in names.split()}
+    assert set(roles) == set(authz.POLICIES)
+    sensitive = {"sink.manage", "user.manage", "token.manage"}
+    for role in ROLES:
+        actor = {"role": role, "reauthenticatedAt": utc_now()}
+        assert not authz.authorize(actor, "unregistered").allowed
+        for action, permitted in roles.items():
+            assert authz.authorize(actor, action).allowed == (role in permitted)
+            assert authz.authorize({"role": role}, action).allowed == (role in permitted and action not in sensitive)
+            agent = {**actor, "agentTokenId": "agent", "scopes": list(authz.SCOPES)}
+            authorized = authz.authorize(agent, action).allowed
+            assert authorized == (role in permitted and authz.POLICIES[action].agent_scopes is not None)
+
+    def shape(route):
+        return re.sub(r"{[^}]+}", "{}", route)
+
+    expected = {shape(method.upper() + " " + path): set(op["x-agent-scopes-any"])
+                for path, operations in app.contracts.openapi["paths"].items()
+                for method, op in operations.items() if isinstance(op, dict) and "x-agent-scopes-any" in op}
+    actual = {shape(route): set(authz.POLICIES[action].agent_scopes) for route, action in authz.ROUTES.items()
+              if authz.POLICIES[action].agent_scopes}
+    assert actual == expected
+    assert {key for key, rule in authz.POLICIES.items() if rule.agent_scopes is None} >= {
+        "rule.publish", "sink.manage", "token.manage", "user.manage", "proposal.approve", "proposal.reject",
+    }
+    for action, scope in (("data.export", "data:export"), ("analytics.query", "analytics:query"), ("ai.explore", "ai:explore")):
+        assert not authz.authorize({"role": "administrator", "agentTokenId": "a", "scopes": authz.SCOPES - {scope}}, action).allowed
+
+
+def governed(admin, **changes):
+    body = {"name": "Integration", "role": "engineer", "scopes": ["data:read"], **changes}
+    response = admin.post(ROOT, json=body)
+    assert response.status_code == 201, response.status_code
+    value = response.json()
+    return value, {"Authorization": "Bearer " + value["token"]}
+
+
+def test_step_up_bound_to_session_and_rate_limited(admin, monkeypatch, tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    token, bearer = governed(admin)
+    path = ROOT + "/" + token["id"] + "/rotate"
+    source = app.store.create_collector("One", "Collect", "https://example.com", "example.com")
+    sinks = f"/api/v1/collectors/{source['id']}/sinks"
+    monkeypatch.setenv("EXTRIO_EXPORT_ROOT", str(tmp_path))
+    headers = {"Idempotency-Key": "step-up-test-sink-create"}
+    body = {"type": "parquet_directory_sink", "url": "safe"}
+    sink = admin.post(sinks, json=body, headers=headers).json()
+    stale = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+    with app.store.transaction() as db:
+        db.execute("UPDATE auth_sessions SET reauthenticated_at=?", (stale,))
+    for method, url, data in [
+        ("POST", ROOT, {"name": "test", "role": "viewer", "scopes": ["data:read"]}),
+        ("POST", path, {}), ("POST", "/api/v1/users", {}), ("PATCH", "/api/v1/users/a", {}),
+        ("POST", sinks, body), ("PUT", sinks + "/" + sink["id"], {"enabled": True}),
+    ]:
+        reply = admin.request(method, url, json=data, headers=headers)
+        assert reply.status_code == 403 and reply.json()["code"] == "STEP_UP_REQUIRED"
+    confirm = "/api/v1/auth/reauthenticate"
+    assert admin.post(confirm, json={"password": "fixture-admin"}, headers=bearer).status_code == 403
+    assert admin.post(confirm, json={"password": "wrong"}).status_code == 401
+    assert admin.post(path).status_code == 403
+    assert admin.post(confirm, json={"password": "fixture-admin"}).status_code == 204
+    assert admin.post(path).status_code == 201
+    monkeypatch.setattr(app.settings, "auth_login_limit", "1/minute")
+    assert admin.post(confirm, json={"password": "wrong"}).status_code == 429
+
+
+def test_rotation_expiry_and_service_ownership(admin):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+
+    from extrio.auth import hash_password
+
+    now = datetime.now(UTC)
+    for invalid in ({"expiresInDays": None}, {"expiresInDays": 91}, {"expiresInDays": 0}, {"expiresInDays": True},
+                    {"expiresAt": (now + timedelta(days=91)).isoformat()}, {"allowedCollectionIds": [""]}):
+        assert admin.post(ROOT, json={"name": "Test", "role": "viewer", "scopes": ["data:read"], **invalid}).status_code == 422
+    personal, user_headers = governed(admin)
+    assert timedelta(days=30) <= datetime.fromisoformat(personal["expiresAt"]) - now < timedelta(days=30, minutes=1)
+    with app.store.transaction() as db:
+        db.execute("UPDATE agent_tokens SET expires_at=NULL WHERE id=?", (personal["id"],))
+    assert admin.get("/api/v1/items", headers=user_headers).status_code == 200
+    old, headers = governed(admin, ownerType="service", allowedCollectionIds=["scope"], expiresInDays=90)
+    url = ROOT + "/" + old["id"] + "/rotate"
+    assert admin.post(url, json={"graceHours": 73}).status_code == 422
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = sorted(pool.map(admin.post, [url, url]), key=lambda response: response.status_code)
+    assert [result.status_code for result in results] == [201, 409]
+    assert results[0].headers["Cache-Control"] == "no-store"
+    new = results[0].json()
+    assert all(old[key] == new[key] for key in ("ownerType", "role", "scopes", "allowedCollectionIds"))
+    listed = admin.get(ROOT)
+    assert new["token"] not in listed.text + str(app.store.list_audit_events())
+    original = next(row for row in listed.json()["items"] if row["id"] == old["id"])
+    assert original["replacedByTokenId"] == new["id"]
+    assert timedelta(hours=24) <= datetime.fromisoformat(original["graceUntil"]) - now < timedelta(hours=24, minutes=1)
+    app.store.create_user(username="manager", role="administrator", display_name="Manager", password_hash=hash_password("manager-fixture"))
+    app.store.update_user(old["createdByUserId"], enabled=False)
+    assert admin.get("/api/v1/items", headers=user_headers).status_code == 401
+    new_headers = {"Authorization": "Bearer " + new["token"]}
+    assert admin.get("/api/v1/items", headers=headers).status_code == 200
+    with app.store.transaction() as db:
+        db.execute("UPDATE agent_tokens SET grace_until=? WHERE id=?", (now.isoformat(), old["id"]))
+    assert admin.get("/api/v1/items", headers=headers).status_code == 401
+    assert admin.get("/api/v1/items", headers=new_headers).status_code == 200
+    assert admin.post("/api/v1/auth/login", json={"username": "manager", "password": "manager-fixture"}).status_code == 200
+    assert admin.post(ROOT + "/" + new["id"] + "/revoke").status_code == 200
+    assert admin.get("/api/v1/items", headers=new_headers).status_code == 401
+
+
+def test_resource_boundaries_including_moved_sources(admin, tmp_path):
+    import io
+
+    import duckdb
+    import pyarrow.parquet as pq
+    from test_api_output import output_item, seed_items
+    from test_collector_reassignment import move, target
+
+    from extrio import authz
+
+    store = app.store
+    base = "/api/v1/"
+    source = store.create_collector("Source", "Collect", "https://one.example.com", "one.example.com")
+    dest = target(admin)
+    sid, original = source["id"], source["collectionId"]
+    _, a = governed(admin, scopes=sorted(authz.SCOPES), allowedCollectionIds=[original])
+    _, b = governed(admin, scopes=sorted(authz.SCOPES), allowedCollectionIds=[dest["id"]])
+    seed_items(store, sid, "historic", [output_item("old", sid, "historic", "2026-09-01 10:00", "key")])
+    store.save_collector({**source, "latestRunId": "historic"})
+    store.save_operation({"id": "op", "kind": "explore", "status": "succeeded", "pollAfterMs": 1000}, sid)
+    store.save_ai_run({"id": "ai", "collectorId": sid, "status": "succeeded"}, sid, "op")
+    proposal = {"action": "toggle_schedule", "targetType": "collector", "targetId": sid,
+                "payload": {"enabled": True}, "rationale": "test", "expectedRevision": 0}
+    assert admin.post(base + "proposals", headers=b, json=proposal).status_code == 403
+    key = admin.post(base + "proposals", headers=a, json=proposal).json()["id"]
+    assert move(admin, source, dest).status_code == 200
+    seed_items(store, sid, "current", [output_item("new", sid, "current", "2026-09-02 10:00", "key")])
+    sink = store.create_sink(sid, cipher=app.credential_cipher, url="https://example.com/hook")
+    deliveries = [store.enqueue_delivery(collector_id=sid, sink_id=sink["id"], item_event_id=event)["id"]
+                  for event in ("old", "run:current")]
+    for path in ("runs/historic", "runs/historic/evidence", "items/old", "ai-runs/ai", "operations/op",
+                 "proposals/" + key, "deliveries/" + deliveries[0], "collections/" + original):
+        assert admin.get(base + path, headers=b).status_code == 403, path
+    for path in ("runs/current", "items/new", "collectors/" + sid, "deliveries/" + deliveries[1]):
+        assert admin.get(base + path, headers=a).status_code == 403, path
+    assert admin.post(base + "collectors/" + sid + "/explorations", headers=a).status_code == 403
+    assert admin.post(base + "collections", headers=a, json={}).status_code == 403
+    assert admin.post(base + "collectors", headers={**a, "Idempotency-Key": "forbidden-create-1"},
+                      json={"name": "X", "intent": "Y", "sourceUrl": "https://other.test", "collectionId": dest["id"]}).status_code == 403
+    assert admin.post(base + "analytics/query", headers=b, json={"collectionId": original, "sql": "select 1"}).status_code == 403
+    assert admin.get(base + "items/export?format=csv&collectionId=" + original, headers=b).status_code == 403
+    for path, ids in (("collections", [dest["id"]]), ("collectors", [sid]), ("runs", ["current"]), ("ai-runs", []),
+                      ("proposals", []), ("items", ["new"]), ("collectors/" + sid + "/deliveries", deliveries[1:])):
+        for suffix in ("", "?page=1&compact=false&view=latest_entities" if path == "items" else "?page=1"):
+            data = admin.get(base + path + suffix, headers=b).json()
+            assert [row["id"] for row in data["items"]] == ids, path
+            assert data.get("total", len(ids)) == len(ids)
+    assert admin.get(base + "collectors/" + sid, headers=b).json()["latestRunId"] is None
+    assert admin.get(base + "collections/" + dest["id"], headers=b).json()["sources"][0]["latestRunId"] is None
+    assert store.list_deliveries_for_collector(sid, limit=1, allowed_ids=[original])[0]["id"] == deliveries[0]
+    assert admin.get(base + "items/old", headers=a).status_code == 200
+    assert admin.get(base + "proposals/" + key, headers=a).status_code == 200
+    assert admin.get(base + "ai-runs?page=1", headers=a).json()["total"] == 1
+    for fmt in ("csv", "jsonl", "parquet", "duckdb"):
+        response = admin.get(base + "items/export?format=" + fmt, headers=a)
+        assert response.status_code == 200
+        if fmt == "jsonl":
+            assert [json.loads(line)["id"] for line in response.text.splitlines()] == ["old"]
+        elif fmt == "csv":
+            assert "2026-09-01 10:00" in response.text and "2026-09-02 10:00" not in response.text
+        elif fmt == "parquet":
+            assert pq.read_table(io.BytesIO(response.content))["_item_id"].to_pylist() == ["old"]
+        else:
+            path = tmp_path / "slice.duckdb"
+            path.write_bytes(response.content)
+            with duckdb.connect(str(path), read_only=True) as db:
+                assert db.execute("SELECT _item_id FROM observations").fetchall() == [("old",)]

@@ -149,6 +149,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/reauthenticate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Validate the current session password under the login rate limit. Confirmation lasts 15 minutes. */
+        post: operations["reauthenticate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agent-tokens/{tokenId}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session confirmed within 15 minutes. Rotation preserves role, owner type, scopes and collections. */
+        post: operations["rotateAgentToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agent-tokens/{tokenId}/revoke": {
         parameters: {
             query?: never;
@@ -1496,7 +1530,9 @@ export interface components {
             note: string;
         };
         /** @enum {string} */
-        AgentScope: "read:all" | "data:read" | "analytics:query" | "collections:write" | "collectors:write" | "runs:trigger" | "runs:cancel" | "proposals:create";
+        AgentScope: "read:all" | "data:read" | "data:export" | "ai:explore" | "analytics:query" | "collections:write" | "collectors:write" | "runs:trigger" | "runs:cancel" | "proposals:create";
+        /** @description Null or empty grants instance-wide access. Restricted agents cannot create collections. */
+        AllowedCollectionIds: string[] | null;
         AgentIdentity: {
             displayName?: string;
             id: string;
@@ -1505,13 +1541,28 @@ export interface components {
             actorType: "agent";
             role: components["schemas"]["UserRole"];
             scopes: components["schemas"]["AgentScope"][];
+            /**
+             * @default user
+             * @enum {string}
+             */
+            ownerType: "user" | "service";
+            allowedCollectionIds?: components["schemas"]["AllowedCollectionIds"];
         };
+        /** @description Choose expiresInDays or a future expiresAt within 90 days. An omitted or null expiresAt uses the day limit. */
         AgentTokenInput: {
             name: string;
             role: components["schemas"]["UserRole"];
             scopes: components["schemas"]["AgentScope"][];
             /** Format: date-time */
             expiresAt?: string | null;
+            /**
+             * @default user
+             * @enum {string}
+             */
+            ownerType: "user" | "service";
+            allowedCollectionIds?: components["schemas"]["AllowedCollectionIds"];
+            /** @default 30 */
+            expiresInDays: number;
         };
         AgentToken: {
             id: string;
@@ -1528,6 +1579,15 @@ export interface components {
             revokedAt: string | null;
             /** Format: date-time */
             lastUsedAt: string | null;
+            /**
+             * @default user
+             * @enum {string}
+             */
+            ownerType: "user" | "service";
+            allowedCollectionIds: components["schemas"]["AllowedCollectionIds"];
+            replacedByTokenId: string | null;
+            /** Format: date-time */
+            graceUntil: string | null;
             /** @enum {unknown} */
             status: "active" | "issuer_inactive" | "expired" | "revoked";
         };
@@ -1718,7 +1778,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -3546,12 +3606,73 @@ export interface operations {
             /** @description Administrator session only. The plaintext token is returned once. */
             201: {
                 headers: {
+                    "Cache-Control"?: "no-store";
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["IssuedAgentToken"];
                 };
             };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    reauthenticate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: password */
+                    password: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Session confirmed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    rotateAgentToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @default 24 */
+                    graceHours?: number;
+                    /** @default 30 */
+                    expiresInDays?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description One-time replacement secret. The original expires at the earlier of its expiry and the grace deadline. */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssuedAgentToken"];
+                };
+            };
+            403: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };

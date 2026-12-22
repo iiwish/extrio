@@ -101,7 +101,14 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+let confirmPassword: (() => Promise<boolean>) | undefined
+
+export function onStepUp(confirm: () => Promise<boolean>) {
+  confirmPassword = confirm
+  return () => { if (confirmPassword === confirm) confirmPassword = undefined }
+}
+
+async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -126,6 +133,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       window.dispatchEvent(new Event('extrio:auth-required'))
     }
     const error = (await response.json().catch(() => null)) as PlatformError | null
+    // Replay only an explicitly rejected command, once, with the original idempotency key.
+    if (!retried && response.status === 403 && error?.code === 'STEP_UP_REQUIRED' &&
+      !path.startsWith('/auth/') && await confirmPassword?.()) {
+      return request<T>(path, init, true)
+    }
     throw new ApiRequestError(error ?? {
       code: 'UNEXPECTED_RESPONSE',
       message: response.status === 502 || response.status === 503
@@ -325,6 +337,9 @@ export const api = {
   authState: () => request<AuthState>('/auth/state'),
   setupAuth: (input: AuthSetupInput) => request<AuthState>('/auth/setup', { method: 'POST', body: JSON.stringify(input) }),
   login: (input: AuthLoginInput) => request<AuthState>('/auth/login', { method: 'POST', body: JSON.stringify(input) }),
+  reauthenticate: (password: string) => request<void>('/auth/reauthenticate', {
+    method: 'POST', body: JSON.stringify({ password }),
+  }),
   logout: () => request<{ authenticated: false }>('/auth/logout', { method: 'POST' }),
   proposals: (status: string, page: number) => {
     const params = new URLSearchParams({ page: String(page), limit: '20' })
@@ -338,6 +353,8 @@ export const api = {
   createAgentToken: (input: AgentTokenInput) => command<IssuedAgentToken>('/agent-tokens', {
     body: JSON.stringify(input),
   }),
+  rotateAgentToken: (id: string) =>
+    request<IssuedAgentToken>(`/agent-tokens/${encodeURIComponent(id)}/rotate`, { method: 'POST' }),
   revokeAgentToken: (id: string) => request<AgentToken>(`/agent-tokens/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
   users: () => request<UserPage>('/users').then((result) => result.items),
   createUser: (input: CreateUserInput) => command<User>('/users', { body: JSON.stringify(input) }),

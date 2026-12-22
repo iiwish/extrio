@@ -57,6 +57,12 @@ OPERATION_METRIC_KEYS = (
 )
 
 
+def owned_runs_sql(ids):
+    placeholders = ",".join("?" for _ in ids)
+    return ("run_id IN (SELECT resource_id FROM source_history_ownership "
+            f"WHERE resource_type='run' AND collection_id IN ({placeholders}))")
+
+
 def utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
@@ -530,10 +536,10 @@ class Store:
             connection.execute("DELETE FROM auth_sessions WHERE expires_at<=?", (now,))
             connection.execute(
                 """
-                INSERT INTO auth_sessions(token_hash, user_id, expires_at, created_at, last_seen_at)
-                VALUES(?, ?, ?, ?, ?)
+                INSERT INTO auth_sessions(token_hash, user_id, expires_at, created_at, last_seen_at, reauthenticated_at)
+                VALUES(?, ?, ?, ?, ?, ?)
                 """,
-                (token_hash, user_id, expires_at, now, now),
+                (token_hash, user_id, expires_at, now, now, now),
             )
 
     def get_auth_session(self, token_hash: str) -> dict[str, Any] | None:
@@ -541,14 +547,27 @@ class Store:
         with self.connect() as connection:
             row = connection.execute(
                 """
-                SELECT u.*
+                SELECT u.*, s.reauthenticated_at
                 FROM auth_sessions s
                 JOIN auth_users u ON u.id=s.user_id
                 WHERE s.token_hash=? AND s.expires_at>?
                 """,
                 (token_hash, now),
             ).fetchone()
-        return self._auth_user(row)
+        user = self._auth_user(row)
+        if user and row["reauthenticated_at"]:
+            user["reauthenticatedAt"] = row["reauthenticated_at"]
+        return user
+
+    def reauthenticate_session(self, token_hash, user_id, expected_hash):
+        now = utc_now()
+        with self.transaction() as conn:
+            changed = conn.execute(
+                "UPDATE auth_sessions SET reauthenticated_at=? WHERE token_hash=? AND expires_at>? AND user_id=? "
+                f"AND EXISTS (SELECT 1 FROM auth_users WHERE id=? AND enabled={self.dialect.bool_true()} AND password_hash=?)",
+                (now, token_hash, now, user_id, user_id, expected_hash),
+            )
+            return bool(changed.rowcount)
 
     def delete_auth_session(self, token_hash: str) -> None:
         with self.transaction() as connection:
@@ -2351,7 +2370,7 @@ class Store:
             params.extend([pattern] * len(fields))
         return clauses, params
 
-    def _item_ranks(self, *, collector_id=None, collection_id=None, entity_key=None, accepted=False):
+    def _item_ranks(self, *, collector_id=None, collection_id=None, allowed_ids=None, entity_key=None, accepted=False):
         """Rank narrow rows. Only whole partitions can be removed before ranking."""
         field = self.dialect.json_extract_text
         collector = field("i.data", "collectorId")
@@ -2363,6 +2382,8 @@ class Store:
             (collector, collector_id), ("owner.collection_id", collection_id), (entity, entity_key)
         ) if value is not None]
         where = "WHERE " + " AND ".join(f"{column}=?" for column, _ in scope) if scope else ""
+        if allowed_ids:
+            where += (" AND " if where else "WHERE ") + "owner.collection_id IN (" + ",".join("?" for _ in allowed_ids) + ")"
         # The first accepted row in this same ordering is the latest valid entity.
         accepted_rank = f", COUNT(CASE WHEN {decision}='accepted' THEN 1 END) OVER history AS accepted_rank" if accepted else ""
         sql = f"""
@@ -2376,7 +2397,7 @@ class Store:
                 ORDER BY {observed} DESC, i.created_at DESC, i.id DESC ROWS UNBOUNDED PRECEDING
             )
         """
-        return sql, tuple(value for _, value in scope)
+        return sql, tuple(value for _, value in scope) + tuple(allowed_ids or ())
 
     @staticmethod
     def _view_predicate(view):
@@ -2388,12 +2409,13 @@ class Store:
             return "outcome='accepted' AND accepted_rank=1"
         raise ValueError("unsupported item view")
 
-    def _item_query_source(self, view: str, *, collector_id=None, entity_key=None):
+    def _item_query_source(self, view: str, *, collector_id=None, entity_key=None, allowed_ids=None):
         from extrio.collector_history import item_source
 
         if view == "observations":
             return item_source(), ()
-        ranks, params = self._item_ranks(collector_id=collector_id, entity_key=entity_key, accepted=view == "latest_accepted_entities")
+        ranks, params = self._item_ranks(collector_id=collector_id, entity_key=entity_key, accepted=view == "latest_accepted_entities",
+                                         allowed_ids=allowed_ids)
         return (
             f"(SELECT * FROM {item_source()} WHERE id IN "
             f"(SELECT id FROM ({ranks}) ranked WHERE {self._view_predicate(view)})) current_items",
@@ -2425,12 +2447,12 @@ class Store:
             } | coverage_metadata(run)
             return result
 
-    def _item_facets(self, connection: DialectConnection, source: str) -> dict[str, Any]:
+    def _item_facets(self, connection: DialectConnection, source: str, params=()) -> dict[str, Any]:
         field = self.dialect.json_extract_text
         rows = connection.execute(
             f"SELECT DISTINCT {field('data', 'sourceHost')} AS host, "
             f"{field('data', 'collectorId')} AS collector_id, {field('data', 'collectorName')} AS name "
-            f"FROM {source} ORDER BY host, collector_id, name"
+            f"FROM {source} ORDER BY host, collector_id, name", params
         ).fetchall()
         collectors = {str(row["collector_id"]): str(row["name"]) for row in rows}
         return {
@@ -2441,6 +2463,7 @@ class Store:
     def list_items_cursor(
         self,
         *,
+        allowed_ids=None,
         fields: str | list[str] | None = None,
         compact: bool = False,
         include_raw: bool | None = None,
@@ -2481,7 +2504,8 @@ class Store:
             raise ValueError("page_number must be positive and cannot be combined with cursor")
         from extrio.collector_history import item_source
 
-        ranks, scope = self._item_ranks(collector_id=collector_id, entity_key=entity_key, accepted=view == "latest_accepted_entities")
+        ranks, scope = self._item_ranks(collector_id=collector_id, entity_key=entity_key, accepted=view == "latest_accepted_entities",
+                                        allowed_ids=allowed_ids)
         # Run, search and host apply to the ranked observation. Decision affects
         # the selected view only, never the latest-rejected quality count.
         filters, values = self._item_filter_clauses(
@@ -2536,7 +2560,9 @@ class Store:
                 rows = []
             if run_id or collector_id:
                 run = self.get_run(run_id, connection) if run_id else self.latest_run(connection, collector_id=collector_id)
-                if run and (not collector_id or run["collectorId"] == collector_id):
+                if run and (not collector_id or run["collectorId"] == collector_id) and (
+                    not allowed_ids or (run.get("collectionAttribution") or {}).get("collectionId") in allowed_ids
+                ):
                     metadata.update(coverage_metadata(run))
             if view != "observations" or page_number is not None:
                 metadata["total"] = total
@@ -2547,8 +2573,8 @@ class Store:
                 }
             if not compact and view != "observations":
                 # The console needs global facets even when one collector is selected.
-                source, _ = self._item_query_source(view)
-                metadata["facets"] = self._item_facets(connection, source)
+                source, facet_params = self._item_query_source(view, allowed_ids=allowed_ids)
+                metadata["facets"] = self._item_facets(connection, source, facet_params)
         has_more = len(rows) > limit
         items = [self._decode(row) for row in rows[:limit]]
         next_cursor = None
@@ -2564,6 +2590,7 @@ class Store:
     def iter_items_export(
         self,
         *,
+        allowed_ids=None,
         collection_id: str | None = None,
         fields: str | list[str] | None = None,
         compact: bool = False,
@@ -2595,6 +2622,9 @@ class Store:
             source_host=source_host,
             q=q,
         )
+        if allowed_ids:
+            clauses.append(owned_runs_sql(allowed_ids))
+            params.extend(allowed_ids)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         if collection_id is not None:
             where += (" AND " if where else "WHERE ") + (
@@ -3252,11 +3282,27 @@ class Store:
             )
             return self._delivery_view(connection.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone())
 
-    def list_deliveries_for_collector(self, collector_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    # Both item events and run-level snapshots inherit immutable run ownership.
+    _DELIVERY_OWNERS = """
+        FROM deliveries d LEFT JOIN items i ON i.id=d.item_event_id
+        JOIN source_history_ownership o ON o.resource_type='run' AND o.collector_id=d.collector_id
+        AND o.resource_id=CASE WHEN substr(d.item_event_id,1,4)='run:' THEN substr(d.item_event_id,5) ELSE i.run_id END
+    """
+
+    def delivery_owner(self, delivery_id):
+        with self.connect() as conn:
+            row = conn.execute("SELECT o.collection_id " + self._DELIVERY_OWNERS + " WHERE d.id=?", (delivery_id,)).fetchone()
+        return row["collection_id"] if row else None
+
+    def list_deliveries_for_collector(self, collector_id: str, limit: int = 100, *, allowed_ids=()) -> list[dict[str, Any]]:
+        source = self._DELIVERY_OWNERS if allowed_ids else "FROM deliveries d"
+        where = "WHERE d.collector_id=?"
+        if allowed_ids:
+            where += " AND o.collection_id IN (" + ",".join("?" for _ in allowed_ids) + ")"
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM deliveries WHERE collector_id=? ORDER BY created_at DESC, id DESC LIMIT ?",
-                (collector_id, limit),
+                f"SELECT d.* {source} {where} ORDER BY d.created_at DESC, d.id DESC LIMIT ?",
+                (collector_id, *allowed_ids, limit),
             ).fetchall()
         return [self._delivery_view(row) for row in rows]
 

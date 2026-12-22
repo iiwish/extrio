@@ -109,6 +109,7 @@ def test_initialize_applies_baseline_migrations_idempotently(pg_store: Store) ->
         "015_agent_tokens",
         "016_agent_proposals",
         "017_storage_sinks",
+        "018_agent_token_governance",
     ]
     assert {
         "sinks",
@@ -199,6 +200,7 @@ def test_migration_002_applies_to_v05_database_without_the_row(pg_store: Store) 
         "015_agent_tokens",
         "016_agent_proposals",
         "017_storage_sinks",
+        "018_agent_token_governance",
     ]
     assert pg_store.get_platform_setting_value("allowAnonymousHttp") == "true"
 

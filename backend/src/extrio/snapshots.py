@@ -37,6 +37,7 @@ def write_selection(
     *,
     portable,
     collection_id=None,
+    allowed_ids=None,
     collector_id=None,
     fields=None,
     view="observations",
@@ -59,6 +60,10 @@ def write_selection(
         source_host=source_host,
         q=q,
     )
+    if allowed_ids:
+        from extrio.store import owned_runs_sql
+        clauses.append(owned_runs_sql(allowed_ids))
+        params.extend(allowed_ids)
     if ranked:
         ranks, scope = store._item_ranks(collection_id=collection_id, collector_id=collector_id, entity_key=entity_key, accepted=True)
         # Match list_items_cursor: quality is independent of both the chosen view and decision.

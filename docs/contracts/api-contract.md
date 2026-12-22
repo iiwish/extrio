@@ -63,7 +63,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | 合同 ID | `extrio.control-plane.v1` |
-| 合同版本 | `v1.18.0` |
+| 合同版本 | `v1.19.0` |
 | 对应产品版本 | `v0.6` |
 | 状态 | `Confirmed` |
 | 机器合同 | [`openapi.yaml`](./openapi.yaml) |
@@ -78,13 +78,17 @@ Web 只访问 `/api/v1`。FastAPI 控制面是领域状态的唯一在线写入�
 
 ### 分析与变更提案
 
-`POST /analytics/query` 要求会话或 `analytics:query`、`data:read` 之一。仅支持单条 SELECT 或 WITH SELECT。语法树校验仅允许下列三个视图、查询内定义的 CTE 和获准的分析函数，禁止系统目录、动态 SQL、分号与外部访问。单个 API 进程同时执行至多两条分析查询，超额返回可重试的 429。查询 `observations`、`latest_entities`、`latest_accepted_entities` 时默认隐藏拒收，最新实体先排名后过滤。通过 `json_extract_string(extracted_json, '$.title')` 提取字段。默认 100 行，上限 500 行，单行 64 KiB、总计 512 KiB，超限截断。执行预算 5 秒。管理员通过 `extrio analytics status` 和 `extrio analytics rebuild [--collection ID]` 检查或恢复目录。外部读者以只读模式打开 `$EXTRIO_INSTANCE_DIR/analytics/analytics.duckdb`，本地目录包含全部决策。定向重建跳过清单或分区受损的其他采集需求，标记其需要重建并记录告警。
+`POST /analytics/query` 要求会话或 `analytics:query`。仅支持单条 SELECT 或 WITH SELECT。语法树校验仅允许下列三个视图、查询内定义的 CTE 和获准的分析函数，禁止系统目录、动态 SQL、分号与外部访问。单个 API 进程同时执行至多两条分析查询，超额返回可重试的 429。查询 `observations`、`latest_entities`、`latest_accepted_entities` 时默认隐藏拒收，最新实体先排名后过滤。通过 `json_extract_string(extracted_json, '$.title')` 提取字段。默认 100 行，上限 500 行，单行 64 KiB、总计 512 KiB，超限截断。执行预算 5 秒。管理员通过 `extrio analytics status` 和 `extrio analytics rebuild [--collection ID]` 检查或恢复目录。外部读者以只读模式打开 `$EXTRIO_INSTANCE_DIR/analytics/analytics.duckdb`，本地目录包含全部决策。定向重建跳过清单或分区受损的其他采集需求，标记其需要重建并记录告警。
 
 `POST /proposals` 要求工程师或管理员角色，Agent 需 `proposals:create`。可选 Idempotency-Key 按主体去重。只有创建权限的 Agent 可查看自己的提案，`read:all` 可查看全部提案。来源以 managementRevision、需求以 revision、投递以 redeliveryCount 为 expectedRevision。payload 分别为发布的 reviewDecisions、调度的 enabled、目标变更的 intent 或删除和重放的空对象。服务端核对规范化 JSON 的 SHA-256 十六进制摘要并冻结目标快照摘要。payload 和 impactSummary 各自的紧凑 UTF-8 JSON 上限为 65536 字节。发布决定必须逐项匹配所有候选字段，取值为 approved、risk_accepted 或 excluded，并符合必填和风险约束。默认有效期 24 小时，读取提案时按到期时间展示和筛选过期状态。人工审核员可批准 publish_rule，管理员可批准所有动作。批准同步执行并返回 executed 与 receipt，重复审批或目标漂移返回 409。拒绝须填写 note。
 
 ### Agent 身份
 
-`POST /agent-tokens`、`GET /agent-tokens` 与 `POST /agent-tokens/{id}/revoke` 仅限管理员会话。签发响应带 `Cache-Control: no-store`，凭据由 32 个随机字节生成，数据库仅存前缀和 SHA-256 摘要。可选幂等键重用时返回 409，回执只记录 ID。最后使用时间按分钟限写，写入失败仅记录告警。签发人停用或失去管理员权限期间，对应凭据不可用。列表状态按 `revoked`、`expired`、`issuer_inactive`、`active` 的优先级判断。
+`POST /agent-tokens`、`GET /agent-tokens` 与 `POST /agent-tokens/{id}/revoke` 仅限管理员会话。签发响应带 `Cache-Control: no-store`，凭据由 32 个随机字节生成，数据库仅存前缀和 SHA-256 摘要。可选幂等键重用时返回 409，回执只记录 ID。最后使用时间按分钟限写，写入失败仅记录告警。个人凭据依赖签发人的管理员权限和启用状态。服务凭据独立于签发人，受撤销、有效期及轮换宽限期约束。列表状态按 `revoked`、`expired`、`issuer_inactive`、`active` 的优先级判断。
+
+签发和轮换默认有效期 30 天，上限 90 天。历史无期限凭据继续有效。`POST /agent-tokens/{id}/rotate` 保留角色、类型、作用域和需求范围，原凭据默认宽限 24 小时，允许 0 至 72 小时且不超过原到期时间。新凭据仅返回一次。签发、轮换、创建或修改用户、创建或修改外部存储目标要求会话在 15 分钟内通过密码验证。超时返回 403 `STEP_UP_REQUIRED`，通过 `POST /auth/reauthenticate` 提交当前密码后重试。复验与登录共用限流。
+
+`allowedCollectionIds` 为空或 null 表示全实例。限定范围时禁止新建需求，列表、统计与导出只覆盖获授权的需求。历史记录按创建时的归属授权，无法证明归属的历史提案仅全实例身份可见。越界操作返回 403。探索和修复要求 `ai:explore`，批量导出要求 `data:export`，SQL 要求 `analytics:query`。
 
 携带 Authorization 时以 Bearer 身份为准，无效凭据返回 401。接口需同时满足原有角色与 OpenAPI 的 `x-agent-scopes-any` 中至少一项。未列入白名单的操作返回 403。Agent 只能访问允许的 `/api/v1/` 路由及 `/healthz`、`/readyz`。具有取消权限的 Agent 请求取消不存在的操作时返回 404，取消非运行操作时返回 403。`GET /agent-identity` 校验当前 Agent 身份。Agent 写入携带审计主体，运行、操作和 AI 任务通过 `actorType`、`agentTokenId`、`initiatedBy` 标注归属。
 

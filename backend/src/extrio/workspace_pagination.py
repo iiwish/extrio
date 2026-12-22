@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from extrio.authz import history_owner
 from extrio.collector_history import history_source
 
 
@@ -33,8 +34,8 @@ def needs_attention(collector, run):
     )
 
 
-def collection_page(store, requested, limit, status, q, sort):
-    values = store.list_collections()
+def collection_page(store, requested, limit, status, q, sort, allowed_ids=()):
+    values = [row for row in store.list_collections() if not allowed_ids or row["id"] in allowed_ids]
     counts = {"all": len(values), **{key: sum(row.get("status") == key for row in values) for key in ("active", "archived")}}
     term = (q or "").strip().lower()
     values = [row for row in values if (status == "all" or row["status"] == status)
@@ -46,9 +47,13 @@ def collection_page(store, requested, limit, status, q, sort):
     return result
 
 
-def collector_page(store, requested, limit, lifecycle, view, q, collection_id):
-    values = [row for row in store.list_collectors() if lifecycle == "all" or row["lifecycle"] == lifecycle]
+def collector_page(store, requested, limit, lifecycle, view, q, collection_id, allowed_ids=()):
+    values = [row for row in store.list_collectors() if (lifecycle == "all" or row["lifecycle"] == lifecycle)
+              and (not allowed_ids or row["collectionId"] in allowed_ids)]
     runs = {row["latestRunId"]: store.get_run(row["latestRunId"]) for row in values if row.get("latestRunId")}
+    if allowed_ids:
+        runs = {key: run for key, run in runs.items() if history_owner(run) in allowed_ids}
+        values = [row if row.get("latestRunId") in runs else {**row, "latestRunId": None} for row in values]
     attention = {row["id"] for row in values if needs_attention(row, runs.get(row.get("latestRunId")))}
     counts = {"all": len(values), "attention": len(attention), "published": sum(row["status"] == "published" for row in values)}
     collections = {row["collectionId"]: {"id": row["collectionId"], "name": row["collectionName"],
@@ -62,7 +67,7 @@ def collector_page(store, requested, limit, lifecycle, view, q, collection_id):
     return result
 
 
-def history_page(store, kind, requested, limit, status, q, collector_id=None):
+def history_page(store, kind, requested, limit, status, q, collector_id=None, allowed_ids=()):
     table, entity = ("runs", "run") if kind == "runs" else ("ai_runs", "ai_run")
     source = history_source(table, entity)
     def field(key):
@@ -76,6 +81,10 @@ def history_page(store, kind, requested, limit, status, q, collector_id=None):
                       attention=f"({state}='failed' OR {field('resultStatus')}='no_candidate')",
                       review=f"(collector_deleted_at IS NULL AND {field('reviewStatus')}='ready_review')")
     clauses, params = [], []
+    if allowed_ids:
+        owner = store.dialect.json_extract_text("collection_attribution", "collectionId")
+        clauses.append(f"{owner} IN (" + ",".join("?" for _ in allowed_ids) + ")")
+        params.extend(allowed_ids)
     if collector_id:
         clauses.append("collector_id=?")
         params.append(collector_id)

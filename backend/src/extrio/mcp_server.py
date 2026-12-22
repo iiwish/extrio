@@ -191,8 +191,8 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
         if entry_url is None:
             return marked(await api("/collections", method="POST", body={"name": name, "intent": intent}))
         identity = await api("/agent-identity")
-        if not {"collectors:write", "proposals:create"} <= set(identity["scopes"]):
-            raise ToolError("FORBIDDEN: requires collectors:write and proposals:create")
+        if not {"collectors:write", "ai:explore"} <= set(identity["scopes"]):
+            raise ToolError("FORBIDDEN: requires collectors:write and ai:explore")
         row = await api("/collectors", method="POST", body={"name": name, "intent": intent, "sourceUrl": entry_url})
         try:
             op = await api(f"/collectors/{segment(row['id'])}/explorations", method="POST")

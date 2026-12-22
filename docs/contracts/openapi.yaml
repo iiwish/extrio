@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.18.0
+  version: 1.19.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -14,7 +14,7 @@ paths:
       operationId: queryAnalytics
       description: Only the three public analytics views, scoped CTEs and approved analytics functions are accessible.
       security: [{sessionCookie: []}, {agentBearer: []}]
-      x-agent-scopes-any: ['analytics:query', 'data:read']
+      x-agent-scopes-any: ['analytics:query']
       requestBody:
         required: true
         content:
@@ -169,6 +169,7 @@ paths:
           $ref: '#/components/responses/PlatformError'
     post:
       operationId: createAgentToken
+      x-step-up: always
       parameters:
         - name: Idempotency-Key
           in: header
@@ -182,11 +183,56 @@ paths:
       responses:
         '201':
           description: Administrator session only. The plaintext token is returned once.
+          headers:
+            Cache-Control: {schema: {const: no-store}}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/IssuedAgentToken'}
         default:
           $ref: '#/components/responses/PlatformError'
+  /auth/reauthenticate:
+    post:
+      operationId: reauthenticate
+      description: Validate the current session password under the login rate limit. Confirmation lasts 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, format: password, writeOnly: true}
+      responses:
+        '204': {description: Session confirmed.}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /agent-tokens/{tokenId}/rotate:
+    post:
+      operationId: rotateAgentToken
+      x-step-up: always
+      description: Administrator session confirmed within 15 minutes. Rotation preserves role, owner type, scopes and collections.
+      parameters:
+        - {name: tokenId, in: path, required: true, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                graceHours: {type: integer, minimum: 0, maximum: 72, default: 24}
+                expiresInDays: {type: integer, minimum: 1, maximum: 90, default: 30}
+      responses:
+        '201':
+          description: One-time replacement secret. The original expires at the earlier of its expiry and the grace deadline.
+          headers:
+            Cache-Control: {schema: {const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedAgentToken'}
+        '403': {$ref: '#/components/responses/PlatformError'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /agent-tokens/{tokenId}/revoke:
     post:
       operationId: revokeAgentToken
@@ -698,6 +744,7 @@ paths:
           $ref: '#/components/responses/PlatformError'
     post:
       operationId: createUser
+      x-step-up: always
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -724,6 +771,7 @@ paths:
   /users/{userId}:
     patch:
       operationId: updateUser
+      x-step-up: always
       parameters:
         - name: userId
           in: path
@@ -1084,7 +1132,7 @@ paths:
     post:
       operationId: startCollectorExploration
       security: [{sessionCookie: []}, {agentBearer: []}]
-      x-agent-scopes-any: ['proposals:create']
+      x-agent-scopes-any: ['ai:explore']
       description: >-
         Starts a governed AI rule-generation task. Optional operator guidance is treated as untrusted intent,
         is recorded on the AiRun, and may influence rule discovery and compilation without relaxing the
@@ -1117,7 +1165,7 @@ paths:
     post:
       operationId: startCollectorRepair
       security: [{sessionCookie: []}, {agentBearer: []}]
-      x-agent-scopes-any: ['proposals:create']
+      x-agent-scopes-any: ['ai:explore']
       description: >-
         Starts an AI rule repair for a Collector whose published or candidate rule no longer matches the source website.
         The worker re-explores the source, recompiles the rule from the old GatherSpec plus fresh page snapshots while
@@ -1650,7 +1698,7 @@ paths:
     get:
       operationId: exportItems
       security: [{sessionCookie: []}, {agentBearer: []}]
-      x-agent-scopes-any: ['read:all', 'data:read']
+      x-agent-scopes-any: ['data:export']
       summary: Export filtered items as CSV, JSONL, Parquet or a self-contained DuckDB database.
       description: >-
         The response body is streamed. The server enforces the export item cap before streaming
@@ -1788,6 +1836,7 @@ paths:
           $ref: '#/components/responses/PlatformError'
     post:
       operationId: createSink
+      x-step-up: external-storage
       summary: Register a webhook or administrator-managed storage sink for the collector.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
@@ -1823,6 +1872,7 @@ paths:
   /collectors/{collectorId}/sinks/{sinkId}:
     put:
       operationId: updateSink
+      x-step-up: external-storage
       summary: Partially update a sink; every update bumps its version.
       description: Omitted fields keep their stored values. A storage sink requires an administrator session. Disabling it with only enabled=false skips target validation.
       parameters:
@@ -2959,7 +3009,13 @@ components:
         note: {type: string, minLength: 1, maxLength: 2000}
     AgentScope:
       type: string
-      enum: ['read:all', 'data:read', 'analytics:query', 'collections:write', 'collectors:write', 'runs:trigger', 'runs:cancel', 'proposals:create']
+      enum: ['read:all', 'data:read', 'data:export', 'ai:explore', 'analytics:query', 'collections:write', 'collectors:write', 'runs:trigger', 'runs:cancel', 'proposals:create']
+    AllowedCollectionIds:
+      type: [array, 'null']
+      description: Null or empty grants instance-wide access. Restricted agents cannot create collections.
+      maxItems: 500
+      uniqueItems: true
+      items: {type: string, minLength: 1, maxLength: 200}
     AgentIdentity:
       type: object
       required: [id, agentTokenId, actorType, role, scopes]
@@ -2970,7 +3026,10 @@ components:
         actorType: {const: agent}
         role: {$ref: '#/components/schemas/UserRole'}
         scopes: {type: array, items: {$ref: '#/components/schemas/AgentScope'}}
+        ownerType: {type: string, enum: [user, service], default: user}
+        allowedCollectionIds: {$ref: '#/components/schemas/AllowedCollectionIds'}
     AgentTokenInput:
+      description: Choose expiresInDays or a future expiresAt within 90 days. An omitted or null expiresAt uses the day limit.
       type: object
       additionalProperties: false
       required: [name, role, scopes]
@@ -2979,9 +3038,12 @@ components:
         role: {$ref: '#/components/schemas/UserRole'}
         scopes: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/AgentScope'}}
         expiresAt: {type: [string, 'null'], format: date-time}
+        ownerType: {type: string, enum: [user, service], default: user}
+        allowedCollectionIds: {$ref: '#/components/schemas/AllowedCollectionIds'}
+        expiresInDays: {type: integer, minimum: 1, maximum: 90, default: 30}
     AgentToken:
       type: object
-      required: [id, name, tokenPrefix, role, scopes, createdByUserId, createdAt, expiresAt, revokedAt, lastUsedAt, status]
+      required: [id, name, tokenPrefix, role, scopes, createdByUserId, createdAt, expiresAt, revokedAt, lastUsedAt, status, ownerType, allowedCollectionIds, replacedByTokenId, graceUntil]
       properties:
         id: {type: string}
         name: {type: string}
@@ -2993,6 +3055,10 @@ components:
         expiresAt: {type: [string, 'null'], format: date-time}
         revokedAt: {type: [string, 'null'], format: date-time}
         lastUsedAt: {type: [string, 'null'], format: date-time}
+        ownerType: {type: string, enum: [user, service], default: user}
+        allowedCollectionIds: {$ref: '#/components/schemas/AllowedCollectionIds'}
+        replacedByTokenId: {type: [string, 'null']}
+        graceUntil: {type: [string, 'null'], format: date-time}
         status: {enum: [active, issuer_inactive, expired, revoked]}
     AgentTokenList:
       type: object
@@ -3372,6 +3438,9 @@ components:
         - SETUP_ALREADY_COMPLETED
         - RATE_LIMITED
         - FORBIDDEN
+        - STEP_UP_REQUIRED
+        - AGENT_TOKEN_NOT_FOUND
+        - TOKEN_NOT_ROTATABLE
         - VALIDATION_FAILED
         - INVALID_URL
         - HTTPS_REQUIRED

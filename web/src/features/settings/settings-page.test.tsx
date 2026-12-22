@@ -132,6 +132,7 @@ describe('agent tokens', () => {
     vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
       user: { id: 'admin', username: 'admin', displayName: 'Admin', role: 'administrator' } })
     vi.spyOn(api, 'agentTokens').mockResolvedValue([{
+      ownerType: 'user', allowedCollectionIds: [], replacedByTokenId: null, graceUntil: null,
       id: 'agent_test', name: 'Feed', tokenPrefix: 'ext_prefix', role: 'viewer', scopes: ['data:read'],
       status: 'issuer_inactive', expiresAt: null, revokedAt: null, lastUsedAt: null,
       createdByUserId: 'disabled-admin', createdAt: '2026-12-21T00:00:00Z',
@@ -146,11 +147,13 @@ describe('agent tokens', () => {
     vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
       user: { id: 'admin', username: 'admin', displayName: 'Admin', role: 'administrator' } })
     const row: import('@/api/types').AgentToken = {
+      ownerType: 'user', allowedCollectionIds: [], replacedByTokenId: null, graceUntil: null,
       id: 'agent_test', name: 'Feed', tokenPrefix: 'ext_prefix', role: 'engineer', scopes: ['data:read', 'runs:trigger'],
       status: 'active', expiresAt: null, revokedAt: null, lastUsedAt: null, createdByUserId: 'admin', createdAt: '2026-12-21T00:00:00Z',
     }
     const revoked = { ...row, revokedAt: row.createdAt, status: 'revoked' as const }
     vi.spyOn(api, 'agentTokens').mockResolvedValueOnce([]).mockResolvedValueOnce([row]).mockResolvedValue([revoked])
+    vi.spyOn(api, 'collections').mockResolvedValue([])
     const create = vi.spyOn(api, 'createAgentToken').mockResolvedValue({ ...row, token: 'ext_prefix_fixture' })
     const revoke = vi.spyOn(api, 'revokeAgentToken').mockResolvedValue(revoked)
     mount('/settings?tab=tokens', true)
@@ -158,12 +161,12 @@ describe('agent tokens', () => {
     const dialog = within(screen.getByRole('dialog'))
     await user.type(dialog.getByLabelText('名称'), 'Feed')
     expect(dialog.getByRole('checkbox', { name: /runs:trigger/ })).toBeDisabled()
-    await user.selectOptions(dialog.getByRole('combobox'), 'engineer')
+    await user.selectOptions(dialog.getByRole('combobox', { name: '角色' }), 'engineer')
     await user.click(dialog.getByRole('checkbox', { name: /runs:trigger/ }))
-    // Disabled optional controls are omitted from FormData.
-    dialog.getByLabelText(/过期时间/).setAttribute('disabled', '')
+    expect(dialog.getByRole('spinbutton')).toHaveValue(30)
+    await user.selectOptions(dialog.getByRole('combobox', { name: '归属类型' }), 'service')
     await user.click(dialog.getByRole('button', { name: '新建 Token' }))
-    expect(create).toHaveBeenCalledWith({ name: 'Feed', role: 'engineer', scopes: row.scopes, expiresAt: null })
+    expect(create).toHaveBeenCalledWith({ name: 'Feed', role: 'engineer', scopes: row.scopes, expiresInDays: 30, allowedCollectionIds: [], ownerType: 'service' })
     expect(await dialog.findByLabelText('一次性明文')).toHaveValue('ext_prefix_fixture')
     await user.click(dialog.getByRole('button', { name: '复制 Token' }))
     expect(await navigator.clipboard.readText()).toEqual('ext_prefix_fixture')
@@ -176,5 +179,39 @@ describe('agent tokens', () => {
     expect(revoke).toHaveBeenCalledWith(row.id)
     expect(await screen.findByText('已撤销')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '撤销' })).toBeNull()
+  })
+
+  it('confirms a stale session, retries rotation once and clears the replacement secret', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+      user: { id: 'admin', username: 'admin', displayName: 'Admin', role: 'administrator' } })
+    const row: import('@/api/types').AgentToken = {
+      id: 'agent_test', name: 'Feed', tokenPrefix: 'ext_prefix', role: 'viewer', scopes: ['data:read'],
+      ownerType: 'service', allowedCollectionIds: ['c'], replacedByTokenId: null, graceUntil: null,
+      status: 'active', expiresAt: null, revokedAt: null, lastUsedAt: null, createdByUserId: 'admin', createdAt: '2026-12-21T00:00:00Z',
+    }
+    vi.spyOn(api, 'agentTokens').mockResolvedValue([row])
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ code: 'STEP_UP_REQUIRED' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_CREDENTIALS' }, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ ...row, token: 'ext_rotated_fixture' }, { status: 201 }))
+    vi.stubGlobal('fetch', fetch)
+    mount('/settings?tab=tokens', true)
+    await user.click(await screen.findByRole('button', { name: '轮换' }))
+    const password = await screen.findByLabelText('密码')
+    await user.type(password, 'incorrect')
+    await user.click(screen.getByRole('button', { name: '验证并继续' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('密码不正确')
+    expect(password).toHaveValue('')
+    await user.type(password, 'fixture-password')
+    await user.click(screen.getByRole('button', { name: '验证并继续' }))
+    expect(await screen.findByLabelText('一次性明文')).toHaveValue('ext_rotated_fixture')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/agent-tokens/agent_test/rotate', '/api/v1/auth/reauthenticate',
+      '/api/v1/auth/reauthenticate', '/api/v1/agent-tokens/agent_test/rotate',
+    ])
+    await user.click(screen.getByRole('button', { name: '完成' }))
+    expect(screen.queryByDisplayValue('ext_rotated_fixture')).toBeNull()
   })
 })

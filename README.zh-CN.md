@@ -122,7 +122,7 @@ uv run --project backend python scripts/benchmark.py --collectors 1 --pages 1
 
 ## 分析与存储交付
 
-管理员在设置中签发 Scoped Agent Token。L1 使用 `data:read` 查询和导出，或仅用 `analytics:query` 查询沙箱。L2 由工程师凭 `runs:trigger` 等作用域执行授权操作。L3 通过 `proposals:create` 提交提案，真人核对摘要和版本后审批，回执关联审计事件。HTTP MCP 的 `query_analytics_sql`、`create_proposal` 与 `get_proposal` 使用同一控制面。
+管理员在设置中签发 Scoped Agent Token。L1 使用 `data:read` 查询数据，使用 `data:export` 导出，使用 `analytics:query` 在沙箱中查询 SQL。AI 探索和修复需要 `ai:explore`。L2 由工程师凭 `runs:trigger` 等作用域执行授权操作。L3 通过 `proposals:create` 提交提案，真人核对摘要和版本后审批，回执关联审计事件。HTTP MCP 的 `query_analytics_sql`、`create_proposal` 与 `get_proposal` 使用同一控制面。
 
 Worker 自动发布只读 Parquet 分区和 DuckDB 目录。独立快照可离线读取。以下命令使用已注入的 `EXTRIO_API_TOKEN`。
 

@@ -155,7 +155,8 @@ async def main(root, stack):
                         "role": "engineer",
                         "scopes": [
                             "read:all",
-                            "data:read",
+                            "data:export",
+                            "analytics:query",
                             "runs:trigger",
                             "proposals:create",
                         ],

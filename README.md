@@ -150,7 +150,7 @@ instance. It is an execution smoke test, not a compatibility or capacity benchma
 
 ## Analytics and storage delivery
 
-Issue a scoped token in Settings and inject it as `EXTRIO_API_TOKEN`. L1 readers use `data:read` for queries and exports or `analytics:query` for sandbox SQL only. L2 engineers can trigger published rules with `runs:trigger`. L3 changes require a proposal with `proposals:create`, human review of the target revision and digest, and an audited receipt. HTTP MCP exposes `query_analytics_sql`, `create_proposal` and `get_proposal` under the same controls.
+Issue a scoped token in Settings and inject it as `EXTRIO_API_TOKEN`. L1 readers use `data:read` for data queries, `data:export` for exports and `analytics:query` for sandbox SQL. AI exploration and repair require `ai:explore`. L2 engineers can trigger published rules with `runs:trigger`. L3 changes require a proposal with `proposals:create`, human review of the target revision and digest, and an audited receipt. HTTP MCP exposes `query_analytics_sql`, `create_proposal` and `get_proposal` under the same controls.
 
 The worker publishes immutable Parquet partitions and a read-only DuckDB catalog. Export a self-contained file for offline use.
 
