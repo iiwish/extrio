@@ -73,6 +73,7 @@ class SourceResponse:
     status: int
     headers: dict[str, str]
     body: bytes
+    trusted_chain: bool = True
 
     def require_success(self) -> "SourceResponse":
         if self.status in {401, 403}:
@@ -250,14 +251,18 @@ class SourceNetwork:
         original = httpx.URL(url)
         return original.copy_with(host=addresses[0], fragment=None), original.netloc.decode(), host
 
-    async def fetch(self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False, robots: bool = False) -> SourceResponse:
+    async def fetch(
+        self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False, robots: bool = False, anonymous: bool = False
+    ) -> SourceResponse:
         remaining = self.budget.max_seconds - (monotonic() - self.started)
         if remaining <= 0:
             raise SourceNetworkError("duration_exceeded")
         try:
             async with asyncio.timeout(remaining):
                 async with self.slots:
-                    result = await self._fetch(url, follow_redirects=follow_redirects, respect_robots=respect_robots, robots=robots)
+                    result = await self._fetch(
+                        url, follow_redirects=follow_redirects, respect_robots=respect_robots, robots=robots, anonymous=anonymous
+                    )
                 self.final_urls[url] = result.url
                 return result
         except TimeoutError as exc:
@@ -267,8 +272,10 @@ class SourceNetwork:
         except httpx.HTTPError as exc:
             raise SourceNetworkError("source_connection_failed") from exc
 
-    async def _fetch(self, url: str, *, follow_redirects: bool, respect_robots: bool = False, robots: bool = False) -> SourceResponse:
-        trusted_chain = not robots
+    async def _fetch(
+        self, url: str, *, follow_redirects: bool, respect_robots: bool = False, robots: bool = False, anonymous: bool = False
+    ) -> SourceResponse:
+        trusted_chain = not (robots or anonymous)
         for _hop in range(self.max_redirects + 1):
             if self.rate_limit_response is not None:
                 raise SourceNetworkError('source_rate_limited')
@@ -303,6 +310,7 @@ class SourceNetwork:
                 self.rate_limit_response = result
                 raise SourceNetworkError('source_rate_limited')
             if result.status not in {301, 302, 303, 307, 308}:
+                result.trusted_chain = trusted_chain
                 return result
             location = result.headers.get("location")
             if not location:
@@ -323,6 +331,7 @@ class SourceNetwork:
             if not follow_redirects:
                 if self.max_redirects == 0:
                     raise SourceNetworkError("redirect_limit_exceeded")
+                result.trusted_chain = trusted_chain
                 result.headers["location"] = next_url
                 return result
             url = next_url

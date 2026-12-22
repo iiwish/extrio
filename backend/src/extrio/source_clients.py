@@ -11,7 +11,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from playwright.async_api import async_playwright
 
-from extrio.access_profiles import AuthExpired, ProfileError
+from extrio.access_profiles import AuthExpired, ProfileError, origin
 from extrio.source_network import SourceNetwork, SourceNetworkError, SourceResponse
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,6 @@ class RestrictedBrowser:
         self.browser = None
         self.server = None
         self.contexts: set[Any] = set()
-        self.prefetched: dict[str, SourceResponse] = {}
 
     async def __aenter__(self):
         async def deny_connection(_reader, writer):
@@ -134,7 +133,7 @@ class RestrictedBrowser:
                     self.server.close()
                     await self.server.wait_closed()
 
-    async def _snapshot(self, url: str, config: BrowserSnapshotConfig) -> BrowserSnapshot:
+    async def _snapshot(self, url: str, config: BrowserSnapshotConfig, initial: SourceResponse | None = None) -> BrowserSnapshot:
         context = await self.browser.new_context(
             service_workers='block', accept_downloads=False, ignore_https_errors=False,
             viewport={'width': 1080, 'height': 600}, device_scale_factor=1,
@@ -142,7 +141,7 @@ class RestrictedBrowser:
         )
         try:
             page = await context.new_page()
-            await self.install_routes(page, context)
+            await self.install_routes(page, context, initial=initial)
             response = await page.goto(url, wait_until=config.wait_until, timeout=config.page_timeout)
             await asyncio.sleep(config.delay_before_return_html)
             html = await page.content()
@@ -154,12 +153,17 @@ class RestrictedBrowser:
             await context.close()
             self.contexts.discard(context)
 
-    async def install_routes(self, page, context, **_kwargs):
+    async def install_routes(self, page, context, *, initial=None):
         if context in self.contexts:
             return page
         self.contexts.add(context)
+        # Trust is monotonic within a context, including a redirect back to the entry origin.
+        trusted = initial is None or initial.trusted_chain
+        entry_origin = origin(initial.url) if initial else None
+        prefetched = {initial.url: initial} if initial else {}
 
         async def route_request(route):
+            nonlocal trusted
             request = route.request
             page = request.frame.page
             try:
@@ -169,10 +173,14 @@ class RestrictedBrowser:
                     await route.abort("blockedbyclient")
                     return
                 if request.is_navigation_request():
+                    if entry_origin and origin(request.url) != entry_origin:
+                        trusted = False
                     await self.network.check_robots(request.url)
-                response = self.prefetched.pop(request.url, None)
+                response = prefetched.pop(request.url, None)
                 if response is None:
-                    response = await self.network.fetch(request.url, respect_robots=request.is_navigation_request())
+                    response = await self.network.fetch(request.url, respect_robots=request.is_navigation_request(), anonymous=not trusted)
+                if request.is_navigation_request() and not response.trusted_chain:
+                    trusted = False
                 if response.url != request.url:
                     raise SourceNetworkError("browser_subresource_redirect_unsupported")
                 headers = {
@@ -232,9 +240,8 @@ class RestrictedBrowser:
         self.failures.clear()
         initial = (await self.network.fetch(url, respect_robots=True)).require_success()
         await self.network.check_robots(initial.url)
-        self.prefetched = {initial.url: initial}
         try:
-            result = await self._snapshot(initial.url, config)
+            result = await self._snapshot(initial.url, config, initial)
         except PlaywrightError as exc:
             if self.failures:
                 raise self.failures[0] from exc

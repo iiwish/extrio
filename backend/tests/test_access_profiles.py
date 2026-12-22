@@ -1,10 +1,13 @@
 import base64
+import html
+import io
 import ipaddress
 import json
 import logging
 import secrets
 import ssl
 import threading
+import zipfile
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote
@@ -21,9 +24,12 @@ from test_collection_versions import client as client
 
 from extrio import access_profiles as profiles
 from extrio import app
+from extrio.collector_lifecycle import source_execution_digest
 from extrio.credentials import CredentialCipher, validate_stored_credentials
+from extrio.explorer import SourceExplorer
 from extrio.harvest import build_candidate
 from extrio.integrity import LocalEd25519Signer
+from extrio.model_gateway import ActiveModel, ModelRuleCompiler
 from extrio.runtime import CrawleeRuntime
 from extrio.source_network import SourceNetwork, SourceNetworkError
 from extrio.store import DEFAULT_COLLECTOR_SCHEDULE
@@ -56,12 +62,15 @@ def test_profile_lifecycle(admin, cipher):
     _, agent = create(admin, "administrator", ["read:all"])
     for patch in (
         dict(allowedOrigins=["http://example.org"]),
+        dict(allowedOrigins=["https://example.org.:443"]),
+        dict(authProbe={"ssoOrigins": ["https://example.org."]}),
+        dict(allowedPathPrefixes=["/private/\x7f"]),
         dict(allowedOrigins=["https://example.org/path"]),
         dict(allowedPathPrefixes=["/private/../"]),
         dict(injectionSpec={"name": "key", "location": "query"}),
         *[
             dict(authType="api_key_header", injectionSpec={"location": "header", "name": name})
-            for name in ("Host", "content-length", "Transfer-Encoding", "Connection", "a\nx")
+            for name in ("Host", "content-length", "Transfer-Encoding", "Connection", "a\nx", "Forwarded", "KEEP_ALIVE", "set-cookie")
         ],
     ):
         assert admin.post(ROOT, json=SHAPE | patch).status_code == 422
@@ -90,7 +99,11 @@ def test_profile_lifecycle(admin, cipher):
     ref = dict(profileId=data["id"], version=2, shapeDigest=updated["shapeDigest"])
     provider = profiles.provider(app.store, cipher, ref, "https://example.org/private", ai=True)
     assert provider.headers("https://example.org/private/path") == {"Cookie": "sid=inside-value"}
-    for suffix in ("/public", "/private-other", "/private/%2e%2e/public", ":444/private", "/private/%252e%252e"):
+    assert profiles.origin("http://example.org") == ("http", "example.org", 80)
+    for suffix in (
+        "/public", "/private-other", "/private/%2e%2e/public", ":444/private", "/private/%252e%252e",
+        "/private%2Fother", "/private/a%2fb", "/private/%7f", "/private/\x7f",
+    ):
         assert not provider.headers("https://example.org" + suffix)
     assert admin.post(url + "/rotate-secret", json={"secret": "sid=another-value; other=outside-value"}).json()["generation"] == 3
     with app.store.transaction() as conn:
@@ -105,13 +118,16 @@ def test_profile_lifecycle(admin, cipher):
         conn.execute("UPDATE access_profile_versions SET name='changed'")
     validate_stored_credentials(app.store, cipher)
     assert admin.get(url).json()["secretState"] == "configured"
-    assert admin.post(url + "/disable").json()["secretState"] == "disabled"
-    assert admin.post(url + "/rotate-secret", json={"secret": "wrong"}).status_code == 409
     with app.store.transaction() as conn:
-        conn.execute("UPDATE auth_sessions SET reauthenticated_at=NULL")
         conn.execute("UPDATE access_profile_secrets SET generation=4")
     with pytest.raises(ValueError, match="binding"):
         validate_stored_credentials(app.store, cipher)
+    assert admin.post(url + "/disable").json()["secretState"] == "disabled"
+    assert any(e["action"] == "access_profile.disable" and e["targetId"] == data["id"] for e in app.store.list_audit_events())
+    assert admin.post(url + "/rotate-secret", json={"secret": "wrong"}).status_code == 409
+    with app.store.transaction() as conn:
+        conn.execute("UPDATE auth_sessions SET reauthenticated_at=NULL")
+        assert not conn.execute("SELECT 1 FROM access_profile_secrets WHERE profile_id=?", (data["id"],)).fetchone()
     assert admin.post(ROOT, json=SHAPE).json()["code"] == "STEP_UP_REQUIRED"
 
 
@@ -154,6 +170,65 @@ async def test_probes(status, location):
             await network.fetch("https://127.0.0.1/private")
 
 
+def echoes(value):
+    escaped = json.dumps(value)[1:-1]
+    return [
+        value, quote(value), quote(value, safe=""), html.escape(value), html.escape(value, quote=False),
+        escaped, escaped.replace("/", r"\/"), base64.b64encode(value.encode()).decode(), base64.urlsafe_b64encode(value.encode()).decode(),
+    ]
+
+
+CANARY = "CANARY_SECRET_" + secrets.token_hex(18) + "+/=&<>\"'"
+
+
+def test_scrub_encoded_and_mixed_echoes():
+    provider = profiles.CredentialProvider(profiles.Shape(**SHAPE), "id", 1, CANARY)
+    for echo in echoes(CANARY):
+        assert provider.scrub(f"before {echo} after".encode()) == b"before [redacted] after"
+    for echo in (html.escape(CANARY).replace("&quot;", "&#34;"), json.dumps(CANARY)[1:-1].replace("<", r"\u003c")):
+        assert provider.scrub(echo.encode()) == b"[redacted]"
+    clean = br'{"html":"<p>A &amp; B<\/p>"}'
+    assert provider.scrub(clean) == clean
+
+
+def make_source(admin, url, profile):
+    response = admin.post(
+        "/api/v1/collectors", headers={"Idempotency-Key": secrets.token_hex(16)},
+        json=dict(name="Test", intent="Test", sourceUrl=url, accessProfileRef=dict(profileId=profile["id"], version=profile["version"])),
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_profile_bound_definition_and_evidence_guard(admin, cipher):
+    data = admin.post(ROOT, json=SHAPE | dict(secret=CANARY)).json()
+    source = make_source(admin, "https://example.org/private", data)
+    base = "/api/v1/collectors/" + source["id"]
+    assert source_execution_digest(source) != source_execution_digest(source | {"accessProfileRef": None})
+
+    def patch(url):
+        return admin.patch(
+            base, headers={"Idempotency-Key": secrets.token_hex(16)},
+            json=dict(name="Test", intent="Updated", sourceUrl=url, managementRevision=source.get("managementRevision", 0)),
+        )
+
+    denied = patch("http://example.org/private")
+    assert denied.status_code == 422 and denied.json()["code"] == "HTTPS_REQUIRED"
+    for url in ("https://another.org/private", "https://example.org/public", "https://example.org/private%2Fother"):
+        denied = patch(url)
+        assert denied.status_code == 409 and denied.json()["code"] == "ACCESS_PROFILE_UNAVAILABLE"
+    assert app.store.get_collector(source["id"])["sourceUrl"] == source["sourceUrl"]
+    updated = patch("https://example.org/private/other")
+    assert updated.status_code == 200 and updated.json()["accessProfileRef"] == source["accessProfileRef"]
+    manifest_leak = admin.get(base + "/evidence-bundle", params={"since": quote(CANARY)})
+    assert manifest_leak.status_code == 400 and "access profile credential" in manifest_leak.text
+    for echo in echoes(CANARY):
+        app.store.save_collector(updated.json() | {"intent": echo})
+        response = admin.get(base + "/evidence-bundle")
+        assert response.status_code == 400 and response.json()["code"] == "EVIDENCE_BUNDLE_ERROR"
+        assert "access profile credential" in response.text and "CANARY_SECRET_" not in response.text
+
+
 @pytest.fixture
 def https_source(tmp_path, monkeypatch):
     key = ec.generate_private_key(ec.SECP256R1())
@@ -184,7 +259,7 @@ def https_source(tmp_path, monkeypatch):
 
     monkeypatch.setattr(SourceNetwork, "__init__", local_init)
     hits = []
-    state = {"mode": "echo"}
+    state = {"mode": "echo", "headers": []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -193,6 +268,7 @@ def https_source(tmp_path, monkeypatch):
         def do_GET(self):
             auth = self.headers.get("Authorization")
             hits.append((self.path, auth, self.headers.get("Cookie")))
+            state["headers"].append((self.path, self.headers.get("Accept"), self.headers.get("Accept-Language")))
             body = b""
             if self.path == "/robots.txt":
                 self.send_response(404)
@@ -202,6 +278,17 @@ def https_source(tmp_path, monkeypatch):
             elif self.path == "/private/detail" and state["mode"] != "echo":
                 self.send_response(302)
                 self.send_header("Location", state["mode"])
+            elif self.path == "/private/bounce":
+                self.send_response(302)
+                self.send_header("Location", origins[0] + "/private/page")
+            elif self.path == "/private/page":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                body = f'<script src="{origins[0]}/private/script.js"></script>'.encode()
+            elif self.path == "/private/script.js":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                body = b'document.title = "loaded";'
             elif self.path == "/private/detail" and not auth:
                 self.send_response(401)
             else:
@@ -210,9 +297,7 @@ def https_source(tmp_path, monkeypatch):
                 value = (auth or "Bearer public").split(" ")[1]
                 self.send_header("Set-Cookie", "reflected=" + value)
                 self.send_header("X-Echo", value)
-                body = (
-                    DETAIL + "<div>" + str(auth) + " " + quote(value, safe="") + " " + base64.b64encode(value.encode()).decode() + "</div>"
-                ).encode()
+                body = (DETAIL + "<div>" + " ".join(echoes(value)) + "</div>").encode()
             self.end_headers()
             self.wfile.write(body)
 
@@ -221,7 +306,8 @@ def https_source(tmp_path, monkeypatch):
         server.socket = context.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        yield [f"https://127.0.0.1:{s.server_port}" for s in servers], hits, state
+        origins = [f"https://127.0.0.1:{s.server_port}" for s in servers]
+        yield origins, hits, state
     finally:
         for server in servers:
             server.shutdown()
@@ -231,23 +317,17 @@ def https_source(tmp_path, monkeypatch):
 async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
     origins, hits, state = https_source
     caplog.set_level(logging.DEBUG)
-    canary = "CANARY_SECRET_" + secrets.token_hex(18) + "+/="
+    canary = CANARY
     result = admin.post(ROOT, json=SHAPE | dict(allowedOrigins=origins, secret=canary))
     assert result.status_code == 201
     data = result.json()
     url = ROOT + "/" + data["id"]
-    source = admin.post(
-        "/api/v1/collectors",
-        headers={"Idempotency-Key": "canary-create-source"},
-        json=dict(
-            name="Test",
-            intent="Test",
-            sourceUrl=origins[0] + "/private/start",
-            accessProfileRef=dict(profileId=data["id"], version=data["version"]),
-        ),
-    )
-    assert source.status_code == 201, source.text
-    collector = source.json()
+    collector = make_source(admin, origins[0] + "/private/start", data)
+    shared = make_source(admin, origins[0] + "/private/shared", data)
+    other = admin.post(ROOT, json=SHAPE | dict(allowedOrigins=origins, secret="unrelated-key")).json()
+    unrelated = make_source(admin, origins[0] + "/private/other", other)
+    for peer in (shared, unrelated):
+        app.store.save_schedule(peer["id"], DEFAULT_COLLECTOR_SCHEDULE | {"enabled": True})
     base = "/api/v1/collectors/" + collector["id"]
 
     def post(suffix, **kwargs):
@@ -283,6 +363,13 @@ async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
         ("/private/detail", "Bearer " + canary, None),
     ]
     assert any(b"[redacted]" in f.read_bytes() for f in tmp_path.rglob("*.html"))
+    bundle = admin.get(base + "/evidence-bundle")
+    assert bundle.status_code == 200, bundle.text[:200]
+    with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+        assert b"Notice A" in archive.read("evidence/items.jsonl")
+        for name in archive.namelist():
+            content = archive.read(name)
+            assert all(echo.encode() not in content for echo in echoes(canary)), name
     state["mode"] = origins[1] + "/private/cross"
     second = await run()
     assert second["status"] == "succeeded" and hits[-1] == ("/private/cross", None, None)
@@ -292,12 +379,18 @@ async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
     assert expired["status"] == "auth_expired" and not expired["items"] and hits[-1][0] == "/private/detail"
     assert app.store.get_checkpoint(collector["id"]) == checkpoint
     assert not app.store.get_collector(collector["id"])["schedule"]["enabled"]
+    assert not app.store.get_collector(shared["id"])["schedule"]["enabled"]
+    assert app.store.get_collector(unrelated["id"])["schedule"]["enabled"]
+    audit = next(e for e in app.store.list_audit_events() if e["action"] == "access_profile.expired")
+    assert set(audit["details"]["pausedCollectorIds"]) == {collector["id"], shared["id"]}
     assert admin.get(url).json()["secretState"] == "expired"
     for action in ("runs", "repairs", "explorations"):
         blocked = post(action)
         assert blocked.status_code == 409 and blocked.json()["code"] == profiles.AuthExpired.code
     assert admin.post(url + "/rotate-secret", json={"secret": "new-token"}).json()["generation"] == 2
-    assert post("repairs").json()["code"] == profiles.AuthExpired.code
+    for action in ("repairs", "explorations"):
+        blocked = post(action)
+        assert blocked.status_code == 409 and blocked.json()["code"] == profiles.AuthExpired.code
     state["mode"] = "echo"
     after = await run()
     assert after["ruleDigest"] == first["ruleDigest"] and after["status"] == "succeeded" and hits[-1][1] == "Bearer new-token"
@@ -317,15 +410,34 @@ async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
     for path in tmp_path.rglob("*"):
         if path.is_file():
             content = path.read_bytes()
-            assert not any(
-                variant in content
-                for variant in (
-                    canary.encode(),
-                    quote(canary, safe="").encode(),
-                    base64.b64encode(canary.encode()),
-                    base64.urlsafe_b64encode(canary.encode()),
-                )
-            ), path
+            assert all(echo.encode() not in content for echo in echoes(canary)), path
+
+
+async def test_redacted_samples_outbound_prompt(admin, cipher, https_source, tmp_path, monkeypatch):
+    origins, hits, _ = https_source
+    data = admin.post(ROOT, json=SHAPE | dict(allowedOrigins=origins, secret=CANARY, modelExposure="redacted_samples")).json()
+    source = make_source(admin, origins[0] + "/private/detail", data)
+    result = admin.post("/api/v1/collectors/" + source["id"] + "/explorations", headers={"Idempotency-Key": secrets.token_hex(16)})
+    assert result.status_code == 202, result.text
+    worker = Worker.__new__(Worker)
+    worker.store, worker.contracts, worker.cipher = app.store, app.contracts, cipher
+    compiler = ModelRuleCompiler(app.store, cipher)
+    monkeypatch.setattr(compiler, "_model", lambda: ActiveModel("custom", "https://model.invalid", "fixture", "fixture"))
+    worker.explorer = SourceExplorer(app.contracts, tmp_path, compiler)
+    payloads = []
+
+    async def capture(self, url, *, json, **kwargs):
+        assert url == "https://model.invalid/chat/completions"
+        payloads.append(json)
+        raise httpx.ConnectError("stop after capturing outbound payload")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", capture)
+    await worker._run_claimed(app.store.claim_job(60))
+    assert hits[-1][1] == "Bearer " + CANARY
+    assert payloads and "Notice A" in payloads[0]["messages"][1]["content"]
+    for payload in payloads:
+        assert "CANARY_SECRET_" not in str(payload)
+        assert all(echo not in json.dumps(payload) for echo in echoes(CANARY))
 
 
 async def test_provider_revocation_and_header_types(admin, cipher):
@@ -345,15 +457,42 @@ async def test_provider_revocation_and_header_types(admin, cipher):
             await provider.check_hop()
 
 
-async def test_browser_credentials_stay_outside_chromium(https_source):
+async def test_browser_credentials_stay_outside_chromium(https_source, monkeypatch):
     from extrio.source_clients import BrowserSnapshotConfig, RestrictedBrowser
 
     origins, hits, state = https_source
     provider = profiles.CredentialProvider(profiles.Shape(**(SHAPE | {"allowedOrigins": origins})), "id", 1, "test-browser-value")
     async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, credentials=provider) as network, RestrictedBrowser(network) as browser:
+        network.static_headers = {"Accept": "application/test", "Accept-Language": "test-language"}
+        cookies = []
+        install = browser.install_routes
+
+        async def observe(page, context, **kwargs):
+            close = context.close
+
+            async def check_cookies():
+                cookies.append(await context.cookies())
+                await close()
+
+            monkeypatch.setattr(context, "close", check_cookies)
+            return await install(page, context, **kwargs)
+
+        monkeypatch.setattr(browser, "install_routes", observe)
         snapshot = await browser.arun(origins[0] + "/private/start", BrowserSnapshotConfig(delay_before_return_html=0))
         assert "test-browser-value" not in snapshot.html and "[redacted]" in snapshot.html
         assert hits[-1] == ("/private/detail", "Bearer test-browser-value", None)
+        assert cookies == [[]]
+        for destination in ("page", "bounce"):
+            state["mode"] = origins[1] + "/private/" + destination
+            hits.clear()
+            state["headers"].clear()
+            snapshot = await browser.arun(origins[0] + "/private/start", BrowserSnapshotConfig(delay_before_return_html=0))
+            assert "<title>loaded</title>" in snapshot.html
+            assert hits[-1] == ("/private/script.js", None, None)
+            assert state["headers"][1] == ("/private/detail", "application/test", "test-language")
+            assert all(auth is cookie is None for _, auth, cookie in hits[2:])
+            assert all(accept != "application/test" and lang is None for _, accept, lang in state["headers"][2:])
+            assert cookies[-1] == []
         state["mode"] = "/login"
         with pytest.raises(profiles.AuthExpired):
             await browser.arun(origins[0] + "/private/start", BrowserSnapshotConfig(delay_before_return_html=0))

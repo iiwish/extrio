@@ -736,13 +736,15 @@ class Worker:
                     error.update(code="JOB_CANCELLED", message="Job cancelled")
                 elif status == "timed_out":
                     error.update(code="JOB_TIMED_OUT", message="Job duration budget exhausted")
-                finish_resources(self.store, connection, job, error, status=status)
-                if isinstance(exc, profiles.AuthExpired) and not cancelled:
+                # Serialize failures on the shared profile before locking any one collector.
+                expired = isinstance(exc, profiles.AuthExpired) and not cancelled
+                if expired:
                     profiles.expire(self.store, connection, exc, job["payload"]["collectorId"])
-                    if run_id := job["payload"].get("runId"):
-                        run = self.store.get_run(run_id, connection)
-                        run.update(status="auth_expired", recoveryAction="请管理员更新来源凭据，验证成功后再开启调度。")
-                        self.store.save_run(run, connection)
+                finish_resources(self.store, connection, job, error, status=status)
+                if expired and (run_id := job["payload"].get("runId")):
+                    run = self.store.get_run(run_id, connection)
+                    run.update(status="auth_expired", recoveryAction="请管理员更新来源凭据，验证成功后再开启调度。")
+                    self.store.save_run(run, connection)
                 if isinstance(exc, IntegrityError) and job["payload"].get("runId"):
                     run = self.store.get_run(job["payload"]["runId"], connection)
                     run["integrityStatus"] = "invalid"

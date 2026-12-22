@@ -23,7 +23,7 @@ def test_crawl4ai_and_nltk_are_not_runtime_dependencies():
 
 @pytest.mark.parametrize('failure', [None, RuntimeError('navigation failed'), asyncio.CancelledError()])
 async def test_snapshot_installs_routes_before_navigation_and_always_closes_context(failure):
-    browser = RestrictedBrowser(SimpleNamespace())
+    browser = RestrictedBrowser(SimpleNamespace(credentials=None))
     page = SimpleNamespace(goto=AsyncMock(), content=AsyncMock(return_value='<html>settled</html>'),
                            url='https://example.com/final')
     if failure:
@@ -36,7 +36,8 @@ async def test_snapshot_installs_routes_before_navigation_and_always_closes_cont
     context = Context()
     browser.browser = SimpleNamespace(new_context=AsyncMock(return_value=context))
 
-    async def install(actual_page, actual_context):
+    async def install(actual_page, actual_context, *, initial):
+        assert initial is None
         assert actual_page is page and actual_context is context
         page.goto.assert_not_awaited()
 

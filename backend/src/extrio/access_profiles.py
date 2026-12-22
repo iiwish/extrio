@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import html
 import json
 import re
 import uuid
@@ -33,11 +34,12 @@ class AuthExpired(Exception):
 
 def origin(url):
     parts = urlsplit(url)
-    return (parts.scheme, parts.hostname, parts.port if parts.port is not None else 443)
+    default_port = 80 if parts.scheme == "http" else 443
+    return (parts.scheme, parts.hostname, parts.port if parts.port is not None else default_port)
 
 
 def safe_path(path):
-    return path.startswith("/") and not re.search(r"[%\\?#;\x00-\x1f]|//|(?:^|/)\.{1,2}(?:/|$)", path)
+    return path.startswith("/") and not re.search(r"[%\\?#;\x00-\x1f\x7f]|//|(?:^|/)\.{1,2}(?:/|$)", path)
 
 
 def within(path, prefix):
@@ -70,7 +72,11 @@ class Shape(Strict):
     @model_validator(mode="after")
     def check(self):
         for url in self.allowedOrigins + self.authProbe.ssoOrigins:
-            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", url) or origin(url)[2] == 0:
+            if (
+                not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", url)
+                or urlsplit(url).hostname.endswith(".")
+                or origin(url)[2] == 0
+            ):
                 raise ValueError("invalid HTTPS origin")
         if not self.name.strip() or any(not safe_path(path) for path in self.allowedPathPrefixes + self.authProbe.loginPaths):
             raise ValueError("invalid scope")
@@ -84,6 +90,9 @@ class Shape(Strict):
             key
             in {
                 "host",
+                "forwarded",
+                "keep-alive",
+                "set-cookie",
                 "content-length",
                 "transfer-encoding",
                 "connection",
@@ -107,6 +116,8 @@ class Shape(Strict):
 
     def matches(self, url):
         parts = urlsplit(url)
+        if "%2f" in parts.path.lower() or re.search(r"[\x00-\x1f\x7f]", url):
+            return False
         path = unquote(parts.path or "/")
         return (
             parts.username is None
@@ -224,7 +235,8 @@ def change(store, cipher, audit, action, body, identity=None, *, allow_localhost
                 raise ProfileError()
             generation = old["generation"]
             version = old["version"]
-            shape = shape_of(old)
+            if action == "rotate":
+                shape = shape_of(old)
         if action in ("create", "update"):
             shape = Shape.model_validate({k: v for k, v in body.items() if k != "secret"})
             for url in shape.allowedOrigins + shape.authProbe.ssoOrigins:
@@ -250,6 +262,7 @@ def change(store, cipher, audit, action, body, identity=None, *, allow_localhost
                 ),
             )
         elif action == "disable" and not body:
+            conn.execute("DELETE FROM access_profile_secrets WHERE profile_id=?", (identity,))
             conn.execute("UPDATE access_profiles SET disabled_at=?,secret_state='disabled',updated_at=? WHERE id=?", (now, now, identity))
         elif action != "rotate" or set(body) != {"secret"}:
             raise ValueError("invalid action")
@@ -320,6 +333,14 @@ def provider(store, cipher, ref, url, *, ai=False):
         return CredentialProvider(shape_of(data), data["id"], data["generation"], cipher.profile_secret(row), store=store)
 
 
+def require_ai_access(db, collector):
+    latest = collector.get("latestRunId")
+    if latest and (db.get_run(latest) or {}).get("status") == "auth_expired":
+        raise ProfileError(AuthExpired.code)
+    if ref := collector_ref(collector):
+        resolve(db, db.conn, ref, collector["sourceUrl"], ai=True)
+
+
 def expire(store, conn, exc, collector_id):
     changed = conn.execute(
         """UPDATE access_profiles SET secret_state='expired',updated_at=?
@@ -328,7 +349,30 @@ def expire(store, conn, exc, collector_id):
         (utc_now(), exc.profile_id, exc.generation),
     )
     if changed.rowcount:
-        schedule = store.get_collector(collector_id, conn).get("schedule")
+        paused = []
+        if store.dialect.name == "postgresql":
+            ref_id = """COALESCE(c.data #>> '{candidate,gatherSpec,sourceContext,accessProfileRef,profileId}',
+                                 c.data #>> '{accessProfileRef,profileId}')"""
+        else:
+            ref_id = """COALESCE(json_extract(c.data, '$.candidate.gatherSpec.sourceContext.accessProfileRef.profileId'),
+                                 json_extract(c.data, '$.accessProfileRef.profileId'))"""
+        rows = conn.execute(
+            f"""SELECT c.id FROM collectors c JOIN collector_schedules s ON c.id=s.collector_id
+            WHERE s.enabled={store.dialect.bool_true()} AND {ref_id}=? AND NOT EXISTS
+            (SELECT 1 FROM deleted_collectors d WHERE d.id=c.id) ORDER BY c.id""",
+            (exc.profile_id,),
+        ).fetchall()
+        for row in rows:
+            identity = row["id"]
+            conn.execute("SELECT id FROM collectors WHERE id=?" + store.dialect.row_lock_clause(), (identity,)).fetchone()
+            source = store.get_collector(identity, conn)
+            if not source or (collector_ref(source) or {}).get("profileId") != exc.profile_id:
+                continue
+            schedule = store.ensure_schedule(identity, conn)["schedule"]
+            if schedule["enabled"]:
+                settings = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
+                store.save_schedule(identity, {**settings, "enabled": False}, conn)
+                paused.append(identity)
         store._append_audit_event(
             conn,
             tenant_id=get_settings().tenant_id,
@@ -341,50 +385,81 @@ def expire(store, conn, exc, collector_id):
                 "details": {
                     "collectorId": collector_id,
                     "generation": exc.generation,
-                    "schedulePaused": bool(schedule and schedule["enabled"]),
+                    "schedulePaused": collector_id in paused,
+                    "pausedCollectorIds": paused,
                 },
             },
             before_digest=None,
             after_digest=None,
         )
-        if schedule and schedule["enabled"]:
-            settings = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
-            store.save_schedule(collector_id, {**settings, "enabled": False}, conn)
+
+
+def credential_material(auth_type, key, secret):
+    """Return the injected header value and the exact patterns used by all export guards."""
+    if auth_type == "cookie_session":
+        header = None
+        values = [c["value"] for c in secret]
+        values += [key + "=" + v for v in values]
+    elif auth_type == "basic":
+        raw = secret["username"] + ":" + secret["password"]
+        header = "Basic " + base64.b64encode(raw.encode()).decode()
+        values = [secret["username"], secret["password"], raw, header]
+    else:
+        header = ("Bearer " if auth_type == "bearer" else "") + secret
+        values = [secret, header]
+
+    variants = set()
+    for value in values:
+        for encoded in (value, base64.b64encode(value.encode()).decode(), base64.urlsafe_b64encode(value.encode()).decode()):
+            escaped_json = json.dumps(encoded)[1:-1]
+            variants.update((
+                encoded, encoded.rstrip("="), html.escape(encoded), html.escape(encoded, quote=False),
+                escaped_json, escaped_json.replace("/", r"\/"),
+            ))
+            for escaped in (quote(encoded), quote(encoded, safe=""), quote_plus(encoded)):
+                variants.add(escaped)
+                variants.add(re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), escaped))
+    return header, sorted((v.encode() for v in variants if v), key=len, reverse=True)
+
+
+# Profile values are printable ASCII. Decode only the escapes that can reconstruct them.
+_JSON_ESCAPE = re.compile(rb'\\(?:u00([0-7][0-9a-fA-F])|(["\\/]))')
+
+
+def decoded_secret_hit(body, variants):
+    # Decode a shadow copy only. Never pass decoded markup or JSON to the renderer.
+    for _ in range(2):
+        decoded = body
+        if b"&" in decoded:
+            decoded = html.unescape(decoded.decode("utf-8", "replace")).encode("utf-8")
+        if b"\\" in decoded:
+            decoded = _JSON_ESCAPE.sub(lambda m: m[2] or bytes([int(m[1], 16)]), decoded)
+        if decoded == body:
+            break
+        if any(variant in decoded for variant in variants):
+            return True
+        body = decoded
+    return False
 
 
 class CredentialProvider:
     def __init__(self, shape, identity, generation, secret, *, store=None):
         self.store = store
         self.shape, self.identity, self.generation = shape, identity, generation
-        self.cookies = []
+        self.cookies = secret if shape.authType == "cookie_session" else []
         self.expired = False
         self.redacted = False
         self.key = shape.injectionSpec.name
-        if shape.authType == "cookie_session":
-            self.cookies = secret
-            values = [c["value"] for c in secret]
-            values += [self.key + "=" + v for v in values]
-        elif shape.authType == "basic":
-            raw = secret["username"] + ":" + secret["password"]
-            self.value = "Basic " + base64.b64encode(raw.encode()).decode()
-            values = [secret["username"], secret["password"], raw, self.value]
-        else:
-            self.value = ("Bearer " if shape.authType == "bearer" else "") + secret
-            values = [secret, self.value]
-        variants = set()
-        for value in values:
-            for encoded in (value, base64.b64encode(value.encode()).decode(), base64.urlsafe_b64encode(value.encode()).decode()):
-                variants.update((encoded, encoded.rstrip("=")))
-                for escaped in (quote(encoded, safe=""), quote_plus(encoded)):
-                    variants.add(escaped)
-                    variants.add(re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), escaped))
-        self.variants = sorted((v.encode() for v in variants if v), key=len, reverse=True)
+        self.value, self.variants = credential_material(shape.authType, self.key, secret)
 
     def scrub(self, body):
         for variant in self.variants:
             if variant in body:
                 self.redacted = True
                 body = body.replace(variant, b"[redacted]")
+        if decoded_secret_hit(body, self.variants):
+            self.redacted = True
+            return b"[redacted]"
         return body
 
     def check(self):

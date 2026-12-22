@@ -37,6 +37,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from extrio import access_profiles as profiles
 from extrio.config import get_settings
 from extrio.credentials import CredentialCipher
 from extrio.integrity import LocalEd25519Signer, utc_now
@@ -91,10 +92,13 @@ def _json_bytes(value: Any) -> bytes:
     return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode()
 
 
-def assert_no_secret_leaks(files: Mapping[str, str], *, plaintext_secrets: Iterable[str] = ()) -> None:
+def assert_no_secret_leaks(
+    files: Mapping[str, str], *, plaintext_secrets: Iterable[str] = (), profile_variants: Iterable[bytes] = ()
+) -> None:
     """Fail the build when secret material would reach a serialized evidence file."""
 
     secrets = [secret for secret in plaintext_secrets if secret]
+    variants = tuple(profile_variants)
     for path in sorted(files):
         text = files[path]
         for marker in SECRET_MARKERS:
@@ -103,6 +107,32 @@ def assert_no_secret_leaks(files: Mapping[str, str], *, plaintext_secrets: Itera
         for secret in secrets:
             if secret in text:
                 raise EvidenceBundleError(f"evidence file {path} would leak a decrypted sink secret")
+        if variants:
+            body = text.encode()
+            if any(v in body for v in variants) or profiles.decoded_secret_hit(body, variants):
+                raise EvidenceBundleError(f"evidence file {path} would leak an access profile credential")
+
+
+def _profile_variants(store, cipher, collector, rules, runs):
+    refs = [collector.get("accessProfileRef"), profiles.collector_ref(collector)]
+    refs.extend(rule.get("gatherSpec", {}).get("sourceContext", {}).get("accessProfileRef") for rule in rules)
+    refs.extend(run.get("accessProfileRef") for run in runs)
+    ids = {ref["profileId"] for ref in refs if ref}
+    if not ids:
+        return
+    if cipher is None:
+        raise EvidenceBundleError("access profile credential check requires a cipher")
+    with store.read_transaction() as conn:
+        for identity in ids:
+            row = conn.execute(
+                """SELECT s.*, v.auth_type, v.injection_spec_json FROM access_profile_secrets s
+                JOIN access_profile_versions v ON v.profile_id=s.profile_id AND v.version=s.version WHERE s.profile_id=?""",
+                (identity,),
+            ).fetchone()
+            if row:
+                key = store.dialect.decode_json(row["injection_spec_json"])["name"]
+                _, variants = profiles.credential_material(row["auth_type"], key, cipher.profile_secret(row))
+                yield from variants
 
 
 def _delivery_view(delivery: dict[str, Any]) -> dict[str, Any]:
@@ -230,9 +260,6 @@ def build_evidence_bundle(
         }
     )
 
-    serialized = {path: data.decode() for path, data in members.items()}
-    assert_no_secret_leaks(serialized, plaintext_secrets=plaintext_secrets)
-
     public_pem = signer.public_key_pem()
     fingerprint = public_key_fingerprint(public_pem)
     file_entries = [
@@ -270,6 +297,10 @@ def build_evidence_bundle(
         f"{hashlib.sha256(members[path]).hexdigest()}  {path}\n" for path in sorted(members) if path not in {CHECKSUMS_NAME, SIGNATURE_NAME}
     )
     members[CHECKSUMS_NAME] = checksums.encode()
+    serialized = {path: data.decode() for path, data in members.items()}
+    assert_no_secret_leaks(
+        serialized, plaintext_secrets=plaintext_secrets, profile_variants=_profile_variants(store, cipher, collector, rules, runs)
+    )
     return _zip_bytes(members)
 
 

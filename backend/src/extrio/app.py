@@ -1716,6 +1716,10 @@ def update_collector_definition(
             {"name": body["name"].strip(), "intent": body["intent"].strip(), "sourceUrl": source_url, "sourceHost": source_host},
         )
         return JSONResponse(value, status_code=status, headers={"Idempotency-Replayed": "true"} if repeated else {})
+    except SourceUrlError as exc:
+        return platform_error(request, exc.code, str(exc), 422, pointer="/sourceUrl")
+    except profiles.ProfileError:
+        raise
     except IdempotencyConflict as exc:
         return collection_workflow_error(request, exc)
     except ValueError as exc:
@@ -2322,8 +2326,7 @@ def start_exploration(
         collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-        if ref := profiles.collector_ref(collector):
-            profiles.resolve(db, db.conn, ref, collector["sourceUrl"], ai=True)
+        profiles.require_ai_access(db, collector)
         require_active(collector)
         if collector["activeOperationId"]:
             active = db.get_operation(collector["activeOperationId"])
@@ -2390,11 +2393,7 @@ def start_repair(
         collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-        latest = collector.get("latestRunId")
-        if latest and (db.get_run(latest) or {}).get("status") == "auth_expired":
-            raise profiles.ProfileError(profiles.AuthExpired.code)
-        if ref := profiles.collector_ref(collector):
-            profiles.resolve(db, db.conn, ref, collector["sourceUrl"], ai=True)
+        profiles.require_ai_access(db, collector)
         require_active(collector)
         if collector.get("pendingCollectionVersion"):
             return platform_error(request, "MIGRATION_ALREADY_ACTIVE", "字段迁移需要重新生成规则，不使用保持旧合同的规则修复", 409)

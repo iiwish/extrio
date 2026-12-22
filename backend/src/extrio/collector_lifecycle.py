@@ -2,8 +2,11 @@
 
 import hashlib
 
+from extrio import access_profiles as profiles
 from extrio.collection_fields import DEFAULT_COLLECTION_FIELDS, project_source_contract
 from extrio.collection_workflows import finish_command, lock_collector, receipt
+from extrio.config import get_settings
+from extrio.security import normalize_source_url
 from extrio.store import DEFAULT_COLLECTION_POLICY, DEFAULT_COLLECTOR_SCHEDULE, payload_hash, utc_now
 
 
@@ -39,6 +42,7 @@ def source_execution_digest(source):
                 "pendingCollectionVersion",
                 "intent",
                 "sourceUrl",
+                "accessProfileRef",
                 "candidate",
             )
         }
@@ -214,6 +218,12 @@ def definition_command(store, collector_id, body, key, audit, normalized):
             raise LifecycleError(blockers[0])
         if source.get("pendingCollectionVersion"):
             raise LifecycleError("MIGRATION_ALREADY_ACTIVE")
+        if ref := profiles.collector_ref(source):
+            url, host = normalize_source_url(
+                body["sourceUrl"], allow_http_localhost=get_settings().allow_http_localhost, has_access_profile=True
+            )
+            profiles.resolve(store, connection, ref, url)
+            normalized = {**normalized, "sourceUrl": url, "sourceHost": host}
         lock_source_url(store, connection, normalized["sourceUrl"])
         if store.source_exists(normalized["sourceUrl"], connection, exclude_collector_id=collector_id):
             raise LifecycleError("SOURCE_ALREADY_EXISTS")
