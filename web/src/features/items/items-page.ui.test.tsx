@@ -50,6 +50,20 @@ describe('ItemsPage operational list', () => {
     expect(sourceContext.split(seedRuns[0].items[0].sourceHost)).toHaveLength(2)
   })
 
+  it('loads the full text on demand and returns to the same list', async () => {
+    const user = userEvent.setup()
+    const item = { ...seedRuns[0].items[0], content: 'First paragraph' }
+    const content = item.content + '\n' + 'Second paragraph'.repeat(100)
+    vi.stubGlobal('fetch', vi.fn(async () => json({ ...item, content }))
+      .mockResolvedValueOnce(json({ items: [item], page: { nextCursor: null } })))
+    renderPage()
+    await user.click(await screen.findByRole('button', { name: /正文视图/ }))
+    const drawer = await screen.findByRole('dialog')
+    await waitFor(() => expect(drawer.querySelector('p')?.textContent).toBe(content))
+    await user.keyboard('{Escape}')
+    expect(screen.getByText(item.content)).toBeVisible()
+  })
+
   it('previews long plain notices without interpreting email addresses or literal tags', async () => {
     const content = '联系 <user@example.com>，禁用 <script> 标签。' + '文'.repeat(199_950)
     const items = seedRuns[0].items.map(item => ({ ...item, content }))

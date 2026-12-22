@@ -1,4 +1,5 @@
 {
+  "theme": {"label": "主题", "light": "亮色", "dark": "暗色", "system": "跟随系统"},
   "dataValue": { "missing": "字段缺失" },
   "pagination": {
     "aria": "列表分页",

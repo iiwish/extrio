@@ -8,6 +8,7 @@ export const LIST_PAGE_SIZES = [20, 50, 100, 200] as const
 
 type ListPaginationProps = {
   page: number
+  pageSizes?: readonly number[]
   pageSize: number
   total?: number
   totalPages?: number
@@ -16,7 +17,7 @@ type ListPaginationProps = {
   onPageSizeChange: (size: number) => void
 }
 
-export function ListPagination({ page, pageSize, total, totalPages, pending, onPageChange, onPageSizeChange }: ListPaginationProps) {
+export function ListPagination({ pageSizes = LIST_PAGE_SIZES, page, pageSize, total, totalPages, pending, onPageChange, onPageSizeChange }: ListPaginationProps) {
   const { t } = useTranslation('common')
   const unavailable = total === undefined || totalPages === undefined
   const disabled = pending || unavailable
@@ -35,7 +36,7 @@ export function ListPagination({ page, pageSize, total, totalPages, pending, onP
       <div className="list-pagination-controls">
         <label className="list-pagination-size">{t('pagination.pageSize')}
           <select aria-label={t('pagination.pageSize')} value={pageSize} disabled={pending} onChange={event => onPageSizeChange(Number(event.target.value))}>
-            {LIST_PAGE_SIZES.map(size => <option key={size} value={size}>{size}</option>)}
+            {pageSizes.map(size => <option key={size} value={size}>{size}</option>)}
           </select>
         </label>
         <div className="list-pagination-buttons">

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -34,8 +34,8 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 it('filters and follows a proposal link without exposing reviewer actions to a viewer', async () => {
   const user = mount('viewer', '/proposals')
-  await user.selectOptions(await screen.findByRole('combobox'), 'executed')
-  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('executed', 1))
+  await user.selectOptions(await screen.findByRole('combobox', { name: '状态' }), 'executed')
+  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('executed', 1, 50, expect.any(AbortSignal)))
   await user.click(await screen.findByText('变更调度开关'))
   expect(await screen.findByText('Resume daily runs')).toBeInTheDocument()
   expect(screen.queryByRole('textbox')).toBeNull()
@@ -49,7 +49,7 @@ it('requires a reason and restricts schedule approval to administrators', async 
   expect(reject).toBeDisabled()
   await user.type(screen.getByRole('textbox'), 'Too frequent')
   await user.click(reject)
-  expect(await screen.findByText('已拒绝')).toBeInTheDocument()
+  expect(await within(screen.getByRole('dialog')).findByText('已拒绝')).toBeInTheDocument()
   expect(decide).toHaveBeenCalledWith(proposal.id, 'reject', 'Too frequent')
 })
 
@@ -61,7 +61,7 @@ it('shows the executed receipt only after server confirmation', async () => {
     .mockResolvedValueOnce({ ...proposal, status: 'executed', decidedByUserId: 'admin' })
   await user.click(await screen.findByText('批准并执行'))
   expect(await screen.findByRole('alert')).toHaveTextContent('请核对提案状态和目标版本')
-  expect(screen.queryByText('已执行')).toBeNull()
+  expect(within(screen.getByRole('dialog')).queryByText('已执行')).toBeNull()
   await user.click(screen.getByText('批准并执行'))
   expect(await screen.findByText('audit_test')).toBeInTheDocument()
   expect(decide).toHaveBeenCalledWith(proposal.id, 'approve', '')
@@ -80,5 +80,19 @@ it.each([403, 422, 500, undefined])('shows the specific error for %s instead of 
 
 it.each([['2.9', 2], ['-1', 1], ['bad', 1], ['Infinity', 1_000_000]])('normalizes page %s', async (input, expected) => {
   mount('viewer', '/proposals?page=' + input)
-  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('pending', expected))
+  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('pending', expected, 50, expect.any(AbortSignal)))
+})
+
+it('keeps page size and filter when closing the review drawer', async () => {
+  const user = mount('viewer', '/proposals?status=executed')
+  const size = await screen.findByRole('combobox', { name: '每页行数' })
+  expect(size.querySelector('[value="200"]')).toBeNull()
+  await waitFor(() => expect(size).toBeEnabled())
+  await user.selectOptions(size, '20')
+  await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('executed', 1, 20, expect.any(AbortSignal)))
+  await user.click(await screen.findByText('变更调度开关'))
+  expect(await within(await screen.findByRole('dialog')).findByText('Resume daily runs')).toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  expect(await screen.findByRole('combobox', { name: '每页行数' })).toHaveValue('20')
+  expect(screen.getByRole('combobox', { name: '状态' })).toHaveValue('executed')
 })

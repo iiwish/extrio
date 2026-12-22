@@ -50,7 +50,7 @@ describe('HomePage operational dashboard', () => {
     expect(screen.getByRole('link', { name: '新建采集来源' })).toHaveAttribute('href', '/collectors/new')
     const periodControl = screen.getByRole('group', { name: '趋势聚合口径' })
     expect(within(periodControl).getByRole('button', { name: '按日' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('heading', { name: '概览' })).toHaveClass('sr-only')
+    expect(screen.getByRole('heading', { name: '概览' })).toBeVisible()
     expect(screen.queryByText('工作概览')).not.toBeInTheDocument()
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
     const metrics = screen.getByRole('region', { name: '核心运营指标' })

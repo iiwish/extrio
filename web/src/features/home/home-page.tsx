@@ -123,9 +123,8 @@ export function HomePage() {
 
   return (
     <div className="page-frame dashboard-page overview-dashboard overview-dashboard-board">
-      <h1 className="sr-only">{t('common:nav.overview')}</h1>
-
       <div className="overview-board-actions">
+        <h1>{t('common:nav.overview')}</h1>
         <span className="overview-snapshot">{overview ? t('snapshot', { timezone: overview.timezone, time: new Date(overview.generatedAt).toLocaleTimeString(i18n.language === 'en' ? 'en-GB' : 'zh-CN', {hour:'2-digit',minute:'2-digit'}) }) : unavailable}</span>
         <Button variant="outline" size="icon-sm" aria-label={t('common:action.refresh')} title={t('common:action.refresh')} disabled={overviewQuery.isFetching || collectorsQuery.isFetching || runsQuery.isFetching} onClick={refresh}><RefreshCw /></Button>
         {(user.role === 'administrator' || user.role === 'engineer') && <Button asChild><Link to="/collectors/new"><Plus />{t('action.newCollector')}</Link></Button>}

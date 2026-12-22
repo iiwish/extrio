@@ -1,8 +1,12 @@
+import { ListWorkspace } from '@/components/list-workspace'
+import { DetailPanel } from '@/components/detail-panel'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { useListQuery } from '@/lib/use-list-query'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiRequestError } from '@/api/client'
 import type { Proposal } from '@/api/types'
 import { Button } from '@/components/ui/button'
@@ -16,7 +20,6 @@ const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 function ProposalReview({ id }: { id: string }) {
   const { t, i18n } = useTranslation('common', { keyPrefix: 'proposals' })
   const { user, authEnabled } = useAuth()
-  const { search } = useLocation()
   const [note, setNote] = useState('')
   const cache = useQueryClient()
   const queryKey = ['proposal', id]
@@ -36,8 +39,7 @@ function ProposalReview({ id }: { id: string }) {
   const previous = p?.action === 'toggle_schedule' ? { enabled: (snapshot?.schedule as { enabled?: boolean })?.enabled }
     : p?.action === 'update_collector_intent' ? { intent: snapshot?.intent } : snapshot
   const proposed = p?.action.startsWith('delete_') ? t('deleted') : p?.action === 'replay_delivery' ? t('replay') : pretty(p?.payload)
-  return <div className="page-frame proposals">
-    <Button asChild variant="ghost"><Link to={'/proposals' + search}><ArrowLeft />{t('back')}</Link></Button>
+  return <DetailPanel className="proposals proposal-review">
     {query.isError && <p role="alert">{t('error')} <Button onClick={() => void query.refetch()}>{t('refresh')}</Button></p>}
     {query.isLoading && <p role="status">{t('loading')}</p>}
     {p && <article>
@@ -77,48 +79,61 @@ function ProposalReview({ id }: { id: string }) {
         <details><summary>{t('receipt')}</summary><pre>{pretty(p.receipt)}</pre></details>
       </footer>}
     </article>}
-  </div>
+  </DetailPanel>
 }
 
 export function ProposalsPage() {
   const { proposalId } = useParams()
-  return proposalId ? <ProposalReview key={proposalId} id={proposalId} /> : <ProposalList />
-}
-
-function ProposalList() {
   const { t, i18n } = useTranslation('common')
-  const [params, setParams] = useSearchParams()
-  const status = params.get('status') ?? 'pending'
-  const page = Math.min(1_000_000, Math.max(1, Math.trunc(Number(params.get('page')) || 1)))
-  const query = useQuery({ queryKey: ['proposals', status, page], queryFn: () => api.proposals(status, page), retry: false })
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const filter = params.get('status') ?? 'pending'
+  const status = filter === 'all' ? '' : filter
+  const { query, pagination, updateParams, resetKey } = useListQuery({
+    queryKey: ['proposals', status],
+    pageSizes: [20, 50, 100],
+    normalizePage: value => Math.min(1_000_000, Math.max(1, Math.trunc(value || 1))),
+    queryFn: async ({ page, limit }, signal) => {
+      const result = await api.proposals(status, page, limit, signal)
+      const totalPages = Math.max(1, Math.ceil(result.total / limit))
+      return { ...result, pagination: { page: Math.min(page, totalPages), pageSize: limit, total: result.total, totalPages } }
+    },
+  })
   const { data } = query
   const date = (time: string) => new Date(time).toLocaleString(i18n.language, { dateStyle: 'short', timeStyle: 'short' })
-  return <div className="page-frame proposals">
-    <header>
-      <h1>{t('proposals.title')}</h1>
-      <select aria-label={t('proposals.status')} value={status} onChange={e => setParams({ status: e.target.value })}>
-        {states.map(s => <option key={s} value={s}>{t('proposals.' + (s || 'all'))}</option>)}
-      </select>
-      <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />{t('proposals.refresh')}</Button>
-    </header>
-    {query.isLoading && <p role="status">{t('proposals.loading')}</p>}
-    {query.isError && <p role="alert">{t('proposals.error')}</p>}
-    {data && <>
-      <table>
-        <thead><tr>{['action', 'target', 'by', 'created', 'expires', 'status'].map(k => <th key={k}>{t('proposals.' + k)}</th>)}</tr></thead>
-        <tbody>{data.items.map((p: Proposal) => <tr key={p.id}>
-          <td><Link to={p.webReviewPath + '?' + params}>{t('proposals.' + p.action)}</Link></td>
-          <td>{p.targetId}</td><td>{p.proposedBy.name}</td><td>{date(p.createdAt)}</td><td>{date(p.expiresAt)}</td>
-          <td><strong className="proposal-state">{t('proposals.' + p.status)}</strong></td>
-        </tr>)}</tbody>
-      </table>
-      {!data.items.length && <p className="text-center py-10">{t('proposals.empty')}</p>}
-      <div className="flex items-center justify-end gap-3 py-4">
-        {t('proposals.count', { total: data.total })}
-        <Button variant="outline" disabled={page === 1} onClick={() => setParams({ status, page: String(page - 1) })}>{t('pagination.previous')}</Button>
-        {page}
-        <Button variant="outline" disabled={page * 20 >= data.total} onClick={() => setParams({ status, page: String(page + 1) })}>{t('pagination.next')}</Button>
-      </div>
-    </>}
-  </div>
+  return <>
+    <ListWorkspace className="page-frame proposals" label={t('proposals.title')} resetKey={resetKey}
+      pagination={pagination} count={data?.items.length} total={data?.total} loading={query.isLoading}
+      refreshing={query.isFetching} failed={query.isError} toolbar={
+        <header>
+          <h1>{t('proposals.title')}</h1>
+          <select aria-label={t('proposals.status')} value={status} onChange={e => updateParams({ status: e.target.value || 'all' })}>
+            {states.map(s => <option key={s} value={s}>{t('proposals.' + (s || 'all'))}</option>)}
+          </select>
+          <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />{t('proposals.refresh')}</Button>
+        </header>
+      }>
+      {query.isLoading && <p role="status">{t('proposals.loading')}</p>}
+      {query.isError && <p role="alert">{t('proposals.error')}</p>}
+      {data && <>
+        <table>
+          <thead><tr>{['action', 'target', 'by', 'created', 'expires', 'status'].map(k => <th key={k}>{t('proposals.' + k)}</th>)}</tr></thead>
+          <tbody>{data.items.map((p: Proposal) => <tr key={p.id}>
+            <td><Link to={p.webReviewPath + '?' + params}>{t('proposals.' + p.action)}</Link></td>
+            <td>{p.targetId}</td><td>{p.proposedBy.name}</td><td>{date(p.createdAt)}</td><td>{date(p.expiresAt)}</td>
+            <td><strong className="proposal-state">{t('proposals.' + p.status)}</strong></td>
+          </tr>)}</tbody>
+        </table>
+        {!data.items.length && <p className="text-center py-10">{t('proposals.empty')}</p>}
+      </>}
+    </ListWorkspace>
+    <Sheet open={Boolean(proposalId)} onOpenChange={open => {
+      if (!open) navigate({ pathname: '/proposals', search: params.toString() }, { replace: true })
+    }}>
+      <SheetContent className="proposal-sheet overflow-y-auto p-5" aria-describedby={undefined}>
+        <SheetTitle>{t('proposals.title')}</SheetTitle>
+        {proposalId && <ProposalReview key={proposalId} id={proposalId} />}
+      </SheetContent>
+    </Sheet>
+  </>
 }

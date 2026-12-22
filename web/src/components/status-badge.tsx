@@ -6,11 +6,11 @@ import { cn } from '@/lib/utils'
 import { statusLabel, statusTone } from '@/lib/status'
 
 const toneClasses = {
-  neutral: 'border-[#d9e0e3] bg-[#eef2f3] text-[#526169]',
-  info: 'border-[#bad0ff] bg-[#edf3ff] text-[#2557d6]',
-  success: 'border-[#b6decf] bg-[#eaf7f2] text-[#117153]',
-  warning: 'border-[#efd3a8] bg-[#fff6e8] text-[#9b5907]',
-  danger: 'border-[#efc1c1] bg-[#fff0f0] text-[#aa3030]',
+  neutral: 'border-border bg-muted text-muted-foreground',
+  info: 'border-(--primary-border) bg-accent text-primary',
+  success: 'border-(--success-border) bg-(--success-soft) text-success',
+  warning: 'border-(--warning-border) bg-(--warning-soft) text-warning',
+  danger: 'border-(--destructive-border) bg-(--destructive-soft) text-destructive',
 }
 
 const toneIcons: Record<keyof typeof toneClasses, ComponentType<{ className?: string }>> = {

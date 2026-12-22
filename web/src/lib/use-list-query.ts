@@ -6,7 +6,9 @@ import { LIST_PAGE_SIZES } from '@/components/list-pagination'
 
 type PageResult = { total?: number; pagination?: NumberedPagination }
 
-export function useListQuery<T extends PageResult>({ queryKey, queryFn, enabled, refetchInterval }: {
+export function useListQuery<T extends PageResult>({ queryKey, queryFn, enabled, refetchInterval, pageSizes = LIST_PAGE_SIZES, normalizePage }: {
+  pageSizes?: readonly number[]
+  normalizePage?: (value: number) => number
   queryKey: QueryKey
   queryFn: (params: { page: number; limit: number }, signal: AbortSignal) => Promise<T>
   enabled?: boolean
@@ -14,8 +16,8 @@ export function useListQuery<T extends PageResult>({ queryKey, queryFn, enabled,
 }) {
   const [params, setParams] = useSearchParams()
   const requested = Number(params.get('page') ?? 1)
-  const page = Number.isSafeInteger(requested) && requested > 0 ? requested : 1
-  const pageSize = LIST_PAGE_SIZES.find(size => size === Number(params.get('pageSize') ?? 50)) ?? 50
+  const page = normalizePage ? normalizePage(requested) : Number.isSafeInteger(requested) && requested > 0 ? requested : 1
+  const pageSize = pageSizes.find(size => size === Number(params.get('pageSize') ?? 50)) ?? 50
   const query = useQuery({ queryKey: [...queryKey, page, pageSize], queryFn: ({ signal }) => queryFn({ page, limit: pageSize }, signal), enabled, refetchInterval })
   const metadata = query.data?.pagination
   useEffect(() => {
@@ -38,7 +40,7 @@ export function useListQuery<T extends PageResult>({ queryKey, queryFn, enabled,
   }
 
   return { query, params, updateParams, resetKey: params.toString(), pagination: {
-    page: metadata?.page ?? page, pageSize, total: metadata?.total, totalPages: metadata?.totalPages,
+    pageSizes, page: metadata?.page ?? page, pageSize, total: metadata?.total, totalPages: metadata?.totalPages,
     pending: query.isFetching,
     onPageChange: (value: number) => updateParams({ page: value === 1 ? null : String(value) }),
     onPageSizeChange: (value: number) => updateParams({ pageSize: value === 50 ? null : String(value) }),

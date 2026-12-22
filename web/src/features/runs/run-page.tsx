@@ -136,7 +136,7 @@ export function RunPage() {
               </div>
             </DetailPanel>
 
-            {!terminal && <Alert className="run-diagnosis border-[#bcd6d2] bg-[#f0f8f7]"><LoaderCircle className="animate-spin text-[#087f73]" /><AlertTitle>{t('detail.runningTitle')}</AlertTitle><AlertDescription>{t('detail.runningDesc')}</AlertDescription></Alert>}
+            {!terminal && <Alert className="run-diagnosis border-(--success-border) bg-muted"><LoaderCircle className="animate-spin text-success" /><AlertTitle>{t('detail.runningTitle')}</AlertTitle><AlertDescription>{t('detail.runningDesc')}</AlertDescription></Alert>}
             <QueryError error={operationQuery.error} onRetry={() => void operationQuery.refetch()} retrying={operationQuery.isFetching} />
             {cancelMutation.error && <Alert variant="destructive" className="run-diagnosis"><AlertTriangle /><AlertDescription>{cancelMutation.error.message}</AlertDescription></Alert>}
             {pageLimitOnly && (
@@ -147,8 +147,8 @@ export function RunPage() {
               </Alert>
             )}
             {run.status === 'partially_succeeded' && !pageLimitOnly && (
-              <Alert className="run-diagnosis border-[#efd3a8] bg-[#fffaf1]">
-                <AlertTriangle className="text-[#b56a09]" />
+              <Alert className="run-diagnosis border-(--warning-border) bg-(--warning-soft)">
+                <AlertTriangle className="text-warning" />
                 <AlertTitle>{t('detail.partialTitle')}</AlertTitle>
                 <AlertDescription><strong>{run.summary}</strong>
                   {run.rejectedCount > 0 && <div className="run-issue-group"><strong>{t('detail.rejectedGroup', { count: run.rejectedCount })}</strong><span>{t('detail.rejectedHelp')}</span><span className="diagnosis-actions"><Button size="sm" onClick={() => showResults(true)}>{t('detail.viewRejected')}<ArrowRight /></Button>{!run.collectorDeleted && <Button asChild size="sm" variant="outline"><Link to={workspaceLink(`/collectors/${run.collectorId}?section=rule`)}>{t('detail.inspectRule')}</Link></Button>}</span></div>}

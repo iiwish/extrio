@@ -510,7 +510,7 @@ function advanceOperation(operation: MockOperation) {
     collector.activeOperationId = null
     collector.candidate = createCandidateRule(collector)
     collector.previewItems = createItemsForCollector(collector, `run_preview_${collector.id}`, 'candidate')
-    collector.updatedAt = '刚刚'
+    collector.updatedAt = new Date().toISOString()
     return
   }
 
@@ -536,7 +536,7 @@ function advanceOperation(operation: MockOperation) {
   run.items = items
   collector.latestRunId = run.id
   collector.previewItems = items
-  collector.updatedAt = '刚刚'
+  collector.updatedAt = new Date().toISOString()
 }
 
 // Minimal deterministic stored-entry ZIP (single manifest member) so the mock contract
@@ -590,7 +590,22 @@ function mockEvidenceBundleZip(collectorId: string): Uint8Array {
   return archive
 }
 
+// Mock mode has no signer, credential vault or SQL engine.
+const requiresBackend = () => errorResponse('INTERNAL_ERROR', 'This operation requires the live API.', 503)
+
 export const handlers = [
+  http.get('*/api/v1/proposals', () => successResponse({ items: [], total: 0 })),
+  http.get('*/api/v1/proposals/:id', () => errorResponse('PROPOSAL_NOT_FOUND', 'Proposal not found', 404)),
+  http.post('*/api/v1/proposals', requiresBackend),
+  http.post('*/api/v1/proposals/:id/approve', requiresBackend),
+  http.post('*/api/v1/proposals/:id/reject', requiresBackend),
+  http.get('*/api/v1/agent-tokens', () => successResponse({ items: [] })),
+  http.post('*/api/v1/agent-tokens', requiresBackend),
+  http.post('*/api/v1/agent-tokens/:id/rotate', requiresBackend),
+  http.post('*/api/v1/agent-tokens/:id/revoke', requiresBackend),
+  http.get('*/api/v1/analytics/status', () => successResponse({ items: [] })),
+  http.post('*/api/v1/analytics/query', requiresBackend),
+  http.post('*/api/v1/analytics/rebuild', requiresBackend),
   http.get('*/api/v1/overview', () => errorResponse('INTERNAL_ERROR', '全量概览仅在真实 API 模式下可用。', 503)),
   http.get('*/api/v1/collections', ({ request }) => {
     const params = new URL(request.url).searchParams
@@ -806,7 +821,7 @@ export const handlers = [
     collector.intent = input.intent.trim()
     collector.sourceUrl = sourceUrl.toString()
     collector.sourceHost = sourceUrl.host
-    collector.updatedAt = '刚刚'
+    collector.updatedAt = new Date().toISOString()
     if (ruleInputChanged) {
       collector.status = 'draft'
       collector.candidate = null
@@ -839,7 +854,7 @@ export const handlers = [
       activeCollectionPolicyId: collectionPolicyFor(collectorId).id,
       activeOperationId: null,
       latestRunId: null,
-      updatedAt: '刚刚',
+      updatedAt: new Date().toISOString(),
       candidate: null,
       previewItems: [],
       reviewDecisions: null,
@@ -912,7 +927,7 @@ export const handlers = [
         activeCollectionPolicyId: null,
         activeOperationId: null,
         latestRunId: null,
-        updatedAt: '刚刚',
+        updatedAt: new Date().toISOString(),
         candidate: null,
         previewItems: [],
         reviewDecisions: null,
@@ -1064,7 +1079,7 @@ export const handlers = [
     collector.collectionPolicy = { ...collectionPolicyFor(collector.id, version), ...input }
     collector.activeCollectionPolicyId = collector.collectionPolicy.id
     collector.checkpoint = null
-    collector.updatedAt = '刚刚'
+    collector.updatedAt = new Date().toISOString()
     return successResponse(collector)
   }),
   http.put('*/api/v1/collectors/:id/schedule', async ({ params, request }) => {
@@ -1081,7 +1096,7 @@ export const handlers = [
       nextRunAt: input.enabled ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() : null,
       updatedAt: new Date().toISOString(),
     }
-    collector.updatedAt = '刚刚'
+    collector.updatedAt = new Date().toISOString()
     return successResponse(collector)
   }),
   http.patch('*/api/v1/collectors/:id/candidate-rule', async ({ params, request }) => {
@@ -1121,7 +1136,7 @@ export const handlers = [
     collector.candidate = candidate
     collector.status = 'ready_review'
     collector.reviewDecisions = null
-    collector.updatedAt = '刚刚'
+    collector.updatedAt = new Date().toISOString()
     return successResponse(collector)
   }),
   http.post('*/api/v1/collectors/:id/publish', async ({ params, request }) => {
@@ -1147,7 +1162,7 @@ export const handlers = [
     const currentVersion = Number(collector.activeRuleVersion?.match(/\d+$/)?.[0] ?? 0)
     collector.activeRuleVersion = `rule_v${currentVersion + 1}`
     collector.reviewDecisions = reviewDecisions
-    collector.updatedAt = '刚刚'
+    collector.updatedAt = new Date().toISOString()
     const latestAiRun = aiRuns.find((run) => run.collectorId === collector.id && run.reviewStatus === 'ready_review')
     if (latestAiRun) {
       latestAiRun.reviewStatus = 'published'
@@ -1172,7 +1187,7 @@ export const handlers = [
       collectorName: collector.name,
       collectionMode: collector.candidate?.mode ?? (/\/(?:single|detail-only)(?:\/|$)/.test(new URL(collector.sourceUrl).pathname) ? 'single' : 'list_detail'),
       status: 'queued',
-      startedAt: '刚刚',
+      startedAt: new Date().toISOString(),
       startedAtIso: new Date().toISOString(),
       duration: '—',
       acceptedCount: 0,

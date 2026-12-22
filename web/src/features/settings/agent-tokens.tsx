@@ -117,7 +117,7 @@ export function AgentTokens() {
           <td>{row.graceUntil ? <>{date(row.graceUntil)}<small>{t('tokens.grace')}</small></> :
             row.expiresAt ? date(row.expiresAt) : t('tokens.never')}</td>
           <td>{row.lastUsedAt ? date(row.lastUsedAt) : t('tokens.unused')}</td>
-          <td><span className={row.status === 'active' ? 'text-emerald-700' : 'text-muted-foreground'}>{t(`tokens.${row.status}`)}</span>
+          <td><span className={row.status === 'active' ? 'text-success' : 'text-muted-foreground'}>{t(`tokens.${row.status}`)}</span>
             {row.revokedAt && <small>{date(row.revokedAt)}</small>}</td>
           <td><div className="grid gap-1">
             {row.status === 'active' && !row.replacedByTokenId &&

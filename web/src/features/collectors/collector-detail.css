@@ -13,7 +13,7 @@
 .collector-workbench .definition-card .configuration-heading { gap: 10px; }
 .collector-workbench .definition-card .configuration-icon { width: 24px; height: 24px; background: transparent; }
 .collector-workbench .definition-card .configuration-heading h2 { font-size: 14px; line-height: 22px; }
-.collector-workbench .source-entry-url { border: 0; border-radius: 4px; background: #f5f7f8; padding: 12px 14px; margin-top: 10px; align-items: center; }
+.collector-workbench .source-entry-url { border: 0; border-radius: 4px; background: var(--background); padding: 12px 14px; margin-top: 10px; align-items: center; }
 .collector-workbench .source-entry-url > code { font-size: 14px; line-height: 22px; }
 .collector-workbench .source-copy-feedback { min-height: 18px; margin: 3px 0 5px; }
 .collector-workbench .configuration-workspace.source-url-workspace .configuration-facts { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 24px; }
@@ -41,9 +41,9 @@
 .collector-workbench .collector-workspace-panel .content-section,
 .collector-workbench .collector-workspace-panel .validation-summary,
 .collector-workbench .collector-workspace-panel .crawl-plan {
-  border: 1px solid #e1e6e9;
+  border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--card);
   box-shadow: none;
 }
 .collector-workbench .source-rule-workspace { margin-bottom: 16px; }

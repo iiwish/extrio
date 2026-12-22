@@ -25,7 +25,7 @@
 .model-settings-page .settings-status,
 .model-settings-page .settings-provider-count { font-size: 12px; line-height: 18px; }
 .model-settings-page .settings-model-rows { margin: 0 20px 8px; }
-.model-settings-page .settings-model-row { padding: 12px 0; min-height: 64px; grid-template-columns: 32px minmax(0, 1fr) 90px 32px; border-color: #edf0f2; }
+.model-settings-page .settings-model-row { padding: 12px 0; min-height: 64px; grid-template-columns: 32px minmax(0, 1fr) 90px 32px; border-color: var(--border); }
 .model-settings-page .settings-model-identity strong { font-size: 13px; line-height: 20px; }
 .model-settings-page .settings-model-empty { padding: 16px 0; font-size: 13px; }
 .model-settings-dialog.settings-dialog { width: min(560px, calc(100vw - 48px)); max-width: 560px; max-height: calc(100dvh - 64px); overflow-y: auto; border-radius: 8px; padding: 24px; }

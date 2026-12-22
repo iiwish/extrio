@@ -1,3 +1,4 @@
+import { ThemeSwitch } from './theme-switch'
 import { ArrowLeft, ChevronRight, ClipboardCheck, Database, FileText, Layers3, LayoutDashboard, PlayCircle, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -97,6 +98,7 @@ export function AppShell() {
             <Settings2 className="size-4" aria-hidden="true" />
             <span>{t(settingsNavItem.key)}</span>
           </NavLink>
+          <ThemeSwitch />
         </div>
       </aside>
 

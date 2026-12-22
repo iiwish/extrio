@@ -20,8 +20,8 @@
 .settings-runtime h2 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
 .settings-runtime h2 svg, .runtime-state svg { width: 16px; height: 16px; flex-shrink: 0; }
 .runtime-state { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-.runtime-state.success { color: #087f73; }
-.runtime-state.warning { color: #a65b09; }
+.runtime-state.success { color: var(--success); }
+.runtime-state.warning { color: var(--warning); }
 .runtime-recovery { margin-top: 6px; font-size: 12px; line-height: 1.6; color: var(--muted-foreground); }
 .runtime-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin: 16px 0; }
 .runtime-facts dt { font-size: 12px; color: var(--muted-foreground); }
@@ -34,33 +34,68 @@
 
 :root {
   --app-min-width: 1024px;
-  --background: #f5f7f8;
-  --foreground: #172126;
-  --card: #ffffff;
-  --card-foreground: #172126;
-  --popover: #ffffff;
-  --popover-foreground: #172126;
-  --primary: #2557d6;
-  --primary-foreground: #ffffff;
-  --secondary: #eef2f3;
-  --secondary-foreground: #26343b;
-  --muted: #eef2f3;
-  --muted-foreground: #596b74;
-  --accent: #eaf0ff;
-  --accent-foreground: #1d49bd;
-  --destructive: #c23b3b;
-  --border: #d9e0e3;
-  --input: #cbd5da;
-  --ring: #2557d6;
+  color-scheme: light;
+  --background: #f8f9fb;
+  --foreground: #0f172a;
+  --card: #fff;
+  --muted: #edf1f7;
+  --secondary-foreground: #334155;
+  --muted-foreground: #526177;
+  --border: #dce2ec;
+  --input: #c5cedc;
+  --brand-hue: 222;
+  --primary: hsl(var(--brand-hue) 90% 46%);
+  --primary-foreground: #fff;
+  --accent: #e7eeff;
+  --success: #06734d;
+  --success-soft: #e5f7ef;
+  --warning: #894b05;
+  --warning-soft: #fff4df;
+  --destructive: #af252f;
+  --destructive-soft: #ffebed;
   --radius: 0.5rem;
-  --sidebar: #ffffff;
-  --sidebar-foreground: #26343b;
-  --sidebar-primary: #2557d6;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #eef2f3;
-  --sidebar-accent-foreground: #172126;
-  --sidebar-border: #d9e0e3;
-  --sidebar-ring: #2557d6;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #090a0f;
+  --foreground: #f1f5f9;
+  --card: #11131b;
+  --muted: #1b2030;
+  --secondary-foreground: #ccd6e5;
+  --muted-foreground: #9eacc2;
+  --border: #292f40;
+  --input: #404a60;
+  --primary: hsl(var(--brand-hue) 90% 73%);
+  --primary-foreground: #090a0f;
+  --accent: #192c53;
+  --success: #53dfa6;
+  --success-soft: #103027;
+  --warning: #ffc36b;
+  --warning-soft: #372811;
+  --destructive: #ff9099;
+  --destructive-soft: #391b26;
+}
+
+:root {
+  --primary-border: color-mix(in srgb, var(--primary) 35%, var(--border));
+  --success-border: color-mix(in srgb, var(--success) 35%, var(--border));
+  --warning-border: color-mix(in srgb, var(--warning) 35%, var(--border));
+  --destructive-border: color-mix(in srgb, var(--destructive) 35%, var(--border));
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --accent-foreground: var(--primary);
+  --ring: var(--primary);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--secondary-foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--primary);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--primary);
   color: var(--foreground);
   background: var(--background);
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
@@ -77,6 +112,8 @@
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);

@@ -341,11 +341,8 @@ export const api = {
     method: 'POST', body: JSON.stringify({ password }),
   }),
   logout: () => request<{ authenticated: false }>('/auth/logout', { method: 'POST' }),
-  proposals: (status: string, page: number) => {
-    const params = new URLSearchParams({ page: String(page), limit: '20' })
-    if (status) params.set('status', status)
-    return request<ProposalList>(`/proposals?${params}`)
-  },
+  proposals: (status: string, page: number, limit = 50, signal?: AbortSignal) =>
+    workspacePage<ProposalList>('proposals', { status: status || undefined, page, limit }, signal),
   proposal: (id: string) => request<Proposal>(`/proposals/${encodeURIComponent(id)}`),
   decideProposal: (id: string, action: 'approve' | 'reject', note: string) =>
     command<Proposal>(`/proposals/${encodeURIComponent(id)}/${action}`, { body: JSON.stringify({ note }) }),
@@ -404,7 +401,6 @@ export const api = {
   runRecovery: (id: string) => request<RecoveryBatch | null>(`/runs/${id}/recovery`),
   startRecovery: (id: string) => command<RecoveryBatch>(`/runs/${id}/recovery`, { body: JSON.stringify({}) }),
   cancelRecovery: (id: string) => command<RecoveryBatch>(`/recovery-batches/${id}/cancel`, { body: JSON.stringify({}) }),
-  aiRuns: (collectorId?: string) => request<AiRunPage>(`/ai-runs?limit=200${collectorId ? `&collectorId=${encodeURIComponent(collectorId)}` : ''}`).then((result) => result.items),
   aiRunDetail: (id: string) => request<AiRunDetail>(`/ai-runs/${id}`),
   items: () => request<ItemPage>('/items?limit=200').then((result) => result.items),
   itemsPage: (query: ItemsQuery & { limit?: number; cursor?: string; page?: number } = {}, signal?: AbortSignal) => {

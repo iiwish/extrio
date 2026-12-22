@@ -1,6 +1,7 @@
-import { useMutation } from '@tanstack/react-query'
-import { ArrowRight, Download, FileText, LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
-import { useMemo } from 'react'
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ArrowRight, BookOpen, Download, FileText, LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ApiRequestError, api, exportItemsDownload, type ItemsQuery } from '@/api/client'
@@ -8,7 +9,7 @@ import type { ExportFormat, HarvestItem } from '@/api/types'
 import { StatusBadge } from '@/components/status-badge'
 import { ListWorkspace } from '@/components/list-workspace'
 import { useListQuery } from '@/lib/use-list-query'
-import { contentPreview, publishedTimeLabel } from '@/lib/content-presentation'
+import { contentPreview, publishedTimeLabel, readableContent } from '@/lib/content-presentation'
 import { collectorDisplayName, collectorSourceLabel } from '@/features/collectors/collector-presentation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -135,6 +136,7 @@ function ItemRow({ item }: { item: HarvestItem }) {
   const workspaceLink = useWorkspaceLink()
   const preview = useMemo(() => contentPreview(item.content ?? ''), [item.content])
   return (
+    <div className="item-row-shell">
     <Link className={`object-row item-list-grid item-list-row ${item.decision === 'rejected' ? 'has-error' : ''}`} to={workspaceLink(`/items/${item.id}`)}>
       <span className="object-primary"><span className="source-icon"><FileText /></span><span><strong>{item.title}</strong><small>{item.collectorDeleted && <>{t('collectors:management.deleted')} · </>}{collectorSourceLabel(item.collectorName, item.sourceHost)}</small>
         {preview && <span className="item-body-preview">{preview}</span>}
@@ -144,9 +146,33 @@ function ItemRow({ item }: { item: HarvestItem }) {
       <span className="item-time-cell"><strong>{publishedTimeLabel(item.publishedAt, t('common:dataValue.missing'))}</strong></span>
       <span className="item-time-cell"><strong>{item.observedAt}</strong></span>
       <code className="item-key-cell">{item.entityKey}</code>
-      <ArrowRight className="row-arrow" />
+      {!preview && <ArrowRight className="row-arrow" />}
     </Link>
+    {preview && <ItemBodyDrawer item={item} />}
+    </div>
   )
+}
+
+function ItemBodyDrawer({ item }: { item: HarvestItem }) {
+  const { t } = useTranslation('items')
+  const [open, setOpen] = useState(false)
+  const workspaceLink = useWorkspaceLink()
+  const query = useQuery({ queryKey: ['item', item.id], queryFn: () => api.item(item.id), enabled: open })
+  const body = useMemo(() => readableContent(query.data?.content ?? ''), [query.data?.content])
+
+  return <Sheet open={open} onOpenChange={setOpen}>
+    <SheetTrigger asChild>
+      <Button variant="ghost" size="icon-sm" className="item-read" title={t('detail.bodyView')} aria-label={t('detail.bodyView') + ' · ' + item.title}><BookOpen /></Button>
+    </SheetTrigger>
+    <SheetContent className="item-reader overflow-y-auto p-6" aria-describedby={undefined}>
+      <SheetTitle className="pr-8 break-words">{item.title}</SheetTitle>
+      <Link className="text-primary" to={workspaceLink(`/items/${item.id}`)}>{t('common:subnav.itemDetail')} →</Link>
+      {query.isLoading && <Skeleton className="h-48" />}
+      {query.isError && <Alert variant="destructive"><AlertDescription>{query.error.message}</AlertDescription>
+        <Button variant="outline" onClick={() => void query.refetch()}>{t('list.retry')}</Button></Alert>}
+      {query.data && <div className="item-body-reading"><p>{body.text || t('detail.bodyMissing')}</p></div>}
+    </SheetContent>
+  </Sheet>
 }
 
 function changeTypeLabel(type: NonNullable<HarvestItem['changeType']>, t: TFunction) {

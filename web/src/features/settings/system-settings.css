@@ -19,7 +19,7 @@
 .system-settings-page .settings-users-toolbar { padding: 18px 0; border: 0; background: transparent; gap: 16px; }
 .system-settings-page .settings-users-head,
 .system-settings-page .settings-users-row { grid-template-columns: minmax(120px, 1fr) 100px 70px 100px 220px; min-width: 680px; padding-inline: 0; gap: 16px; }
-.system-settings-page .settings-users-head { background: transparent; color: #65737b; }
+.system-settings-page .settings-users-head { background: transparent; color: var(--muted-foreground); }
 .system-settings-page .settings-users-row { min-height: 76px; }
 .system-settings-page .settings-users-identity strong { font-size: 13px; overflow-wrap: anywhere; }
 .system-settings-page .settings-users-actions { gap: 4px; flex-wrap: wrap; }

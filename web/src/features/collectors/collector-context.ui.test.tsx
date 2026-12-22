@@ -17,7 +17,7 @@ afterEach(() => {cleanup(); setI18n(i18next); vi.restoreAllMocks(); authUser.rol
 
 function renderConfiguration(source: CollectorDetail, edit = false, section: string = 'config') {
   vi.spyOn(api, 'collector').mockResolvedValue(source)
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   vi.spyOn(api, 'sinks').mockResolvedValue([])
   vi.spyOn(api, 'deliveries').mockResolvedValue([])
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -185,7 +185,7 @@ it('identifies the authenticated reviewer in the publish confirmation', async ()
   const collector = {...seedCollectors[0], status: 'ready_review' as const}
   collector.candidate = {...collector.candidate!, fields: collector.candidate!.fields.map(field => ({...field, warning: null}))}
   vi.spyOn(api, 'collector').mockResolvedValue(collector)
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({defaultOptions: {queries: {retry: false}}})
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=rule']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
   await userEvent.setup().click(await screen.findByRole('button', {name: '审核并发布'}))
@@ -197,7 +197,7 @@ it('counts actual preview records for single-page validation samples', async () 
   const collector = {...seedCollectors[0], status: 'ready_review' as const}
   collector.candidate = {...collector.candidate!, mode: 'single', discovery: {...collector.candidate!.discovery, detailPagesValidated: 0}}
   vi.spyOn(api, 'collector').mockResolvedValue(collector)
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({defaultOptions: {queries: {retry: false}}})
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=rule']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
   const label = await screen.findByText('验证样本', {selector: '.review-summary-strip small'})
@@ -209,7 +209,7 @@ it('shows abnormal latest-run state without offering a read-only user execution 
   const collector = {...seedCollectors[0],status:'published' as const,latestRunId:'last'}
   vi.spyOn(api,'collector').mockResolvedValue(collector)
   vi.spyOn(api,'runDetail').mockResolvedValue({...seedRuns[0],id:'last',status:'partially_succeeded',summary:'详情抓取不完整'})
-  vi.spyOn(api,'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=overview&returnTo=%2Fruns%3Fview%3Dai']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
   expect(await screen.findByRole('heading',{name:'最近运行需要处理'})).toBeInTheDocument()
@@ -221,7 +221,7 @@ it('shows abnormal latest-run state without offering a read-only user execution 
 it('does not present candidate samples as latest-run results when that run fails to load', async () => {
   vi.spyOn(api, 'collector').mockResolvedValue({ ...seedCollectors[0], status: 'published', latestRunId: 'unavailable' })
   vi.spyOn(api, 'runDetail').mockRejectedValue(new Error('Run temporarily unavailable'))
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=overview']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
   expect(await screen.findByRole('alert')).toHaveTextContent('Run temporarily unavailable')
@@ -234,7 +234,7 @@ it('does not present candidate samples as latest-run results when that run fails
 it('uses run counters rather than the number of preview items for latest-run totals', async () => {
   vi.spyOn(api, 'collector').mockResolvedValue({ ...seedCollectors[0], status: 'published', latestRunId: 'last' })
   vi.spyOn(api, 'runDetail').mockResolvedValue({ ...seedRuns[0], id: 'last', acceptedCount: 205, rejectedCount: 23, items: [] })
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=overview']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
   expect(await screen.findByText('205 接收 · 23 拒绝')).toBeInTheDocument()
@@ -245,7 +245,7 @@ it.each([{ enabled: false, language: 'zh' }, { enabled: true, language: 'zh' }, 
   await instance.changeLanguage(language)
   const collector = { ...seedCollectors[0], status: 'published' as const, latestRunId: null, schedule: { ...seedCollectors[0].schedule, enabled, nextRunAt: enabled ? '2026-09-15T08:00:00Z' : null } }
   vi.spyOn(api, 'collector').mockResolvedValue(collector)
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<I18nextProvider i18n={instance}><QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=overview']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider></I18nextProvider>)
   const summary = await screen.findByRole('region', { name: language === 'en' ? 'Continuous update status' : '持续更新状态' })
@@ -260,7 +260,7 @@ it('distinguishes the rule page limit from the independent collection policy', a
   collector.candidate = { ...collector.candidate!, pagination: { type: 'next_link', selector: 'a.next', maxPages: 50, allowCrossHost: false } }
   collector.collectionPolicy = { ...collector.collectionPolicy!, maxPages: 20, maxItems: 300, lookbackDays: 3 }
   vi.spyOn(api, 'collector').mockResolvedValue(collector)
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/collectors/source?section=overview']}><Routes><Route element={<Outlet context={{setTopbarBackTarget:vi.fn()}} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
   expect(await screen.findByText('连续翻页，最多 50 页')).toBeInTheDocument()
@@ -279,7 +279,7 @@ it('displays contract coverage and missing requirement fields gap in review work
     ],
   }
   vi.spyOn(api, 'collector').mockResolvedValue(collector)
-  vi.spyOn(api, 'aiRuns').mockResolvedValue([])
+  vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
