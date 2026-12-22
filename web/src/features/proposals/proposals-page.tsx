@@ -43,7 +43,7 @@ function ProposalReview({ id }: { id: string }) {
     {query.isError && <p role="alert">{t('error')} <Button onClick={() => void query.refetch()}>{t('refresh')}</Button></p>}
     {query.isLoading && <p role="status">{t('loading')}</p>}
     {p && <article>
-      <header><h1>{t(p.action)}</h1><strong className="proposal-state">{t(p.status)}</strong></header>
+      <header><h2>{t(p.action)}</h2><strong className="proposal-state">{t(p.status)}</strong></header>
       <dl>
         <dt>{t('target')}</dt><dd>{p.targetId} · {t('revision')} {p.expectedRevision}</dd>
         <dt>{t('by')}</dt><dd>{t(p.proposedBy.type)} · {p.proposedBy.name} <code>{p.proposedBy.id}</code></dd>
@@ -119,7 +119,7 @@ export function ProposalsPage() {
         <table>
           <thead><tr>{['action', 'target', 'by', 'created', 'expires', 'status'].map(k => <th key={k}>{t('proposals.' + k)}</th>)}</tr></thead>
           <tbody>{data.items.map((p: Proposal) => <tr key={p.id}>
-            <td><Link to={p.webReviewPath + '?' + params}>{t('proposals.' + p.action)}</Link></td>
+            <td><Link to={{ pathname: p.webReviewPath, search: params.toString() }}>{t('proposals.' + p.action)}</Link></td>
             <td>{p.targetId}</td><td>{p.proposedBy.name}</td><td>{date(p.createdAt)}</td><td>{date(p.expiresAt)}</td>
             <td><strong className="proposal-state">{t('proposals.' + p.status)}</strong></td>
           </tr>)}</tbody>

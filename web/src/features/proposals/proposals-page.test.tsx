@@ -34,10 +34,13 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 it('filters and follows a proposal link without exposing reviewer actions to a viewer', async () => {
   const user = mount('viewer', '/proposals')
+  expect(await screen.findByRole('link')).toHaveAttribute('href', proposal.webReviewPath)
   await user.selectOptions(await screen.findByRole('combobox', { name: '状态' }), 'executed')
   await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('executed', 1, 50, expect.any(AbortSignal)))
   await user.click(await screen.findByText('变更调度开关'))
   expect(await screen.findByText('Resume daily runs')).toBeInTheDocument()
+  expect(screen.getByRole('heading', { level: 2, name: '变更调度开关' })).toBeInTheDocument()
+  expect(document.querySelectorAll('h1')).toHaveLength(1)
   expect(screen.queryByRole('textbox')).toBeNull()
 })
 
@@ -88,6 +91,7 @@ it('keeps page size and filter when closing the review drawer', async () => {
   const size = await screen.findByRole('combobox', { name: '每页行数' })
   expect(size.querySelector('[value="200"]')).toBeNull()
   await waitFor(() => expect(size).toBeEnabled())
+  expect(await screen.findByRole('link')).toHaveAttribute('href', proposal.webReviewPath + '?status=executed')
   await user.selectOptions(size, '20')
   await waitFor(() => expect(api.proposals).toHaveBeenCalledWith('executed', 1, 20, expect.any(AbortSignal)))
   await user.click(await screen.findByText('变更调度开关'))

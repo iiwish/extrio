@@ -11,6 +11,11 @@ function RouteFallback() {
 }
 
 export const router = createBrowserRouter([
+  {
+    path: '/landing',
+    HydrateFallback: RouteFallback,
+    lazy: async () => ({ Component: (await import('@/features/landing/landing')).Landing }),
+  },
   { path: '/experience.html', element: <LegacyExperienceRedirect /> },
   {
     element: <AuthGate><AppShell /></AuthGate>,

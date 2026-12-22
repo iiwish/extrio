@@ -55,7 +55,7 @@ function AuthForm({ state, onAuthenticated }: { state: AuthState; onAuthenticate
   return (
     <main className="auth-screen">
       <section className="auth-panel" aria-labelledby="auth-title">
-        <div className="auth-brand"><span className="brand-mark">E</span><strong>Extrio</strong></div>
+        <a href="/landing" className="auth-brand"><span className="brand-mark">E</span><strong>Extrio</strong><span className="ml-auto text-sm text-primary">{t('website')} ↗</span></a>
         <div className="auth-heading">
           <LockKeyhole aria-hidden="true" />
           <div><h1 id="auth-title">{setup ? t('setup.title') : t('login.title')}</h1><p>{setup ? t('setup.subtitle') : t('login.subtitle')}</p></div>

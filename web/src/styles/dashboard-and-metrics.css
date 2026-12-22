@@ -429,56 +429,6 @@
   color: var(--muted-foreground);
 }
 
-.dashboard-quality {
-  padding: 18px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.dashboard-quality > div:first-child {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-  color: var(--muted-foreground);
-  font-size: 11px;
-}
-
-.dashboard-quality > div:first-child strong {
-  color: var(--foreground);
-  font-size: 28px;
-  line-height: 1;
-}
-
-.dashboard-quality [data-slot="progress"] {
-  height: 6px;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.dashboard-quality [data-slot="progress-indicator"] {
-  background: var(--success);
-}
-
-.dashboard-quality p {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 10px;
-  color: var(--muted-foreground);
-  font-size: 10px;
-}
-
-.dashboard-quality p svg {
-  width: 12px;
-  height: 12px;
-  color: var(--success);
-}
-
-.dashboard-quality p svg:last-of-type {
-  color: var(--warning);
-}
-
 .dashboard-metric-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

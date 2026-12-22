@@ -1,6 +1,6 @@
 .proposals { font-size: 13px; overflow-wrap: anywhere; }
 .proposals header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-.proposals h1 { font-size: 20px; font-weight: 650; margin-right: auto; }
+.proposals h1, .proposals h2 { font-size: 20px; font-weight: 650; margin-right: auto; }
 .proposals header select { background: var(--card); border: 1px solid var(--border); border-radius: 7px; height: 32px; padding-inline: 10px; }
 .proposals table { width: 100%; table-layout: fixed; background: var(--card); text-align: left; border: 1px solid var(--border); }
 .proposals th, .proposals td { padding: 12px; border-bottom: 1px solid var(--border); }

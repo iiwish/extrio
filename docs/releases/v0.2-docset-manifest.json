@@ -3,7 +3,7 @@
   "docsetVersion": "v0.47.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-22T07:12:02.906Z",
+  "generatedAt": "2026-12-22T08:41:31.192Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -12,12 +12,12 @@
     {
       "path": "docs/SSOT.md",
       "version": "v0.47.0",
-      "sha256": "8b3de5d6a68c47333ad8ea253796315c5bf340ac0b8310ff8d4068943b267beb"
+      "sha256": "92992bc655f2afc328919905003dc9c7edfff2099632e0ee58f1c79107565acd"
     },
     {
       "path": "docs/product-contract.md",
       "version": "v0.47.0",
-      "sha256": "d40e656bb160877912b7364481c929a5205c0f2aaa6fca6370eff730bbc544c9"
+      "sha256": "f054bb5e3f0166efcfdba8c7cec7f37cdba761a7a5cc3ab5d041664406db8439"
     },
     {
       "path": "docs/domain-model.md",
@@ -132,7 +132,7 @@
     {
       "path": "docs/frontend-prototype.md",
       "version": "v1.39.0",
-      "sha256": "e1ec81f102376957a6c3e0c241b31c063a86d00724d0b115b2f849faa3c1c3ac"
+      "sha256": "43ed0c5e3f696acd652c64eed0ed4eac9dcd6aed7bd87eb89b7436a98d485883"
     },
     {
       "path": "docs/backend-vertical-slice.md",
@@ -152,7 +152,7 @@
     {
       "path": "docs/releases/v0.2-acceptance.md",
       "version": "v0.47.0",
-      "sha256": "41fa9c78a9109038e49f192ce7b9273f8b83cb0edabf7dff8823c1d125747d04"
+      "sha256": "2169e8deacad608421527d9c85c17449a2a421c04a4d4cac418e1870dca42a62"
     },
     {
       "path": "docs/planning/v1.0-scope-matrix.md",
