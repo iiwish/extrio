@@ -1,6 +1,7 @@
 """Isolated PDF parser and optional operator-configured OCR service."""
 import asyncio
 import json
+import os
 import sys
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -8,6 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from extrio.extraction import bounded_article
+from extrio.source_network import _private_hop
 
 
 def is_pdf(url, content_type):
@@ -17,10 +19,13 @@ def is_pdf(url, content_type):
 async def text_layer(data: bytes, *, allow_footer=False) -> dict:
     if len(data) > 5_000_000 or not data.startswith(b"%PDF-"):
         raise ValueError("invalid_or_oversized_pdf")
-    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "extrio.pdf_document",
-                                                  *(['--allow-known-footer'] if allow_footer else []),
-                                                  stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                  stderr=asyncio.subprocess.DEVNULL)
+    # Untrusted documents are parsed without worker credentials or connection strings.
+    env = {name: os.environ[name] for name in ("PATH", "PYTHONPATH", "LANG", "LC_ALL", "TMPDIR") if name in os.environ}
+    env["PYTHONIOENCODING"] = "utf-8"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "extrio.pdf_document", *(["--allow-known-footer"] if allow_footer else []),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env,
+    )
     pending = asyncio.create_task(process.communicate(data))
     try:
         async with asyncio.timeout(25):
@@ -30,7 +35,7 @@ async def text_layer(data: bytes, *, allow_footer=False) -> dict:
                     # Darwin does not enforce RLIMIT_AS. Bound resident memory
                     # independently while keeping CPU and wall-clock limits.
                     monitor = await asyncio.create_subprocess_exec(
-                        '/bin/ps', '-o', 'rss=', '-p', str(process.pid), stdout=asyncio.subprocess.PIPE)
+                        '/bin/ps', '-o', 'rss=', '-p', str(process.pid), stdout=asyncio.subprocess.PIPE, env=env)
                     rss, _ = await monitor.communicate()
                     if rss.strip().isdigit() and int(rss) > 512_000:
                         raise ValueError('pdf_memory_limit_exceeded')
@@ -89,6 +94,7 @@ async def _ocr(data, settings):
     if key:
         headers["Authorization"] = f"Bearer {key}"
     timeout = settings.ocr_timeout_seconds
+    token = _private_hop.set(True)
     try:
         async with asyncio.timeout(timeout), httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             async with client.stream("POST", settings.ocr_endpoint, content=data, headers=headers) as response:
@@ -106,6 +112,8 @@ async def _ocr(data, settings):
                     return PdfContent(bounded_article(text))
     except (httpx.HTTPError, TimeoutError, ValueError, OSError):
         pass
+    finally:
+        _private_hop.reset(token)
     return PdfContent(error="ocr_service_failed")
 
 

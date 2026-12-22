@@ -8,11 +8,13 @@ from test_agent_tokens import admin as admin
 from test_agent_tokens import create
 from test_collection_versions import client as client
 from test_collector_lifecycle import validate_schema
+from test_job_recovery import make_worker, prepared_run
 from test_network_controls import add, create_pool
 from test_users import PASSWORDS, login_client, make_user
 from test_users import user_store as user_store
 
 from extrio import app, network_controls
+from extrio.integrity import IntegrityError
 from extrio.store import DEFAULT_COLLECTOR_SCHEDULE
 from extrio.store_dialect import DialectConnection
 
@@ -91,7 +93,9 @@ def test_commands_preserve_schedule_skip_default_and_expired(client):
     assert result == {"host": "example.org", "pausedCount": 2}
     assert client.post(SITE + "/pause-schedules").json()["pausedCount"] == 0
     assert client.get(SITES).json()["items"][0]["pausedScheduleCount"] == 2
-    assert client.post(SITES + "/absent/pause-schedules").status_code == 404
+    missing = client.post(SITES + "/absent/pause-schedules")
+    assert missing.status_code == 404 and missing.json()["code"] == "SITE_NOT_FOUND"
+    validate_schema("PlatformError", missing.json())
     result = client.post(SITE + "/resume-schedules").json()
     validate_schema("SiteResumeResult", result)
     assert result == {"host": "example.org", "resumedCount": 1, "skippedAuthExpiredCount": 1}
@@ -118,6 +122,7 @@ def test_atomic_network_profile_conflicts_and_shared_expiry(admin, cipher):
     for policy in ({"mode": "pool", "poolId": pool}, {"mode": "pool", "poolId": tunnel}, {"mode": "endpoint", "endpointId": dynamic}):
         failure = admin.post(path, json={"egressPolicy": policy, "rateLimitOverride": {"maxConcurrency": 5}})
         assert failure.status_code == 422 and failure.json()["code"] == "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT"
+        validate_schema("PlatformError", failure.json())
     with app.store.connect() as conn:
         assert network_controls.routing(app.store, conn, peer["id"]) == {"egressPolicy": {"mode": "direct"}, "rateLimitOverride": None}
     for bad in ({}, {"extra": True}, {"rateLimitOverride": {"maxConcurrency": False}}):
@@ -138,6 +143,15 @@ def test_atomic_network_profile_conflicts_and_shared_expiry(admin, cipher):
         conn.execute("UPDATE access_profiles SET secret_state='expired' WHERE id=?", (profile["id"],))
     assert admin.post(SITE + "/resume-schedules").json()["skippedAuthExpiredCount"] == 1
     assert not app.store.get_collector(bound["id"])["schedule"]["enabled"]
+
+
+def test_failure_cluster_preserves_worker_integrity_message(client):
+    store, _, operation, job = prepared_run(client)
+    make_worker(store, None).fail(job, IntegrityError("private diagnostic"))
+    error = store.get_operation(operation["id"])["error"]
+    assert error["message"] == "规则签名或受信任密钥校验失败，请重新审核规则与密钥状态"
+    cluster, = client.get(CLUSTERS, params={"errorCode": error["code"]}).json()["items"]
+    assert cluster["sampleErrorMessage"] == error["message"]
 
 
 def test_failure_clusters_count_latest_sample_redaction_and_truncation(client, monkeypatch):

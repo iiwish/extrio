@@ -638,6 +638,14 @@ def test_openapi_external_gather_schema_is_served() -> None:
         assert schema.json()["$id"] == "https://schemas.extrio.dev/gather-spec.v1.schema.json"
 
 
+def test_openapi_site_and_network_error_codes() -> None:
+    codes = app_module.contracts.openapi["components"]["schemas"]["ErrorCode"]["enum"]
+    assert {
+        "SITE_NOT_FOUND", "NETWORK_CONFIG_INVALID", "NETWORK_DATABASE_CAPACITY", "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT",
+        "PROXY_ADDRESS_BLOCKED", "PROXY_AUTH_REQUIRED", "PROXY_IN_USE", "PROXY_NOT_FOUND", "PROXY_UNAVAILABLE",
+    } <= set(codes)
+
+
 def test_frozen_openapi_paths_match_implemented_api_routes() -> None:
     def path_shape(path: str) -> str:
         return re.sub(r"\{[^}]+\}", "{}", path)

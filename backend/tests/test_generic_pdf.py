@@ -30,6 +30,25 @@ def mock_service(monkeypatch, handler):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
 
 
+async def test_pdf_subprocess_has_only_parser_environment(monkeypatch):
+    for name in ("EXTRIO_OCR_API_KEY", "EXTRIO_DATABASE_URL", "EXTRIO_CREDENTIAL_ENCRYPTION_KEY", "OTHER_SERVICE_TOKEN"):
+        monkeypatch.setenv(name, KEY)
+    launch = asyncio.create_subprocess_exec
+    environments = []
+
+    async def capture(*args, **kwargs):
+        env = kwargs.get("env")
+        environments.append(set(env) if env is not None else None)
+        return await launch(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture)
+    assert "full public procurement" in (await pdf_extraction.text_layer(pdf_bytes()))["text"]
+    assert environments
+    for names in environments:
+        assert names is not None
+        assert names <= {"PATH", "PYTHONPATH", "PYTHONIOENCODING", "LANG", "LC_ALL", "TMPDIR"}
+
+
 async def collect(tmp_path, monkeypatch, data, *, single=False, configured=False):
     entry = "https://example.org/download" if single else "https://example.org/notices"
     spec = runtime_spec(entry, mode="single" if single else "list_detail")
@@ -106,6 +125,42 @@ async def test_ocr_http_in_runtime(tmp_path, monkeypatch, caplog):
     item = await collect(tmp_path, monkeypatch, data, configured=True)
     assert item["decision"] == "accepted" and item["content"] == TEXT
     assert KEY not in str(item) + caplog.text
+
+
+@pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])
+async def test_ocr_wire_logs_hide_endpoint_and_echoed_authorization(caplog, level):
+    caplog.set_level(level)
+    path = "/private-ocr-path-canary"
+    requests = []
+
+    async def service(reader, writer):
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            requests.append(headers)
+            if headers.startswith(b"POST "):
+                await reader.readexactly(len(b"%PDF-scan"))
+            # httpcore logs raw response headers at DEBUG, including reflected credentials.
+            echo = next((h for h in headers.splitlines() if h.lower().startswith(b"authorization:")), b"X-Public: ok")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n" + echo
+                         + b"\r\nConnection: close\r\n\r\n" + TEXT.encode())
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async with await asyncio.start_server(service, "127.0.0.1", 0) as server:
+        base = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        config = settings()
+        config.ocr_endpoint = base + path
+        result = await pdf_extraction._ocr(b"%PDF-scan", config)
+        assert result.text == TEXT
+        assert requests[0].startswith(f"POST {path} ".encode()) and f"Bearer {KEY}".encode() in requests[0]
+        # A following public request must still be logged in the same task.
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await client.get(base + "/public")
+    assert "/public" in caplog.text
+    if level == logging.DEBUG:
+        assert "X-Public" in caplog.text
+    assert path not in caplog.text and KEY not in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["timeout", "redirect", "error", "oversize", "wrong_mime", "empty", "reflected", "compressed"])

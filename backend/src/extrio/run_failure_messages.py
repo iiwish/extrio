@@ -1,0 +1,10 @@
+"""Fixed worker summaries safe to display in site failure clusters."""
+
+AUTH_EXPIRED = "来源鉴权已失效，请管理员更新凭据后重新运行。"
+NETWORK_REJECTED = "来源网络、授权边界或结构校验失败"
+REQUEST_TIMEOUT = "来源请求超时，请稍后重试。"
+NAVIGATION_TIMEOUT = "来源页面加载超时，自动重试后仍未完成。请稍后重试当前任务。"
+BROWSER_FAILED = "来源浏览器加载失败，请查看任务详情并稍后重试。"
+JOB_TIMEOUT = "Job duration budget exhausted"
+JOB_FAILED = "任务执行失败，请根据错误代码检查实例状态和配置"
+INTEGRITY_FAILED = "规则签名或受信任密钥校验失败，请重新审核规则与密钥状态"

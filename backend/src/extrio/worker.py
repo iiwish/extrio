@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from extrio import access_profiles as profiles
-from extrio import network_controls, proxy_pools
+from extrio import network_controls, proxy_pools, run_failure_messages
 from extrio.collector_lifecycle import LifecycleError, require_active
 from extrio.config import get_settings
 from extrio.contracts import ContractBundle
@@ -713,31 +713,31 @@ class Worker:
         operation_id = job["operationId"]
         error = {
             "code": getattr(exc, "code", "INTERNAL_ERROR"),
-            "message": "任务执行失败，请根据错误代码检查实例状态和配置",
+            "message": run_failure_messages.JOB_FAILED,
             "requestId": f"worker_{operation_id}",
             "retryable": bool(getattr(exc, "retryable", False)),
             "pointer": None,
             "details": {"jobKind": job["kind"]},
         }
         if isinstance(exc, profiles.AuthExpired):
-            error["message"] = "来源鉴权已失效，请管理员更新凭据后重新运行。"
+            error["message"] = run_failure_messages.AUTH_EXPIRED
         elif isinstance(exc, SourceNetworkError):
-            error["message"] = "来源网络、授权边界或结构校验失败"
+            error["message"] = run_failure_messages.NETWORK_REJECTED
             reason = str(exc)
             if reason == "browser_navigation_timed_out":
-                error["message"] = "来源页面加载超时，自动重试后仍未完成。请稍后重试当前任务。"
+                error["message"] = run_failure_messages.NAVIGATION_TIMEOUT
                 error["retryable"] = True
             elif reason == "source_request_timed_out":
-                error["message"] = "来源请求超时，请稍后重试。"
+                error["message"] = run_failure_messages.REQUEST_TIMEOUT
                 error["retryable"] = True
             elif reason == "browser_fetch_failed":
-                error["message"] = "来源浏览器加载失败，请查看任务详情并稍后重试。"
+                error["message"] = run_failure_messages.BROWSER_FAILED
             if reason.replace("_", "").isalnum() and len(reason) <= 80:
                 error["details"]["reason"] = reason
         elif isinstance(exc, CompilationContextError):
             error["message"] = "已验证的列表交接上下文无效，已停止调用模型。请重新探索来源；持续失败时检查编译器。"
         elif isinstance(exc, IntegrityError):
-            error["message"] = "规则签名或受信任密钥校验失败，请重新审核规则与密钥状态"
+            error["message"] = run_failure_messages.INTEGRITY_FAILED
         elif isinstance(exc, BudgetError):
             error["message"] = {
                 "MODEL_CONTEXT_INSUFFICIENT": "模型输入空间不足以容纳字段合同和必要证据，请检查模型上下文配置",
@@ -757,7 +757,7 @@ class Worker:
                 if cancelled:
                     error.update(code="JOB_CANCELLED", message="Job cancelled")
                 elif status == "timed_out":
-                    error.update(code="JOB_TIMED_OUT", message="Job duration budget exhausted")
+                    error.update(code="JOB_TIMED_OUT", message=run_failure_messages.JOB_TIMEOUT)
                 # Serialize failures on the shared profile before locking any one collector.
                 expired = isinstance(exc, profiles.AuthExpired) and not cancelled
                 if expired:

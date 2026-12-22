@@ -2,7 +2,7 @@
 import re
 from datetime import UTC, datetime, timedelta
 
-from extrio import access_profiles, network_controls
+from extrio import access_profiles, network_controls, run_failure_messages
 from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, utc_now
 from extrio.workspace_pagination import pagination
 
@@ -93,10 +93,14 @@ def list_sites(store, host, health, hours, page, limit):
 
 # Never replay arbitrary worker diagnostics, URLs, headers, or user-provided text.
 _SAFE_MESSAGES = {
-    "来源鉴权已失效，请管理员更新凭据后重新运行。", "来源网络、授权边界或结构校验失败",
-    "来源请求超时，请稍后重试。", "来源页面加载超时，自动重试后仍未完成。请稍后重试当前任务。",
-    "来源浏览器加载失败，请查看任务详情并稍后重试。", "Job duration budget exhausted",
-    "任务执行失败，请根据错误代码检查实例状态和配置", "规则签名或受信任密钥校验失败，请检查规则与密钥状态",
+    run_failure_messages.AUTH_EXPIRED,
+    run_failure_messages.NETWORK_REJECTED,
+    run_failure_messages.REQUEST_TIMEOUT,
+    run_failure_messages.NAVIGATION_TIMEOUT,
+    run_failure_messages.BROWSER_FAILED,
+    run_failure_messages.JOB_TIMEOUT,
+    run_failure_messages.JOB_FAILED,
+    run_failure_messages.INTEGRITY_FAILED,
 }
 
 
