@@ -3,7 +3,7 @@
   "docsetVersion": "v0.47.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-21T13:00:14.729Z",
+  "generatedAt": "2026-12-22T02:28:57.645Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -92,7 +92,7 @@
     {
       "path": "docs/contracts/openapi.yaml",
       "version": "extrio.control-plane.v1",
-      "sha256": "3bf758c5c472b4b4e572b4fc65f03515b2e301fbdc12d5ccf8b74a8b7387a311"
+      "sha256": "67c2001cb513f63eb75e585f18d2c90608cb693957f8ceca5246b83d02fa9db2"
     },
     {
       "path": "docs/contracts/api-contract.md",

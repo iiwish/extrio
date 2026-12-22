@@ -2115,6 +2115,14 @@ export interface components {
             page: components["schemas"]["PageMeta"];
         };
         CreateCollectorInput: {
+            /** @description Attach to an active collection and inherit its intent and field contract. */
+            collectionId?: string;
+            /** @description Reduce the initial collection policy limits for this source. Page and item caps apply per run. */
+            limits?: {
+                initialWindowDays?: number;
+                maxPages?: number;
+                maxItems?: number;
+            };
             name: string;
             /**
              * Format: uri

@@ -370,8 +370,9 @@ class SourceExplorer:
                     if len(discovered_records) >= 2:
                         issues = _pagination_issues(discovery_plan, list_html, effective_url)
                         expected = (collector.get('frozenCollectionVersion') or {}).get('fields', [])
-                        if (any(field['key'] == 'listTitle' and field['required'] for field in expected)
-                                and any(not record.get('listTitle') for record in discovered_records)):
+                        needs_list_title = any(field['key'] == 'listTitle' and field['required'] for field in expected)
+                        if ((needs_list_title and any(not record.get('listTitle') for record in discovered_records))
+                                or (use_documents and any(not r.get('listTitle', r.get('title')) for r in discovered_records))):
                             issues.append({'code': 'LIST_FIELD_MISSING', 'field': 'list.listTitle', 'stage': 'list',
                                            'reason': 'Required listTitle is empty. Read actual rows; do not invent title attributes.'})
                         if (urlsplit(effective_url).hostname == 'www.bidding.csg.cn'
@@ -440,6 +441,8 @@ class SourceExplorer:
             metrics["detailPagesFetched"] = len(samples)
 
         rule_collector = {**collector, "sourceUrl": effective_url}
+        if use_documents:
+            rule_collector["officialResolution"] = document_profile
         if session:
             session.feedback = []
         while True:
@@ -460,8 +463,12 @@ class SourceExplorer:
                                                   samples, compiled, repair_spec, metrics)
                 if session:
                     session.budget.check_consumption()
-                    issues = _sample_issues(result.candidate, [i for i in result.preview_items if i['decision'] == 'accepted']
-                                            if use_documents else result.preview_items)
+                    checked = ([i for i in result.preview_items if i['decision'] == 'accepted']
+                               if use_documents else result.preview_items)
+                    # Fixed official JSON mappings can legitimately lack optional notice values.
+                    # Model-authored selectors still need feedback on every missing field.
+                    fixed = use_documents and compiled.agent.get("toolchainVersion") == "2.0-official"
+                    issues = _sample_issues(result.candidate, checked, check_optional=not fixed)
                     session.validate_feedback(issues)
                     await session.notify()
                     if issues:
@@ -542,7 +549,7 @@ class SourceExplorer:
         return ExplorationResult(candidate=candidate, preview_items=preview_items, metrics=metrics)
 
 
-def _sample_issues(candidate: dict, items: list[dict]) -> list[dict]:
+def _sample_issues(candidate: dict, items: list[dict], *, check_optional: bool = True) -> list[dict]:
     issues = []
     seen: dict[str, dict] = {}
     for index, item in enumerate(items, 1):
@@ -556,7 +563,7 @@ def _sample_issues(candidate: dict, items: list[dict]) -> list[dict]:
         values = item.get("extractedData") or {}
         for field in candidate["fields"]:
             value = values.get(field["key"])
-            if value is None or (isinstance(value, str) and not value.strip()):
+            if (check_optional or field["required"]) and (value is None or (isinstance(value, str) and not value.strip())):
                 issues.append({"code": "FIELD_MISSING", "field": field["key"], "sample": index,
                                "selector": field["selector"][:300]})
         contract = candidate["gatherSpec"]["contract"]

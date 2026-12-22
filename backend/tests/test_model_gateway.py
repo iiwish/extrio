@@ -49,6 +49,14 @@ async def test_mimo_zero_reasoning_reservation_disables_provider_thinking(tmp_pa
         ActiveModel("custom", f"https://{host}/v1", "mimo-v2.6-flash", "secret", limits), "system", {})
     assert result == {"mode": "single"}
     assert sent[0].get("thinking") == thinking
+    if host == "api.xiaomimimo.com" and limits is None:
+        model = ActiveModel("custom", f"https://{host}/v1", "mimo-v2.6-flash", "secret", None)
+        context = model_gateway.CURRENT_SESSION.set(model_gateway.AdaptiveSession(model))
+        try:
+            await compiler._complete_json(model, "system", {})
+            assert sent[-1]["thinking"] == {"type": "disabled"}
+        finally:
+            model_gateway.CURRENT_SESSION.reset(context)
     assert sent[0].get('response_format') == (
         {'type': 'json_object'} if host in {'api.xiaomimimo.com', 'token-plan-cn.xiaomimimo.com'} else None
     )

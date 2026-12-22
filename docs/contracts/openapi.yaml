@@ -4320,6 +4320,18 @@ components:
       additionalProperties: false
       required: [name, sourceUrl, intent]
       properties:
+        collectionId:
+          type: string
+          minLength: 1
+          description: Attach to an active collection and inherit its intent and field contract.
+        limits:
+          type: object
+          additionalProperties: false
+          description: Reduce the initial collection policy limits for this source. Page and item caps apply per run.
+          properties:
+            initialWindowDays: {type: integer, minimum: 1, maximum: 30}
+            maxPages: {type: integer, minimum: 1, maximum: 20}
+            maxItems: {type: integer, minimum: 1, maximum: 300}
         name:
           type: string
           minLength: 1

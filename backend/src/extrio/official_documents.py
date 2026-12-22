@@ -181,6 +181,10 @@ class OfficialDocuments:
         return response, UnicodeDammit(response.body).unicode_markup or response.body.decode("utf-8", errors="replace")
 
     async def resolve(self, record: dict, index: int) -> str:
+        # A frozen tender contract can expose the list heading as title.
+        # Never override a separate listTitle, including a failed extraction.
+        if "listTitle" not in record and "title" in record:
+            record = {**record, "listTitle": record["title"]}
         docs = []
         prefix = f"document-{index:03d}"
         value = {"schemaVersion": "extrio.official-document.v1", "title": "", "publishedAt": "", "content": "",
@@ -250,8 +254,14 @@ class OfficialDocuments:
             resolution["error"] = str(exc)[:200]
             value["content"] = ""
         except SourceNetworkError as exc:
-            if str(exc) not in {"authentication_or_access_required", "http_status_404", "http_status_410",
-                                "source_request_timed_out", "source_connection_failed"}:
+            # The signed publisher can redirect an individual notice outside its profile.
+            # The network layer blocks that request; keep the rejection as item evidence.
+            blocked_redirect = (str(exc) == "host_not_allowed" and not docs
+                                and urlsplit(url).hostname == self.host and self.host != "www.gdebidding.com")
+            if not blocked_redirect and str(exc) not in {
+                "authentication_or_access_required", "http_status_404", "http_status_410",
+                "source_request_timed_out", "source_connection_failed",
+            }:
                 raise
             resolution["error"] = str(exc)
             value["content"] = ""

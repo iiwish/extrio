@@ -94,6 +94,7 @@ def test_source_exceptions_pause_after_three_failures_without_checkpoint(client)
     worker = make_worker(store, None)
     worker.fail(job, SourceNetworkError("source_structure_mismatch"))
     assert store.get_run(operation["resourceId"])["status"] == "failed"
+    assert store.get_collector(source["id"])["latestRunId"] == operation["resourceId"]
     assert store.get_collector(source["id"])["schedule"]["enabled"] is False
     assert store.get_checkpoint(source["id"]) is None
 

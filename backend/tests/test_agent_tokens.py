@@ -58,6 +58,31 @@ def test_scope_role_and_lifecycle(admin):
     assert app.store.verify_audit_chain(app.settings.tenant_id)
 
 
+def test_create_bounded_source_in_existing_collection(admin):
+    collection = app.store.create_collection("标讯", "采集公告")
+    _, bearer = create(admin, scopes=["collectors:write"])
+    headers = {**bearer, "Idempotency-Key": "bounded-source-create"}
+    body = {"name": "公告", "intent": "ignored", "sourceUrl": "https://example.org/notices",
+            "collectionId": collection["id"], "limits": {"initialWindowDays": 14, "maxPages": 1, "maxItems": 5}}
+
+    def submit(**changes):
+        return admin.post("/api/v1/collectors", headers=headers, json={**body, **changes})
+
+    for limits in (None, {"maxPages": True}, {"maxItems": 301}, {"maxPages": 0}, {"checkpointMode": "observed"}):
+        assert submit(limits=limits).status_code == 422
+    assert submit(collectionId="missing").status_code == 404
+    assert submit(collectionId=" ").status_code == 422
+    assert not app.store.list_collectors()
+    response = submit()
+    assert response.status_code == 201
+    source = response.json()
+    assert source["collectionId"] == collection["id"] and source["intent"] == collection["intent"]
+    assert source["collectionPolicy"].items() >= body["limits"].items()
+    assert not source["schedule"]["enabled"]
+    assert submit().json()["id"] == source["id"]
+    assert len(app.store.list_collections()) == len(app.store.list_collectors()) == 1
+
+
 def test_semantic_views_and_projection(admin):
     source, _ = seed_entity_query(app.store)
     _, headers = create(admin)

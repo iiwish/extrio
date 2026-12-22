@@ -74,16 +74,18 @@ def finish_resources(store, connection, job, error, *, status="failed"):
     else:
         operation.update(status=status, phase="completed", progress=100, error=error)
         store.save_operation(operation, collector_id, connection)
+    run_id = job["payload"].get("runId")
+    run = store.get_run(run_id, connection) if run_id else None
     collector = store.get_collector(collector_id, connection) if collector_id else None
     if collector and collector.get("activeOperationId") == job["operationId"]:
         collector["activeOperationId"] = None
+        if run:
+            collector["latestRunId"] = run_id
         if job["kind"] == "explore":
             collector["status"] = job["payload"].get("previousStatus", "draft")
             if collector.get("collectionMigration"):
                 collector["collectionMigration"] = {**collector["collectionMigration"], "status": "failed"}
         store.save_collector(collector, connection)
-    run_id = job["payload"].get("runId")
-    run = store.get_run(run_id, connection) if run_id else None
     if run:
         run.update(status=status, duration="-", summary=error["message"], recoveryAction="Review the failure and retry.")
         if error["code"].startswith("INTEGRITY"):

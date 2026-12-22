@@ -1,11 +1,13 @@
 import copy
+import json
 
 import pytest
 
 import extrio.app as app_module
-from extrio.collection_fields import build_collection_version_contract, project_source_contract
-from extrio.harvest import build_candidate_from_plan, make_item
-from extrio.model_gateway import normalize_discovery_plan, normalize_rule_plan
+from extrio.collection_fields import DEFAULT_COLLECTION_FIELDS, build_collection_version_contract, project_source_contract
+from extrio.explorer import _sample_issues
+from extrio.harvest import build_candidate_from_plan, discover_records_from_spec, make_item
+from extrio.model_gateway import normalize_discovery_plan, normalize_rule_plan, official_tender_plan
 from extrio.store import Store
 
 
@@ -29,6 +31,40 @@ def version(fields=None):
         "collectionId": "collection_test",
         "versionNumber": 1,
     }
+
+
+def test_frozen_tender_uses_official_json_and_allows_absent_optional_values():
+    fields = DEFAULT_COLLECTION_FIELDS[:5]
+    collector = {
+        "id": "collector_test", "name": "采购", "intent": "采购", "sourceHost": "ztb.xmu.edu.cn",
+        "sourceUrl": "https://ztb.xmu.edu.cn/cghw/index.chtml", "collectionId": "collection_test",
+        "collectionVersion": "colver_test_v1", "frozenCollectionVersion": version(fields),
+    }
+    discovery = normalize_discovery_plan({
+        "mode": "list_detail", "transport": "http",
+        "list": {"itemsSelector": "css:li", "fields": {"listTitle": {"selector": "css:a::text"},
+                  "detailUrl": {"selector": "css:a::attr(href)"}}, "pagination": {"type": "none"}},
+    })
+    assert official_tender_plan(discovery, fields[:-1]) is None
+    plan = official_tender_plan(discovery, fields)
+    plan["detail"].update(resolution="official_notice_v1", transport="http")
+    listing = '<li><a href="/cghw/42.chtml">采购公告</a></li>'
+    url = "https://ztb.xmu.edu.cn/cghw/42.chtml"
+    envelope = {"title": "采购公告", "publishedAt": "2026-12-01", "resolution": {"profile": "official_notice_v1"},
+                "content": "采购人：厦门大学，预算金额：人民币 57.5万元"}
+    rule = build_candidate_from_plan(collector, app_module.contracts, plan, listing, [(url, json.dumps(envelope))])
+    records, _ = discover_records_from_spec(listing, collector["sourceUrl"], rule["gatherSpec"]["collect"]["list"])
+    assert records[0]["title"] == "采购公告"
+    for body, budget in [(envelope["content"], "57.5万元"), ("采购人：厦门大学", None),
+                         ("采购人：厦门大学 采购预算金额 （人民币） 71 万元 最高限价 69.58 万元", "71 万元")]:
+        item = make_item({**collector, "candidate": rule}, {"id": "run_test", "ruleVersion": "candidate"},
+                         url, json.dumps({**envelope, "content": body}), 1, source_record=records[0])
+        assert item["decision"] == "accepted"
+        assert item["extractedData"] == {"title": "采购公告", "publishedAt": "2026-12-01", "sourceUrl": url,
+                                         "budget": budget, "buyer": "厦门大学"}
+        assert not _sample_issues(rule, [item], check_optional=False)
+        if budget is None:
+            assert _sample_issues(rule, [item])[0]["field"] == "budget"
 
 
 def candidate(frozen=None):

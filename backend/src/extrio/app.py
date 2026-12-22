@@ -72,6 +72,7 @@ from extrio.metrics import METRICS_CONTENT_TYPE, render_metrics
 from extrio.runtime_health import deployment_digest, runtime_status
 from extrio.security import SourceUrlError, normalize_source_url, trusted_client_identity
 from extrio.store import (
+    DEFAULT_COLLECTION_POLICY,
     EXPORT_ITEMS_CAP,
     AuthSetupComplete,
     IdempotencyConflict,
@@ -2017,7 +2018,9 @@ async def update_collector_schedule(
 async def create_collector(request: Request, response: Response, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"name", "intent", "sourceUrl"})
+    body, body_error = await read_contract_body(
+        request, required={"name", "intent", "sourceUrl"}, optional={"collectionId", "limits"}
+    )
     if body_error:
         return body_error
     scope = principal_scope(request, "POST:/collectors")
@@ -2036,16 +2039,31 @@ async def create_collector(request: Request, response: Response, idempotency_key
     for field in ("name", "intent"):
         if not isinstance(body[field], str) or not body[field].strip():
             return platform_error(request, "VALIDATION_FAILED", f"{field} 必须是非空字符串", 422, pointer=f"/{field}")
-    collection_name = body["name"].strip()
-    collector = store.create_collector(
-        collection_name,
-        body["intent"].strip(),
-        source_url,
-        source_host,
-        collection_id=stable_id("collection", uuid.uuid4().hex, 40),
-        collection_name=collection_name,
-        audit=request_audit(request),
-    )
+    collection_id = body.get("collectionId")
+    if "collectionId" in body and (not isinstance(collection_id, str) or not collection_id.strip()):
+        return platform_error(request, "VALIDATION_FAILED", "collectionId 必须是非空字符串", 422, pointer="/collectionId")
+    limits = body.get("limits", {})
+    if not isinstance(limits, dict) or any(
+        key not in {"initialWindowDays", "maxPages", "maxItems"}
+        or type(value) is not int or not 1 <= value <= DEFAULT_COLLECTION_POLICY[key]
+        for key, value in limits.items()
+    ):
+        return platform_error(request, "VALIDATION_FAILED", "采集上限必须为正整数且不能超过默认值", 422, pointer="/limits")
+    name = body["name"].strip()
+    try:
+        collector = store.create_collector(
+            name, body["intent"].strip(), source_url, source_host,
+            collection_id=collection_id.strip() if collection_id else stable_id("collection", uuid.uuid4().hex, 40),
+            collection_name=name,
+            require_existing_collection=bool(collection_id),
+            initial_policy={**DEFAULT_COLLECTION_POLICY, **limits},
+            audit=request_audit(request),
+        )
+    except ValueError as exc:
+        if str(exc) not in COLLECTION_ERRORS:
+            raise
+        status, message = COLLECTION_ERRORS[str(exc)]
+        return platform_error(request, str(exc), message, status)
     response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
     remember(scope, idempotency_key, body, 201, collector)
     return collector

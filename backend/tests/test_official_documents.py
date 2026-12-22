@@ -74,6 +74,32 @@ def test_signed_resolution_scope(bad):
         validate_resolution(spec)
 
 
+async def test_publisher_redirect_outside_profile_rejects_only_that_notice(public_dns):
+    entry = "https://czzx.fudan.edu.cn/cggg/list.htm"
+    landing = "https://czzx.fudan.edu.cn/_redirect?id=1"
+    pages = {("czzx.fudan.edu.cn", "/_redirect"): (302, {"location": "https://other.example/notice"}, "")}
+    r, saved, calls = resolver(entry, pages)
+    result = json.loads(await r.resolve({"detailUrl": landing, "title": TITLE}, 1))
+    assert result["resolution"]["error"] == "host_not_allowed"
+    assert not result["content"] and not saved
+    assert calls and {host for _, host, _ in calls} == {"czzx.fudan.edu.cn"}
+    with pytest.raises(SourceNetworkError, match="host_not_allowed"):
+        await r.resolve({"detailUrl": "https://other.example/notice", "title": TITLE}, 2)
+
+
+@pytest.mark.parametrize("list_fields, accepted", [
+    ({"title": TITLE}, True),
+    ({"listTitle": "其他公告", "title": TITLE}, False),
+    ({"listTitle": "", "title": TITLE}, False),
+])
+async def test_frozen_title_preserves_list_identity(public_dns, list_fields, accepted):
+    landing = f'<div class="ctitle"><h1>{TITLE}</h1><div class="info"><i>2026-10-15</i></div></div>'
+    landing += '<div class="ccontent">' + '公告正文' * 30 + '</div>'
+    r, _, _ = resolver(XMU, {("ztb.xmu.edu.cn", "/cghw/837.chtml"): (200, {}, landing)})
+    result = json.loads(await r.resolve({"detailUrl": "https://ztb.xmu.edu.cn/cghw/837.chtml", **list_fields}, 1))
+    assert bool(result["content"]) is accepted
+
+
 @pytest.mark.parametrize('variation', ['valid', 'project', 'date', 'stage', 'external'])
 async def test_publisher_linked_original_identity_and_date(public_dns, variation):
     target = ORIGINAL.replace('/gkzb/', '/gzgg/') if variation == 'stage' else ORIGINAL

@@ -1141,6 +1141,7 @@ class Store:
         collection_name: str = DEFAULT_COLLECTION_NAME,
         collection_version: str = "tender_notice_v4",
         require_existing_collection: bool = False,
+        initial_policy: dict[str, Any] | None = None,
         audit: dict | None = None,
     ) -> dict[str, Any]:
         collector = {
@@ -1188,7 +1189,7 @@ class Store:
             elif requirement.get("activeVersionId"):
                 collector["collectionVersion"] = requirement["activeVersionId"]
             self.save_collector(collector, connection)
-            self.create_collection_policy(collector["id"], DEFAULT_COLLECTION_POLICY, connection)
+            self.create_collection_policy(collector["id"], initial_policy or DEFAULT_COLLECTION_POLICY, connection)
             result = self.ensure_schedule(collector["id"], connection)
             if audit and audit["actorId"].startswith("agent_"):
                 event = self._append_audit_event(
