@@ -19,6 +19,7 @@ from extrio.harvest import TITLE_MISMATCH_REASON, discover_records_from_spec, lo
 from extrio.local_evidence import LocalEvidence
 from extrio.source_clients import BrowserSnapshotConfig, RestrictedBrowser, SourceHttpClient
 from extrio.source_network import FetchBudget, SourceNetwork, SourceNetworkError
+from extrio.source_requests import Retrieval, prepare, validate_requests
 
 ProgressCallback = Callable[[str, int, dict[str, int]], Awaitable[None]]
 _network: ContextVar[SourceNetwork] = ContextVar("source_network")
@@ -60,11 +61,13 @@ class CrawleeRuntime:
         urls: list[str],
         transport: str = "http",
         browser_policy: dict[str, Any] | None = None,
+        retrieval: Retrieval | None = None,
     ) -> dict[str, str]:
         if transport == "browser":
             pages: dict[str, str] = {}
             policy = browser_policy or {}
             config = BrowserSnapshotConfig(
+                click_selectors=retrieval.clicks if retrieval else (),
                 page_timeout=int(policy.get("pageLoadTimeoutMs", 30_000)),
                 wait_until=str(policy.get("waitUntil", "domcontentloaded")),
                 delay_before_return_html=max(0, int(policy.get("postLoadDelayMs", 3000))) / 1000,
@@ -90,7 +93,7 @@ class CrawleeRuntime:
                 request = Request.from_url(url)
                 for attempt in range(network.max_attempts):
                     try:
-                        result = await http_client.crawl(request)
+                        result = await http_client.crawl(request, post=retrieval.post if retrieval else None)
                     except SourceNetworkError:
                         if request.no_retry or attempt + 1 == network.max_attempts:
                             raise
@@ -110,6 +113,20 @@ class CrawleeRuntime:
             raise
         return pages
 
+    async def _fetch_stage(self, urls, transport, policy, stage, *, variant=None, index=0):
+        try:
+            retrieval = prepare(stage.get("request", {}), variant, index, stage.get("pagination"))
+            targets = {url: retrieval.url(url) for url in urls}
+        except (ValueError, TypeError):
+            raise SourceNetworkError("invalid_source_request") from None
+        options = {"retrieval": retrieval} if retrieval.post or retrieval.clicks else {}
+        network = _network.get()
+        network.static_headers = stage.get("request", {}).get("headers", {})
+        pages = await self._fetch_many(list(targets.values()), transport, policy, **options)
+        for url, target in targets.items():
+            network.final_urls[url] = network.final_urls.get(target, target)
+        return {url: pages[target] for url, target in targets.items() if target in pages}
+
     @staticmethod
     def _page_url(entrypoint: str, pagination: dict[str, Any], page_index: int) -> str:
         parts = urlsplit(entrypoint)
@@ -124,14 +141,10 @@ class CrawleeRuntime:
         validate_resolution(spec)
         if bool(spec["sourceContext"].get("accessProfileRef")) != bool(credentials):
             raise SourceNetworkError("anonymous_get_only")
-        for stage in (spec["collect"]["list"], spec["collect"].get("detail") or {}):
-            request = stage.get("request") or {}
-            if request.get("method", "GET") != "GET" or request.get("bodyTemplate"):
-                raise SourceNetworkError("anonymous_get_only")
-            if any(key.lower() not in {"accept", "accept-language"} for key in request.get("headers", {})):
-                raise SourceNetworkError("anonymous_get_only")
-            if request.get("query"):
-                raise SourceNetworkError("request_query_unsupported")
+        try:
+            validate_requests(spec)
+        except (ValueError, TypeError):
+            raise SourceNetworkError("invalid_source_request") from None
         budget = spec["collect"]["budget"]
         request_policy = spec["sourceContext"].get("requestPolicy", {})
         rate_limit = spec["sourceContext"].get("rateLimit", {})
@@ -153,7 +166,6 @@ class CrawleeRuntime:
                 max_requests=run.get('sourceRequestLimit'),
             ),
         )
-        network.static_headers = spec["collect"]["list"].get("request", {}).get("headers", {})
         evidence = LocalEvidence(
             self.artifact_path, run["id"], int(spec.get("output", {}).get("rawRetentionDays", 30)), run.get("localEvidenceRef", "attempt_1")
         )
@@ -212,7 +224,7 @@ class CrawleeRuntime:
 
         if mode == "single":
             await progress("fetching_details", 35, metrics)
-            pages = await self._fetch_many([entrypoint], transport, browser_policy)
+            pages = await self._fetch_stage([entrypoint], transport, browser_policy, list_spec)
             if entrypoint not in pages:
                 raise SourceNetworkError("detail_fetch_incomplete")
             detail_pages = [(url, html, None) for url, html in pages.items()]
@@ -220,22 +232,17 @@ class CrawleeRuntime:
             stop_reason = "not_applicable"
         else:
             await progress("fetching_list", 15, metrics)
-            next_url: str | None = entrypoint
             detail_records: dict[str, dict[str, str]] = {}
-            seen_pages: set[str] = set()
-            seen_record_pages: set[tuple[str, ...]] = set()
             allowed_hosts = {str(host).lower() for host in gather_spec["sourceContext"]["allowedHosts"]}
             pagination = list_spec["pagination"]
             policy = collector.get("collectionPolicy") or {}
-            max_pages = min(
-                int(pagination.get("maxPages", 1)),
+            page_budget = min(
                 int(collect["budget"]["maxPages"]),
                 int(policy.get("maxPages", 1_000)),
                 1_000,
             )
             max_items = min(int(collect["budget"]["maxItems"]), int(policy.get("maxItems", 100_000)), 100_000)
             window_start = _as_date(run.get("windowStart"))
-            consecutive_older_pages = 0
             required_older_pages = int(policy.get("consecutiveOlderPages", 2))
             list_published_binding = gather_spec.get("contract", {}).get("fieldBindings", {}).get("listPublishedAt", "list.listPublishedAt")
             list_published_key = list_published_binding.split(".", 1)[1] if list_published_binding.startswith("list.") else ""
@@ -248,149 +255,192 @@ class CrawleeRuntime:
             prior = run.get('coverageProgressBefore')
             if not observed or not valid_progress(prior, run.get('ruleDigest'), policy.get('id')):
                 prior = None
-            logical_page = int(prior.get('pageIndex', 0)) if prior else 0
-            if prior:
-                next_url = prior['resumeUrl']
-                consecutive_older_pages = int(prior.get('olderPagesBefore', 0))
-                watermark_candidate = prior.get('watermark')
-            resume = prior
-            # Re-read the overlap in its current order. New head inserts can
-            # move its first row above the prior offset's date boundary.
-            oldest_before = None
-            seeking_anchor = prior.get('anchorUrl') if prior else None
-            retry_records = run.get('retryRecords')
+            initial_progress = prior
+            variants = list_spec.get("filterVariants") or [{}]
+            first_variant = prior.get("variantIndex", 0) if prior else 0
+            if not 0 <= first_variant < len(variants):
+                raise SourceNetworkError("coverage_order_unverified")
+            templated = "pagination" in list_spec.get("request", {})
+            retry_records = run.get("retryRecords")
+            stop_reason = "not_applicable"
             if retry_records is not None:
-                detail_records = {record['detailUrl']: record for record in retry_records[:max_items]}
-                next_url = None
-            stop_reason = "max_pages"
-            for page_index in range(max_pages):
-                if retry_records is not None:
-                    stop_reason = 'not_applicable'
-                    break
-                if not next_url or next_url in seen_pages:
-                    stop_reason = 'coverage_order_unverified' if observed and next_url in seen_pages else 'next_link_exhausted'
-                    break
-                if (urlsplit(next_url).hostname or "").lower() not in allowed_hosts:
-                    stop_reason = "cross_host_blocked"
-                    break
-                seen_pages.add(next_url)
-                fetched = await self._fetch_many([next_url], transport, browser_policy)
-                html = fetched.get(next_url)
-                if html is None:
-                    stop_reason = "empty_page"
-                    break
-                metrics["listPagesFetched"] += 1
-                evidence.write(f"list-{page_index + 1:03d}.html", html)
-                response_url = _network.get().final_urls.get(next_url, next_url)
-                adapter = adapter_for(response_url)
-                adapter.list_response_validator(response_url, html)
-                issue = adapter.list_issue(response_url, html)
-                discovered, discovered_next_url = ([], None) if issue else discover_records_from_spec(
-                    html, response_url, list_spec, retain_self_next=observed)
-                if not discovered and observed and (page_index == 0 or not adapter.verified_empty(response_url, html)):
-                    issue = issue or 'source_structure_mismatch'
-                if issue:
-                    # No detail requests or unpersisted continuation may follow
-                    # an access/structure response masquerading as an empty page.
-                    metrics['warningCount'] += 1
-                    return RunResult([], metrics, issue, f'{max(0.01, monotonic() - started):.1f}s',
-                                     coverage_progress=prior, coverage_complete=False)
-                if not discovered and page_index == 0:
-                    raise SourceNetworkError("source_structure_mismatch")
-                if pagination.get("type") == "page":
-                    if not discovered and pagination.get("stopWhenNoItems", True):
-                        next_url = None
-                        stop_reason = "next_link_exhausted"
-                    else:
-                        next_url = self._page_url(entrypoint, pagination, logical_page + 1)
-                else:
-                    next_url = discovered_next_url
-                page_url = response_url
-                processed = set(resume.get('processedUrls', [])) if resume else set()
-                if seeking_anchor:
-                    current_urls = {record['detailUrl'] for record in discovered}
-                    witnessed_tail = (resume.get('pageComplete') is True
-                                      and len(current_urls.intersection(resume.get('overlapUrls', []))) >= 2)
-                    if seeking_anchor in current_urls or witnessed_tail:
-                        seeking_anchor = None
-                    else:
-                        # Follow only verified adjacent pages within this run's
-                        # budget; do not claim progress until the old anchor is found.
-                        consecutive_older_pages = 0
-                        metrics['warningCount'] += 1
-                if observed and discovered:
-                    signature = tuple(record['detailUrl'] for record in discovered)
-                    issue = dates_descend(discovered, list_published_key, _as_date)
-                    if signature in seen_record_pages:
-                        issue = 'coverage_order_unverified'
-                    seen_record_pages.add(signature)
-                    if not issue and oldest_before and _as_date(discovered[0].get(list_published_key)) > _as_date(oldest_before):
-                        issue = 'coverage_order_unverified'
-                    if issue:
-                        stop_reason = issue
+                detail_records = {record["detailUrl"]: record for record in retry_records[:max_items]}
+            capped_variant = False
+            any_records = False
+            for variant_index in range(first_variant, len(variants) if retry_records is None else 0):
+                variant = variants[variant_index]
+                next_url = entrypoint
+                seen_pages: set[str] = set()
+                seen_record_pages: set[tuple[str, ...]] = set()
+                consecutive_older_pages = 0
+                max_pages = min(int(pagination.get("maxPages", 1)), page_budget - metrics["listPagesFetched"])
+                logical_page = int(prior.get('pageIndex', 0)) if prior else 0
+                if prior:
+                    next_url = prior['resumeUrl']
+                    consecutive_older_pages = int(prior.get('olderPagesBefore', 0))
+                    watermark_candidate = prior.get('watermark')
+                resume = prior
+                # Re-read the overlap in its current order. New head inserts can
+                # move its first row above the prior offset's date boundary.
+                oldest_before = None
+                seeking_anchor = prior.get('anchorUrl') if prior else None
+                stop_reason = "max_pages"
+                for page_index in range(max_pages):
+                    if not next_url or (not templated and next_url in seen_pages):
+                        stop_reason = 'coverage_order_unverified' if observed and next_url in seen_pages else 'next_link_exhausted'
                         break
-                older_before = consecutive_older_pages
-                anchor = resume.get('anchorUrl') if resume else None
-                page_is_strictly_older = bool(discovered) and window_enabled
-                for record in discovered:
-                    anchor = record['detailUrl']
-                    published_date = _as_date(record.get(list_published_key))
-                    if window_enabled and published_date is None:
-                        page_is_strictly_older = False
-                    elif window_enabled and published_date and published_date < window_start:
-                        metrics["recordsOutsideWindow"] += 1
-                        processed.add(record['detailUrl'])
-                        continue
-                    else:
-                        page_is_strictly_older = False
-                    if published_date and (watermark_candidate is None or published_date > _as_date(watermark_candidate)):
-                        watermark_candidate = published_date.isoformat()
-                    url = record["detailUrl"]
-                    if observed and url in processed:
-                        metrics['duplicateDetailUrls'] += 1
-                        continue
-                    if (urlsplit(url).hostname or "").lower() in allowed_hosts:
-                        if url in detail_records:
-                            metrics["duplicateDetailUrls"] += 1
+                    if (urlsplit(next_url).hostname or "").lower() not in allowed_hosts:
+                        stop_reason = "cross_host_blocked"
+                        break
+                    seen_pages.add(next_url)
+                    fetched = await self._fetch_stage([next_url], transport, browser_policy, list_spec,
+                                                      variant=variant, index=logical_page)
+                    html = fetched.get(next_url)
+                    if html is None:
+                        stop_reason = "empty_page"
+                        break
+                    metrics["listPagesFetched"] += 1
+                    evidence.write(f"list-{metrics['listPagesFetched']:03d}.html", html)
+                    response_url = _network.get().final_urls.get(next_url, next_url)
+                    adapter = adapter_for(response_url)
+                    adapter.list_response_validator(response_url, html)
+                    issue = adapter.list_issue(response_url, html)
+                    discovered, discovered_next_url = ([], None) if issue else discover_records_from_spec(
+                        html, response_url, list_spec, retain_self_next=observed)
+                    if not discovered and observed and (page_index == 0 or not adapter.verified_empty(response_url, html)):
+                        issue = issue or 'source_structure_mismatch'
+                    if issue:
+                        # No detail requests or unpersisted continuation may follow
+                        # an access/structure response masquerading as an empty page.
+                        metrics['warningCount'] += 1
+                        return RunResult([], metrics, issue, f'{max(0.01, monotonic() - started):.1f}s',
+                                         coverage_progress=initial_progress, coverage_complete=False)
+                    if discovered:
+                        any_records = True
+                    elif page_index == 0:
+                        if not variant or (not any_records and variant_index == len(variants) - 1):
+                            raise SourceNetworkError("source_structure_mismatch")
+                        stop_reason = "next_link_exhausted"
+                        break
+                    # POST continuation must replay the signed request at its original target,
+                    # even when a same-origin redirect delivered the response via GET.
+                    resume_url = next_url if list_spec.get("request", {}).get("method") == "POST" else response_url
+                    if pagination.get("type") == "page":
+                        if not discovered and pagination.get("stopWhenNoItems", True):
+                            next_url = None
+                            stop_reason = "next_link_exhausted"
                         else:
-                            detail_records[url] = record
-                        processed.add(url)
-                        anchor = url
-                    elif observed:
-                        raise SourceNetworkError('coverage_detail_host_outside_scope')
-                    if len(detail_records) >= max_items:
-                        stop_reason = "max_items"
+                            next_url = entrypoint if templated else self._page_url(entrypoint, pagination, logical_page + 1)
+                    else:
+                        next_url = discovered_next_url
+                    page_url = response_url
+                    processed = set(resume.get('processedUrls', [])) if resume else set()
+                    if seeking_anchor:
+                        current_urls = {record['detailUrl'] for record in discovered}
+                        witnessed_tail = (resume.get('pageComplete') is True
+                                          and len(current_urls.intersection(resume.get('overlapUrls', []))) >= 2)
+                        if seeking_anchor in current_urls or witnessed_tail:
+                            seeking_anchor = None
+                        else:
+                            # Follow only verified adjacent pages within this run's
+                            # budget; do not claim progress until the old anchor is found.
+                            consecutive_older_pages = 0
+                            metrics['warningCount'] += 1
+                    if observed and discovered:
+                        signature = tuple(record['detailUrl'] for record in discovered)
+                        issue = dates_descend(discovered, list_published_key, _as_date)
+                        if signature in seen_record_pages:
+                            issue = 'coverage_order_unverified'
+                        seen_record_pages.add(signature)
+                        if not issue and oldest_before and _as_date(discovered[0].get(list_published_key)) > _as_date(oldest_before):
+                            issue = 'coverage_order_unverified'
+                        if issue:
+                            stop_reason = issue
+                            break
+                    older_before = consecutive_older_pages
+                    anchor = resume.get('anchorUrl') if resume else None
+                    page_is_strictly_older = bool(discovered) and window_enabled
+                    for record in discovered:
+                        anchor = record['detailUrl']
+                        published_date = _as_date(record.get(list_published_key))
+                        if window_enabled and published_date is None:
+                            page_is_strictly_older = False
+                        elif window_enabled and published_date and published_date < window_start:
+                            metrics["recordsOutsideWindow"] += 1
+                            processed.add(record['detailUrl'])
+                            continue
+                        else:
+                            page_is_strictly_older = False
+                        if published_date and (watermark_candidate is None or published_date > _as_date(watermark_candidate)):
+                            watermark_candidate = published_date.isoformat()
+                        url = record["detailUrl"]
+                        if observed and url in processed:
+                            metrics['duplicateDetailUrls'] += 1
+                            continue
+                        if (urlsplit(url).hostname or "").lower() in allowed_hosts:
+                            if url in detail_records:
+                                metrics["duplicateDetailUrls"] += 1
+                            else:
+                                detail_records[url] = record
+                            processed.add(url)
+                            anchor = url
+                        elif observed:
+                            raise SourceNetworkError('coverage_detail_host_outside_scope')
+                        if len(detail_records) >= max_items:
+                            stop_reason = "max_items"
+                            break
+                    if observed:
+                        coverage_progress = progress_record(run, policy, url=resume_url, page_index=logical_page, anchor=anchor,
+                                                            processed=processed, older_before=older_before, watermark=watermark_candidate,
+                                                            oldest_before=oldest_before, page_complete=stop_reason != 'max_items',
+                                                            overlap_urls=[r['detailUrl'] for r in discovered[-3:]])
+                        if variant:
+                            coverage_progress["variantIndex"] = variant_index
+                    if not seeking_anchor:
+                        resume = None
+                    oldest_before = _as_date(discovered[-1].get(list_published_key)).isoformat() if observed and discovered else None
+                    logical_page += 1
+                    if stop_reason == "max_items":
+                        break
+                    consecutive_older_pages = consecutive_older_pages + 1 if page_is_strictly_older else 0
+                    if consecutive_older_pages >= required_older_pages:
+                        stop_reason = "checkpoint_reached" if run.get("executionMode") == "incremental" else "time_window_reached"
+                        break
+                    if not next_url:
+                        stop_reason = (
+                            "source_window_truncated"
+                            if observed
+                            and oldest_before
+                            and adapter_for(page_url).window_truncated(page_url, html, oldest_before, run["windowStart"])
+                            else "next_link_exhausted"
+                        )
                         break
                 if observed:
-                    coverage_progress = progress_record(run, policy, url=page_url, page_index=logical_page, anchor=anchor,
-                                                        processed=processed, older_before=older_before, watermark=watermark_candidate,
-                                                        oldest_before=oldest_before, page_complete=stop_reason != 'max_items',
-                                                        overlap_urls=[r['detailUrl'] for r in discovered[-3:]])
-                if not seeking_anchor:
-                    resume = None
-                oldest_before = _as_date(discovered[-1].get(list_published_key)).isoformat() if observed and discovered else None
-                logical_page += 1
-                if stop_reason == "max_items":
+                    if seeking_anchor:
+                        stop_reason = "coverage_order_unverified"
+                    coverage_complete = stop_reason in {"next_link_exhausted", "time_window_reached", "checkpoint_reached"}
+                    if coverage_complete or stop_reason not in {"max_items", "max_pages"}:
+                        coverage_progress = None
+                if variant_index == len(variants) - 1:
                     break
-                consecutive_older_pages = consecutive_older_pages + 1 if page_is_strictly_older else 0
-                if consecutive_older_pages >= required_older_pages:
-                    stop_reason = "checkpoint_reached" if run.get("executionMode") == "incremental" else "time_window_reached"
+                if stop_reason == "max_pages" and not observed:
+                    capped_variant = True
+                elif stop_reason not in {"next_link_exhausted", "time_window_reached", "checkpoint_reached"}:
                     break
-                if not next_url:
-                    stop_reason = (
-                        "source_window_truncated"
-                        if observed
-                        and oldest_before
-                        and adapter_for(page_url).window_truncated(page_url, html, oldest_before, run["windowStart"])
-                        else "next_link_exhausted"
-                    )
+                # An exhausted variant is not proof that the other filters were covered.
+                coverage_complete = False
+                prior = None
+                if metrics["listPagesFetched"] >= page_budget:
+                    stop_reason = "max_pages"
+                    if observed:
+                        coverage_progress = progress_record(
+                            run, policy, url=entrypoint, page_index=0, anchor=None, processed=set(),
+                            older_before=0, watermark=watermark_candidate, oldest_before=None,
+                        )
+                        coverage_progress["variantIndex"] = variant_index + 1
                     break
-            if observed:
-                if seeking_anchor:
-                    stop_reason = "coverage_order_unverified"
-                coverage_complete = stop_reason in {"next_link_exhausted", "time_window_reached", "checkpoint_reached"}
-                if coverage_complete or stop_reason not in {"max_items", "max_pages"}:
-                    coverage_progress = None
+            if capped_variant and stop_reason in {"next_link_exhausted", "time_window_reached", "checkpoint_reached"}:
+                stop_reason = "max_pages"
             detail_records = dict(list(detail_records.items())[:max_items])
             detail_urls = list(detail_records)
             metrics["detailUrlsDiscovered"] = len(detail_urls)
@@ -410,7 +460,7 @@ class CrawleeRuntime:
                 finally:
                     await resolver.close()
             else:
-                pages = await self._fetch_many(detail_urls, detail_transport, browser_policy)
+                pages = await self._fetch_stage(detail_urls, detail_transport, browser_policy, collect["detail"])
             detail_pages = [(url, pages[url], detail_records[url]) for url in detail_urls if url in pages]
             metrics["detailPagesFetched"] = len(detail_pages)
             missing_detail_pages = len(detail_urls) - len(detail_pages)
@@ -427,7 +477,8 @@ class CrawleeRuntime:
             item = make_item(collector, run, response_url, html, index, source_record=source_record)
             # Raw HTML cannot replace the resolver's JSON envelope and identity proof.
             if item["rejectionReason"] == TITLE_MISMATCH_REASON and not resolution:
-                recovered_page = (await self._fetch_many([url], transport, browser_policy)).get(url)
+                stage = collect.get("detail", list_spec)
+                recovered_page = (await self._fetch_stage([url], stage.get("transport", transport), browser_policy, stage)).get(url)
                 if recovered_page is not None:
                     response_url = _network.get().final_urls.get(url, url)
                     recovered_item = make_item(collector, run, response_url, recovered_page, index, source_record=source_record)

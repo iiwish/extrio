@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.21.0
+  version: 1.22.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -1227,6 +1227,75 @@ paths:
                 $ref: '#/components/schemas/CollectorDetail'
         default:
           $ref: '#/components/responses/PlatformError'
+  /intake-batches:
+    get:
+      operationId: listIntakeBatches
+      description: Administrator or engineer session. Newest batches first.
+      parameters:
+        - $ref: '#/components/parameters/NumberedPage'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Intake results with current exploration counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntakeBatchList'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    post:
+      operationId: createIntakeBatch
+      description: Administrator or engineer session. Queue initial exploration for each valid new source by default. Invalid entries are recorded individually.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IntakeBatchInput'}
+      responses:
+        '201':
+          description: Intake results with current exploration counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntakeBatchDetail'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /intake-batches/{batch_id}:
+    get:
+      operationId: getIntakeBatch
+      description: Administrator or engineer session. Items follow submission order.
+      parameters:
+        - name: batch_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: Intake results with current exploration counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntakeBatchDetail'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /intake-batches/{batch_id}/retry-failed:
+    post:
+      operationId: retryFailedIntakeItems
+      description: Administrator or engineer session. Requeue eligible failed entries whose source and collection are unchanged.
+      parameters:
+        - name: batch_id
+          in: path
+          required: true
+          schema: {type: string}
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false}
+      responses:
+        '200':
+          description: Intake results with current exploration counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IntakeBatchDetail'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /collectors/batch:
     post:
       operationId: batchCreateCollectors
@@ -3936,6 +4005,7 @@ components:
         - SOURCE_ALREADY_EXISTS
         - SOURCE_UNREACHABLE
         - COLLECTION_NOT_FOUND
+        - INTAKE_BATCH_NOT_FOUND
         - COLLECTION_CONFLICT
         - COLLECTION_HAS_SOURCES
         - COLLECTION_ARCHIVED
@@ -4952,6 +5022,14 @@ components:
       required: [listSelector, detailLinkSelector, pagination, fields]
       properties:
         accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
+        listRequest:
+          $ref: './gather-spec.schema.json#/$defs/listRequest'
+        detailRequest:
+          $ref: './gather-spec.schema.json#/$defs/detailRequest'
+        filterVariants:
+          anyOf:
+            - $ref: './gather-spec.schema.json#/$defs/filterVariants'
+            - type: 'null'
         listSelector:
           type: string
           pattern: '^(css|jsonpath):'
@@ -5023,6 +5101,89 @@ components:
           type: string
           maxLength: 1000
           description: Optional source-specific scope used during rule compilation.
+    IntakeBatchInput:
+      type: object
+      additionalProperties: false
+      required: [collectionName, intent, sources]
+      properties:
+        name: {type: string, minLength: 1, description: Defaults to the collection name.}
+        autoExplore: {type: boolean, default: true}
+        collectionId:
+          type: string
+          minLength: 1
+          description: Existing Collection identity to reuse. When present, the server uses its canonical name, intent, and version.
+        collectionName:
+          type: string
+          minLength: 1
+        intent:
+          type: string
+          minLength: 1
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: Each entry is validated independently. Invalid rows are returned as individual invalid outcomes.
+          items:
+            $ref: '#/components/schemas/CollectorSourceInput'
+    IntakeBatchCounts:
+      type: object
+      additionalProperties: false
+      required: [total, created, exploring, readyForReview, failed, duplicate, invalid]
+      properties:
+        total: {type: integer, minimum: 0}
+        created: {type: integer, minimum: 0}
+        exploring: {type: integer, minimum: 0}
+        readyForReview: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0}
+        duplicate: {type: integer, minimum: 0}
+        invalid: {type: integer, minimum: 0}
+    IntakeBatchItem:
+      type: object
+      additionalProperties: false
+      required: [id, sourceUrl, collectorId, status, aiRunId, errorMessage, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        sourceUrl: {type: string, description: Empty for unsafe invalid inputs.}
+        collectorId: {type: [string, 'null']}
+        status: {enum: [created, duplicate, invalid, exploring, ready_for_review, failed]}
+        aiRunId: {type: [string, 'null']}
+        errorMessage: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    IntakeBatch:
+      type: object
+      additionalProperties: false
+      required: [id, name, collectionId, createdBy, autoExplore, counts, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        collectionId: {type: [string, 'null']}
+        createdBy: {type: string}
+        autoExplore: {type: boolean}
+        counts: {$ref: '#/components/schemas/IntakeBatchCounts'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    IntakeBatchDetail:
+      type: object
+      additionalProperties: false
+      required: [id, name, collectionId, createdBy, autoExplore, counts, createdAt, updatedAt, items]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        collectionId: {type: [string, 'null']}
+        createdBy: {type: string}
+        autoExplore: {type: boolean}
+        counts: {$ref: '#/components/schemas/IntakeBatchCounts'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        items: {type: array, items: {$ref: '#/components/schemas/IntakeBatchItem'}}
+    IntakeBatchList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/IntakeBatch'}}
+        pagination: {$ref: '#/components/schemas/NumberedPagination'}
     CreateCollectorsInput:
       type: object
       additionalProperties: false
@@ -5256,6 +5417,7 @@ components:
         windowStart: {type: string, format: date}
         resumeUrl: {type: string}
         pageIndex: {type: integer, minimum: 0}
+        variantIndex: {type: integer, minimum: 0, maximum: 9}
         anchorUrl: {type: [string, 'null']}
         processedUrls: {type: array, items: {type: string}}
         pageComplete: {type: boolean}

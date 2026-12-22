@@ -64,6 +64,10 @@ def source_server(monkeypatch):
                 status = 503 if hits.count("/transient") == 1 else 200
                 filename = "single.html"
             body = (FIXTURES / filename).read_text() if filename else "<html><body></body></html>"
+            if path == "/filters":
+                body = """<button id="region" onclick="document.querySelector('#apply').disabled=false">Region</button>
+                <button id="apply" disabled onclick="document.querySelector('ul').className='notice-list'">Apply</button>
+                <ul><li><a class="notice-title" href="/single">A</a><time datetime="2026-08-30"></time></li></ul>"""
             if path == "/nested/list":
                 body = body.replace('href="/single"', 'href="single"')
             if path == "/nested/single":
@@ -316,7 +320,8 @@ async def test_unsupported_auth_or_method_is_rejected_before_network(change, sou
         "candidate": {"gatherSpec": spec},
         "collectionVersion": "v1",
     }
-    with pytest.raises(SourceNetworkError, match="anonymous_get_only"):
+    reason = "anonymous_get_only" if change == "access_profile" else "invalid_source_request"
+    with pytest.raises(SourceNetworkError, match=reason):
         await CrawleeRuntime(tmp_path).run(collector, {"id": "run_sample", "ruleVersion": "rule_1"}, progress)
     assert hits == []
 
@@ -365,3 +370,15 @@ async def test_frozen_request_limits_and_permanent_failures(path, policy, reason
     with pytest.raises(SourceNetworkError, match=reason):
         await CrawleeRuntime(tmp_path).run(collector, {"id": "run_sample", "ruleVersion": "rule_1"}, progress)
     assert hits.count(path) <= 1
+
+
+async def test_browser_filter_clicks_remain_guarded(source_server, tmp_path):
+    origin, hits = source_server
+    spec = runtime_spec(origin + "/filters", mode="list_detail")
+    spec["sourceContext"].update(transport="browser", browserPolicy={"postLoadDelayMs": 10})
+    spec["collect"]["list"]["filterVariants"] = [{"id": "a", "label": "A", "clickSelectors": ["#region", "#apply"]}]
+    spec["collect"]["detail"]["transport"] = "http"
+    source = {"id": "collector_filter", "name": "Filter", "sourceHost": "127.0.0.1", "collectionVersion": "v1",
+              "sourceUrl": origin + "/filters", "candidate": {"gatherSpec": spec}}
+    result = await CrawleeRuntime(tmp_path).run(source, {"id": "run_filter", "ruleVersion": "v1"}, progress)
+    assert result.items[0]["decision"] == "accepted" and "/single" in hits

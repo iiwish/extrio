@@ -16,8 +16,9 @@ import pytest
 from psycopg import sql
 
 from extrio.auth import verify_password
+from extrio.contracts import ContractBundle
 from extrio.credentials import CredentialCipher
-from extrio.integrity import verify_attestation_signature
+from extrio.integrity import verify_attestation_signature, verify_rule_attestation
 from extrio.store import Store
 
 BASELINE = "86ebcc4b570f8b5b5acf3f1c6ba0f70ac7ed42f7"
@@ -252,6 +253,20 @@ def test_baseline_upgrade_preserves_history_and_matching_release_rollback(baseli
                 assert (target / path.relative_to(backup)).read_bytes() == path.read_bytes()
 
 
+def verify_published_get_rules(upgraded, snapshot):
+    contracts = ContractBundle(ROOT / "docs/contracts")
+    assert snapshot["attestations"]
+    for attestation in snapshot["attestations"]:
+        rule = upgraded.get_rule_version(attestation["ruleVersionId"])
+        spec = rule["gatherSpec"]
+        assert spec["collect"]["list"]["request"]["method"] == "GET"
+        checked = verify_rule_attestation(
+            spec=spec, attestation=attestation, signing_key=upgraded.get_signing_key(attestation["keyId"]),
+            contracts=contracts, expected_rule_version_id=rule["id"], expected_tenant_id=rule["tenantId"],
+        )
+        assert checked["ruleDigest"] == rule["ruleDigest"]
+
+
 def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databases, tmp_path):
     source_url, target_url = databases
     source, target = tmp_path / "alpha-source", tmp_path / "alpha-rollback"
@@ -279,7 +294,7 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
     for key in ("rules", "attestations", "versions", "boundCollector", "deliveries", "user", "session"):
         assert after[key] == before[key], key
     assert after["collector"]["activeRuleVersion"] == before["collector"]["activeRuleVersion"]
-    assert after["migrations"][-11:] == [
+    assert after["migrations"][-12:] == [
         "011_delivery_sink_version_identity", "012_auth_login_attempts", "013_runtime_backfills",
         "014_bounded_recovery",
         "015_agent_tokens",
@@ -289,6 +304,7 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
         "019_access_profiles",
         "020_items_hot_columns_and_entity_current",
         "021_network_controls",
+        "022_intake_batches",
     ]
     upgraded = Store(source / "database.db", database_url=source_url)
     for original in before["rules"]:
@@ -296,8 +312,7 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
     for original in before["items"]:
         actual = next(item for item in after["items"] if item["id"] == original["id"])
         assert all(actual.get(key) == value for key, value in original.items())
-    for attestation in before["attestations"]:
-        verify_attestation_signature(attestation, upgraded.get_signing_key(attestation["keyId"])["publicKeyPem"])
+    verify_published_get_rules(upgraded, before)
     sink = upgraded.list_sinks_for_collector(before["collector"]["id"])[0]
     assert upgraded.get_sink(sink["id"], cipher=CredentialCipher(source / "keys/credential.key"))["secret"] == "release-fixture-secret"
     assert upgraded.verify_audit_chain(before["rules"][0]["tenantId"])
@@ -343,16 +358,16 @@ def test_published_rc_upgrade_and_matching_rc_full_backup_rollback(rc_release, d
     after = json.loads(after_file.read_text())
     assert after['migrations'] == [
         *before['migrations'], '014_bounded_recovery', '015_agent_tokens', '016_agent_proposals', '017_storage_sinks',
-        '018_agent_token_governance', '019_access_profiles', '020_items_hot_columns_and_entity_current', '021_network_controls'
+        '018_agent_token_governance', '019_access_profiles', '020_items_hot_columns_and_entity_current', '021_network_controls',
+        '022_intake_batches'
     ]
     assert after['migrationRecords'][:len(before['migrationRecords'])] == before['migrationRecords']
-    assert after['migrationRecords'][-1]['id'] == '021_network_controls'
+    assert after['migrationRecords'][-1]['id'] == '022_intake_batches'
     assert {k: v for k, v in after.items() if k not in {'migrations', 'migrationRecords'}} == {
         k: v for k, v in before.items() if k not in {'migrations', 'migrationRecords'}}
     upgraded = Store(source / "database.db", database_url=source_url)
     assert verify_password("Release-fixture-123!", upgraded.get_auth_credentials("release-admin")["passwordHash"])
-    for attestation in before["attestations"]:
-        verify_attestation_signature(attestation, upgraded.get_signing_key(attestation["keyId"])["publicKeyPem"])
+    verify_published_get_rules(upgraded, before)
     sink = before["sinks"][0]
     assert upgraded.get_sink(sink["id"], cipher=CredentialCipher(source / "keys/credential.key"))["secret"] == "release-fixture-secret"
     assert upgraded.verify_audit_chain(before["rules"][0]["tenantId"])

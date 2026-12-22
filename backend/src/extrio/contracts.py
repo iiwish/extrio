@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+
+from extrio.source_requests import validate_requests
 
 
 class SemanticContractError(ValueError):
@@ -64,6 +66,10 @@ class ContractBundle:
 
     def validate_gather_spec(self, spec: dict[str, Any]) -> None:
         self._gather_validator.validate(spec)
+        try:
+            validate_requests(spec)
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("invalid_source_request") from exc
 
     def validate_rule_attestation(self, attestation: dict[str, Any]) -> None:
         self._rule_attestation_validator.validate(attestation)

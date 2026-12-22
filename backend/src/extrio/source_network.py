@@ -24,6 +24,7 @@ from socksio.exceptions import SOCKSError
 from extrio.access_profiles import CredentialProvider, origin
 from extrio.egress import Egress, origin_context, tunnel_context
 from extrio.network_controls import NetworkError, address_blocked
+from extrio.source_requests import SAFE_HEADERS, Post
 
 # HTTPX and httpcore can log URLs, reason phrases and raw echoed response
 # headers before application code sees a response. Limit suppression to this task.
@@ -324,7 +325,8 @@ class SourceNetwork:
         return original.copy_with(host=addresses[0], fragment=None), original.netloc.decode(), host
 
     async def fetch(
-        self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False, robots: bool = False, anonymous: bool = False
+        self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False, robots: bool = False, anonymous: bool = False,
+        post: Post | None = None,
     ) -> SourceResponse:
         remaining = self.budget.max_seconds - (monotonic() - self.started)
         if remaining <= 0:
@@ -333,7 +335,7 @@ class SourceNetwork:
             async with asyncio.timeout(remaining):
                 async with self.slots:
                     result = await self._fetch(
-                        url, follow_redirects=follow_redirects, respect_robots=respect_robots, robots=robots, anonymous=anonymous
+                        url, follow_redirects=follow_redirects, respect_robots=respect_robots, robots=robots, anonymous=anonymous, post=post
                     )
                 self.final_urls[url] = result.url
                 return result
@@ -345,8 +347,11 @@ class SourceNetwork:
             raise SourceNetworkError("source_connection_failed") from exc
 
     async def _fetch(
-        self, url: str, *, follow_redirects: bool, respect_robots: bool = False, robots: bool = False, anonymous: bool = False
+        self, url: str, *, follow_redirects: bool, respect_robots: bool = False, robots: bool = False, anonymous: bool = False,
+        post: Post | None = None,
     ) -> SourceResponse:
+        if post and (robots or anonymous):
+            raise SourceNetworkError("invalid_source_request")
         trusted_chain = not (robots or anonymous)
         for _hop in range(self.max_redirects + 1):
             if self.rate_limit_response is not None:
@@ -354,7 +359,7 @@ class SourceNetwork:
             if respect_robots:
                 await self.check_robots(url, within_slot=True)
             pinned_url, host_header, tls_name = await self.target(url)
-            result = await self._hop(url, pinned_url, host_header, tls_name, trusted_chain, robots)
+            result = await self._hop(url, pinned_url, host_header, tls_name, trusted_chain, robots, post)
             if result.status not in {301, 302, 303, 307, 308}:
                 result.trusted_chain = trusted_chain
                 return result
@@ -376,10 +381,15 @@ class SourceNetwork:
                 result.trusted_chain = trusted_chain
                 result.headers["location"] = next_url
                 return result
+            if post:
+                if not trusted_chain:
+                    raise SourceNetworkError("post_cross_origin_redirect")
+                if result.status in {301, 302, 303}:
+                    post = None
             url = next_url
         raise SourceNetworkError("redirect_limit_exceeded")
 
-    async def _hop(self, url, pinned_url, host_header, tls_name, trusted_chain, robots):
+    async def _hop(self, url, pinned_url, host_header, tls_name, trusted_chain, robots, post):
         route = self.egress
         candidates = [None]
         if route and route.nodes:
@@ -395,13 +405,17 @@ class SourceNetwork:
                 if self.credentials:
                     await self.credentials.check_hop()
                 if trusted_chain and (not self.credentials or self.credentials.shape.matches(url)):
-                    headers = {k: v for k, v in self.static_headers.items() if k.lower() in {"accept", "accept-language"}}
+                    headers = {k: v for k, v in self.static_headers.items() if k.lower() in SAFE_HEADERS}
                     if self.credentials:
-                        headers.update(self.credentials.headers(url))
-                token = _private_hop.set(bool(self.credentials or node))
+                        injected = self.credentials.headers(url)
+                        reserved = {name.lower().replace("_", "-") for name in injected}
+                        if reserved.intersection({k.lower() for k in headers}) or (post and "content-type" in reserved):
+                            raise SourceNetworkError("reserved_credential_header")
+                        headers.update(injected)
+                token = _private_hop.set(bool(self.credentials or node or post or headers or urlsplit(url).query))
                 try:
                     async with asyncio.timeout(self.request_timeout):
-                        result = await self._request(url, pinned_url, host_header, tls_name, headers, robots, node)
+                        result = await self._request(url, pinned_url, host_header, tls_name, headers, robots, node, post)
                 except TimeoutError:
                     raise SourceNetworkError("source_request_timed_out") from None
                 except (httpx.ProxyError, httpx.ConnectTimeout, httpx.ConnectError, SOCKSError) as exc:
@@ -445,10 +459,12 @@ class SourceNetwork:
                 return result
         raise SourceNetworkError("proxy_transport_failed")
 
-    async def _request(self, url, pinned_url, host_header, tls_name, headers, robots, node):
+    async def _request(self, url, pinned_url, host_header, tls_name, headers, robots, node, post):
         peer = (tls_name, pinned_url.port)
         compatibility = pinned_url.scheme == "https" and peer in self._tls_compatibility
         options = dict(headers=headers, robots=robots, node=node)
+        if post:
+            options["post"] = post
         try:
             return await self._request_once(url, pinned_url, host_header, tls_name, compatibility=compatibility, **options)
         except httpx.ConnectError as exc:
@@ -486,7 +502,7 @@ class SourceNetwork:
                 )
             return self.clients[key]
 
-    async def _request_once(self, url, pinned_url, host_header, tls_name, *, headers, robots, node, compatibility):
+    async def _request_once(self, url, pinned_url, host_header, tls_name, *, headers, robots, node, compatibility, post=None):
         if self.rate_limit_response is not None:
             raise SourceNetworkError("source_rate_limited")
         if self.budget.max_requests is not None and self.requests_used >= self.budget.max_requests:
@@ -495,9 +511,12 @@ class SourceNetwork:
         client = await self._client(node, tls_name, compatibility)
         # send(Request) bypasses the client's cookie jar on every request.
         sni = node["host"] if node and node["scheme"] == "https" else tls_name
+        if post:
+            headers = {**headers, "Content-Type": post.content_type}
         request = httpx.Request(
-            "GET",
+            "POST" if post else "GET",
             pinned_url,
+            content=post.content if post else None,
             headers={**headers, "Host": host_header, "User-Agent": "Extrio/1.0", "Accept-Encoding": "identity"},
             extensions={"sni_hostname": sni},
         )

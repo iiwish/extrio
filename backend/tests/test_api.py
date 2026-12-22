@@ -527,6 +527,15 @@ def test_direct_rule_edit_creates_new_candidate_without_mutating_published_rule(
             }
             if first_page_only:
                 body['pagination'] = {'type': 'none'}
+                body["listRequest"] = {"method": "POST", "contentType": "application/json", "body": {"category": "notice"}}
+                body["detailRequest"] = {"queryParams": {"view": "full"}}
+                body["filterVariants"] = [{"id": "one", "label": "一", "body": {"region": 1}}]
+                invalid = client.patch(
+                    f"/api/v1/collectors/{collector['id']}/candidate-rule",
+                    headers={"Idempotency-Key": "edit-candidate-bad-header"},
+                    json={**body, "listRequest": {"headers": {"Cookie": "private-canary"}}},
+                )
+                assert invalid.status_code == 422 and "private-canary" not in invalid.text
             edited = client.patch(
                 f"/api/v1/collectors/{collector['id']}/candidate-rule",
                 headers={"Idempotency-Key": "edit-candidate-rule-0001"},
@@ -541,6 +550,11 @@ def test_direct_rule_edit_creates_new_candidate_without_mutating_published_rule(
             assert updated["candidate"]["gatherSpec"]["collect"]["list"]["itemsSelector"] == body["listSelector"]
             assert updated["candidate"]["gatherSpec"]["collect"]["list"]["fields"]["listTitle"]["selector"] == "css:a.notice-title::text"
             assert updated["candidate"]["gatherSpec"]["compiler"]["overrideRefs"]
+            if first_page_only:
+                stages = updated["candidate"]["gatherSpec"]["collect"]
+                assert stages["list"]["request"] == body["listRequest"]
+                assert stages["detail"]["request"] == body["detailRequest"]
+                assert stages["list"]["filterVariants"] == body["filterVariants"]
             app_module.contracts.validate_gather_spec(updated["candidate"]["gatherSpec"])
             if include_list_outputs:
                 samples = {field['key']: field['sample'] for field in updated['candidate']['fields']}
@@ -619,7 +633,7 @@ def test_openapi_external_gather_schema_is_served() -> None:
     with TestClient(app_module.app) as client:
         openapi = client.get("/openapi.json")
         schema = client.get("/gather-spec.schema.json")
-        assert app_module.app.version == openapi.json()["info"]["version"] == "1.21.0"
+        assert app_module.app.version == openapi.json()["info"]["version"] == "1.22.0"
         assert openapi.json()["x-contract-id"] == "extrio.control-plane.v1"
         assert schema.json()["$id"] == "https://schemas.extrio.dev/gather-spec.v1.schema.json"
 

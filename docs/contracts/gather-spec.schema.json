@@ -427,39 +427,88 @@
     },
     "headers": {
       "type": "object",
-      "maxProperties": 32,
+      "maxProperties": 4,
       "propertyNames": {
-        "type": "string",
-        "pattern": "^[Aa][Cc][Cc][Ee][Pp][Tt](-[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee])?$"
+        "pattern": "^([Aa][Cc][Cc][Ee][Pp][Tt](-[Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee])?|[Xx]-[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Ee][Dd]-[Ww][Ii][Tt][Hh]|[Rr][Ee][Ff][Ee][Rr][Ee][Rr])$"
       },
-      "additionalProperties": {"type": "string", "maxLength": 4096}
+      "additionalProperties": {"type": "string", "pattern": "^[ -~]+$", "maxLength": 4096}
     },
-    "query": {
+    "queryParams": {
+      "description": "Public retrieval parameters only. Maximum 8192 encoded bytes after overrides.",
       "type": "object",
       "maxProperties": 64,
-      "additionalProperties": {"type": "string", "maxLength": 4096}
+      "propertyNames": {"minLength": 1, "maxLength": 128},
+      "additionalProperties": {"type": ["string", "number", "boolean"], "maxLength": 8192}
+    },
+    "requestBody": {
+      "description": "Public search criteria only. Maximum 65536 serialized bytes. Forms use scalar values and up to 64 fields. JSON depth at most 8.",
+      "type": "object",
+      "maxProperties": 128,
+      "additionalProperties": true
+    },
+    "requestPagination": {
+      "description": "Requires list pagination type page. Overrides its parameter, start and step from page one. Defaults to body for POST, query for GET.",
+      "type": "object",
+      "additionalProperties": false,
+      "dependentRequired": {"pageSizeParam": ["pageSize"], "pageSize": ["pageSizeParam"]},
+      "properties": {
+        "location": {"enum": ["query", "body"]},
+        "pageParam": {"type": "string", "minLength": 1, "maxLength": 128},
+        "pageSizeParam": {"type": "string", "minLength": 1, "maxLength": 128},
+        "pageSize": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "startPage": {"type": "integer", "minimum": 0, "maximum": 2147483648},
+        "step": {"type": "integer", "minimum": 1, "maximum": 100000}
+      }
+    },
+    "filterVariants": {
+      "description": "Ordered list_detail filters with unique IDs. Shallow overrides precede pagination. Browser clicks use CSS selectors and GET-only intercepted traffic.",
+      "type": "array", "minItems": 1, "maxItems": 10,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "label"],
+        "anyOf": [{"required": ["queryParams"]}, {"required": ["body"]}, {"required": ["clickSelectors"]}],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "label": {"type": "string", "minLength": 1, "maxLength": 128},
+          "queryParams": {"$ref": "#/$defs/queryParams"},
+          "body": {"$ref": "#/$defs/requestBody"},
+          "clickSelectors": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "minLength": 1, "maxLength": 256}}
+        }
+      }
+    },
+    "requestMethod": {
+      "if": {"required": ["method"], "properties": {"method": {"const": "POST"}}},
+      "then": {"required": ["contentType", "body"]},
+      "else": {"not": {"anyOf": [{"required": ["contentType"]}, {"required": ["body"]}]}}
     },
     "listRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["entrypointIndex", "method", "headers", "query"],
+      "allOf": [{"$ref": "#/$defs/requestMethod"}],
       "properties": {
         "entrypointIndex": {"type": "integer", "minimum": 0, "maximum": 31},
-        "method": {"enum": ["GET", "POST"]},
+        "query": {"type": "object", "maxProperties": 0},
+        "pagination": {"$ref": "#/$defs/requestPagination"},
+        "bodyTemplate": {"const": "", "deprecated": true},
+        "method": {"enum": ["GET", "POST"], "default": "GET"},
         "headers": {"$ref": "#/$defs/headers"},
-        "query": {"$ref": "#/$defs/query"},
-        "bodyTemplate": {"type": "string", "maxLength": 65536}
+        "queryParams": {"$ref": "#/$defs/queryParams"},
+        "contentType": {"enum": ["application/json", "application/x-www-form-urlencoded"]},
+        "body": {"$ref": "#/$defs/requestBody"}
       }
     },
     "detailRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["urlTemplate", "method", "headers"],
+      "allOf": [{"$ref": "#/$defs/requestMethod"}],
       "properties": {
         "urlTemplate": {"type": "string", "minLength": 1, "maxLength": 8192},
-        "method": {"enum": ["GET", "POST"]},
+        "bodyTemplate": {"const": "", "deprecated": true},
+        "method": {"enum": ["GET", "POST"], "default": "GET"},
         "headers": {"$ref": "#/$defs/headers"},
-        "bodyTemplate": {"type": "string", "maxLength": 65536}
+        "queryParams": {"$ref": "#/$defs/queryParams"},
+        "contentType": {"enum": ["application/json", "application/x-www-form-urlencoded"]},
+        "body": {"$ref": "#/$defs/requestBody"}
       }
     },
     "transform": {
@@ -638,6 +687,7 @@
       "required": ["request", "responseType", "itemsSelector", "fields", "pagination"],
       "properties": {
         "request": {"$ref": "#/$defs/listRequest"},
+        "filterVariants": {"$ref": "#/$defs/filterVariants"},
         "responseType": {"enum": ["html", "json"]},
         "itemsSelector": {
           "type": "string",

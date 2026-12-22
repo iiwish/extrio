@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Header, Request, Response
+from jsonschema import ValidationError
 
 from extrio import access_profiles as profiles
 from extrio import network_controls as network
@@ -151,7 +152,8 @@ def update_candidate_rule(
         request,
         raw_body,
         required={"listSelector", "detailLinkSelector", "pagination", "fields"},
-        optional={"listFields", "listDateSelector", "officialResolutionVersion", "accessProfileRef"},
+        optional={"listFields", "listDateSelector", "officialResolutionVersion", "accessProfileRef",
+                  "listRequest", "detailRequest", "filterVariants"},
     )
     if error:
         return error
@@ -286,7 +288,21 @@ def update_candidate_rule(
         if spec_pagination["type"] == "page":
             spec_pagination["location"] = "query"
         spec["collect"]["list"]["pagination"] = spec_pagination
-        spec["collect"]["budget"]["maxPages"] = pagination.get("maxPages", 1)
+        for stage in ("list", "detail"):
+            key = stage + "Request"
+            if key in body:
+                if stage not in spec["collect"] or not isinstance(body[key], dict):
+                    return platform_error(request, "VALIDATION_FAILED", "请求配置与采集阶段不一致", 422, pointer="/" + key)
+                spec["collect"][stage]["request"] = body[key]
+        if "filterVariants" in body:
+            if body["filterVariants"] is None:
+                spec["collect"]["list"].pop("filterVariants", None)
+            elif isinstance(body["filterVariants"], list):
+                spec["collect"]["list"]["filterVariants"] = body["filterVariants"]
+            else:
+                return platform_error(request, "VALIDATION_FAILED", "筛选配置无效", 422, pointer="/filterVariants")
+        filters = spec["collect"]["list"].get("filterVariants", [{}])
+        spec["collect"]["budget"]["maxPages"] = min(100000, pagination.get("maxPages", 1) * len(filters))
         if mode == "list_detail":
             spec["collect"]["list"]["fields"]["detailUrl"]["selector"] = detail_link_selector
         bindings = spec.get("contract", {}).get("fieldBindings", {})
@@ -306,17 +322,14 @@ def update_candidate_rule(
             if mode == "list_detail" and stage == "list" and list_field_inputs is not None and list_selectors.get(field_key) != selector:
                 return platform_error(request, "VALIDATION_FAILED", "输出字段与列表字段的 selector 不一致", 422, pointer="/fields")
             stage_fields[field_key]["selector"] = selector
-        override = {
-            "overrideId": stable_id("override", uuid.uuid4().hex),
-            "digest": digest_value(body),
-        }
-        spec["compiler"]["overrideRefs"] = [*spec["compiler"].get("overrideRefs", []), override]
-        spec["compiler"]["compiledAt"] = datetime.now().astimezone().isoformat()
-        spec["integrity"]["ruleDigest"] = calculate_rule_digest(spec)
         try:
+            override = {"overrideId": stable_id("override", uuid.uuid4().hex), "digest": digest_value(body)}
+            spec["compiler"]["overrideRefs"] = [*spec["compiler"].get("overrideRefs", []), override]
+            spec["compiler"]["compiledAt"] = datetime.now().astimezone().isoformat()
+            spec["integrity"]["ruleDigest"] = calculate_rule_digest(spec)
             deps.services.contracts.validate_gather_spec(spec)
-        except Exception as exc:  # noqa: BLE001
-            return platform_error(request, "VALIDATION_FAILED", f"候选 GatherSpec 校验失败：{exc}", 422, pointer="/candidateRule")
+        except (ValidationError, IntegrityError):
+            return platform_error(request, "VALIDATION_FAILED", "候选 GatherSpec 校验失败", 422, pointer="/candidateRule")
 
         candidate.update(
             id=stable_id("candidate", uuid.uuid4().hex),
@@ -350,6 +363,48 @@ def update_candidate_rule(
         return collector
 
 
+class ActiveExploration(Exception):
+    pass
+
+
+def enqueue_exploration(db, collector, request, guidance=None):
+    collector_id = collector["id"]
+    profiles.require_ai_access(db, collector)
+    require_active(collector)
+    if collector["activeOperationId"]:
+        active = db.get_operation(collector["activeOperationId"])
+        if active and active["status"] not in TERMINAL:
+            raise ActiveExploration
+    network.plan(db, collector_id, bool(profiles.collector_ref(collector)), db.conn)
+    ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
+    trigger = "regeneration" if collector.get("activeRuleVersion") or collector.get("candidate") else "initial_generation"
+    return db.create_async_command(
+        kind="explore",
+        audit=request_audit(request),
+        collector_id=collector_id,
+        expected_source_digest=source_execution_digest(collector),
+        resource_type="collector",
+        resource_id=collector_id,
+        job_payload={
+            "collectorId": collector_id,
+            "previousStatus": collector["status"],
+            "aiRunId": ai_run_id,
+            "guidance": guidance,
+        },
+        collector_changes={"status": "exploring", "updatedAt": utc_now()},
+        ai_run={
+            "id": ai_run_id,
+            "collectorId": collector_id,
+            "collectorName": collector["name"],
+            "sourceUrl": collector["sourceUrl"],
+            "kind": "rule_generation",
+            "trigger": trigger,
+            "initiatedBy": request.state.auth_user["id"] if request.state.auth_user else "system",
+            "guidance": guidance,
+        },
+    )
+
+
 @router.post("/api/v1/collectors/{collector_id}/explorations", status_code=202)
 def start_exploration(
     collector_id: str,
@@ -381,40 +436,10 @@ def start_exploration(
         collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-        profiles.require_ai_access(db, collector)
-        require_active(collector)
-        if collector["activeOperationId"]:
-            active = db.get_operation(collector["activeOperationId"])
-            if active and active["status"] not in TERMINAL:
-                return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
-        network.plan(db, collector_id, bool(profiles.collector_ref(collector)), db.conn)
-        ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
-        trigger = "regeneration" if collector.get("activeRuleVersion") or collector.get("candidate") else "initial_generation"
-        operation = db.create_async_command(
-            kind="explore",
-            audit=request_audit(request),
-            collector_id=collector_id,
-            expected_source_digest=source_execution_digest(collector),
-            resource_type="collector",
-            resource_id=collector_id,
-            job_payload={
-                "collectorId": collector_id,
-                "previousStatus": collector["status"],
-                "aiRunId": ai_run_id,
-                "guidance": guidance,
-            },
-            collector_changes={"status": "exploring", "updatedAt": utc_now()},
-            ai_run={
-                "id": ai_run_id,
-                "collectorId": collector_id,
-                "collectorName": collector["name"],
-                "sourceUrl": collector["sourceUrl"],
-                "kind": "rule_generation",
-                "trigger": trigger,
-                "initiatedBy": request.state.auth_user["id"] if request.state.auth_user else "system",
-                "guidance": guidance,
-            },
-        )
+        try:
+            operation = enqueue_exploration(db, collector, request, guidance)
+        except ActiveExploration:
+            return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
         response.headers["Location"] = operation["statusUrl"]
         db.record(scope, idempotency_key, replay_body, 202, operation)
         return operation

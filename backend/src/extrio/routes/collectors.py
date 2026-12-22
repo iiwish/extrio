@@ -18,6 +18,7 @@ from extrio.collector_lifecycle import (
     require_active,
 )
 from extrio.routes import dependencies as deps
+from extrio.routes import intake
 from extrio.routes.common import (
     COLLECTION_ERRORS,
     RequestBody,
@@ -41,6 +42,7 @@ from extrio.store import (
 from extrio.workspace_pagination import collector_page, with_delivery_summary
 
 router = APIRouter()
+router.include_router(intake.router)
 
 
 @router.get("/api/v1/collectors/{collector_id}/lifecycle")
@@ -360,18 +362,33 @@ def create_collector(
 
 @router.post("/api/v1/collectors/batch")
 def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+    return _import_sources(request, raw_body, idempotency_key, intake_batch=False)
+
+
+@router.post("/api/v1/intake-batches", status_code=201)
+def create_intake_batch(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+    return _import_sources(request, raw_body, idempotency_key, intake_batch=True)
+
+
+def _import_sources(request, raw_body, idempotency_key, *, intake_batch):
     if error := require_idempotency(request, idempotency_key):
         return error
     body, body_error = read_contract_body(
         request,
         raw_body,
         required={"collectionName", "intent", "sources"},
-        optional={"collectionId"},
+        optional={"collectionId", "autoExplore", "name"} if intake_batch else {"collectionId"},
     )
     if body_error:
         return body_error
-    scope = "POST:/collectors/batch"
-    with deps.services.store.command() as db:
+    if intake_batch:
+        if not isinstance(body.get("autoExplore", True), bool) or any(
+            not isinstance(body[key], str) or not body[key].strip() or "\x00" in body[key]
+            for key in ("collectionId", "collectionName", "name", "intent") if key in body
+        ):
+            return platform_error(request, "VALIDATION_FAILED", "导入批次参数无效", 422)
+    scope = "POST:/intake-batches" if intake_batch else "POST:/collectors/batch"
+    with deps.services.store.command(source_work=intake_batch) as db:
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         sources = body.get("sources") or []
@@ -390,6 +407,8 @@ def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency
             if isinstance(raw, dict):
                 url = str(raw.get("entryUrl", "")).strip()
                 try:
+                    if intake_batch and not intake.public_entry(url):
+                        raise SourceUrlError("INVALID_URL", "请使用不含凭据的公开列表网址")
                     entries[url] = normalize_source_url(
                         url, allow_http_localhost=deps.services.settings.allow_http_localhost, allow_http_public=allow_http_public
                     )
@@ -421,6 +440,8 @@ def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency
                 allowed_fields = {"entryUrl", "mode", "name", "scopeHint"}
                 if not isinstance(raw, dict) or set(raw) - allowed_fields:
                     raise SourceUrlError("VALIDATION_FAILED", "采集入口字段与 API 合同不一致")
+                if intake_batch and any(not isinstance(value, str) or "\x00" in value for value in raw.values()):
+                    raise SourceUrlError("VALIDATION_FAILED", "采集入口字段必须为字符串")
                 mode = str(source_input.get("mode", "exact") or "exact").strip().lower()
                 if mode != "exact":
                     pointer = f"/sources/{index}/mode"
@@ -488,5 +509,9 @@ def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency
             "rejectedCount": len(results) - created,
             "results": results,
         }
+        if intake_batch:
+            value = intake.save_intake(db, request, body, value)
+            db.record(scope, idempotency_key, body, 201, value)
+            return value
         db.record(scope, idempotency_key, body, 200, value)
         return value

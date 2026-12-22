@@ -37,10 +37,10 @@ class SourceHttpClient(HttpClient):
         super().__init__(persist_cookies_per_session=False)
         self.network = network
 
-    async def crawl(self, request, *, statistics=None, **_kwargs):
+    async def crawl(self, request, *, statistics=None, post=None, **_kwargs):
         try:
             await self.network.check_robots(request.url)
-            response = (await self.network.fetch(request.url, respect_robots=True)).require_success()
+            response = (await self.network.fetch(request.url, respect_robots=True, post=post)).require_success()
         except SourceNetworkError as exc:
             request.no_retry = str(exc) not in {
                 "source_connection_failed",
@@ -76,6 +76,7 @@ class BrowserSnapshotConfig:
     page_timeout: int = 30_000
     wait_until: str = 'domcontentloaded'
     delay_before_return_html: float = 3.0
+    click_selectors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,8 @@ class RestrictedBrowser:
             page = await context.new_page()
             await self.install_routes(page, context, initial=initial)
             response = await page.goto(url, wait_until=config.wait_until, timeout=config.page_timeout)
+            for selector in config.click_selectors:
+                await page.locator("css=" + selector).click(timeout=min(config.page_timeout, 5000))
             await asyncio.sleep(config.delay_before_return_html)
             html = await page.content()
             if self.network.credentials:
