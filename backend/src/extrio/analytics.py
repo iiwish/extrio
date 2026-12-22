@@ -147,7 +147,7 @@ def partition(store, conn, folder, runs, temp, *, rid=None, view=None):
         accepted = "AND h.decision='accepted'" if view == "latest_accepted_entities" else ""
         sql = f"""SELECT i.run_id, i.data, i.created_at FROM entity_current c
                   JOIN items head ON head.id=c.{column} JOIN runs r ON r.id=head.run_id
-                  JOIN items i ON i.id=CASE WHEN r.status IN ('queued','running') THEN (
+                  JOIN items i ON i.id=CASE WHEN r.status IS NULL OR r.status IN ('queued','running') THEN (
                       SELECT h.id FROM items h JOIN runs parent ON parent.id=h.run_id
                       WHERE h.collector_id=c.collector_id AND h.collection_id=c.collection_id AND h.entity_key=c.entity_key
                       AND parent.status NOT IN ('queued','running') {accepted}
@@ -344,12 +344,19 @@ def catalog(store, base, temp, targets, incremental):
     """Copy the tiny view catalog on incremental publishes. Bind only the affected collection's files."""
     target = base / "analytics.duckdb"
     stage = temp / target.name
+    if target.is_symlink():
+        raise ValueError("Invalid analytics catalog")
     partial = incremental and target.exists()
     if partial:
-        shutil.copyfile(target, stage)
+        try:
+            shutil.copyfile(target, stage)
+            with duckdb.connect(str(stage), read_only=True) as probe:
+                probe.execute("SELECT prefix FROM published").fetchall()
+        except (OSError, duckdb.Error):
+            stage.unlink(missing_ok=True)
+            logger.warning("Cannot reuse analytics catalog, rebuilding all collections", exc_info=True)
+            partial = False
     with duckdb.connect(str(stage)) as db:
-        if partial:
-            partial = bool(db.execute("SELECT count(*) FROM duckdb_tables() WHERE table_name='published'").fetchone()[0])
         if not partial:
             db.execute("CREATE TABLE published (prefix VARCHAR PRIMARY KEY)")
         folders = targets if partial else [base / c["id"] for c in store.list_collections() if (base / c["id"]).is_dir()]
@@ -383,6 +390,8 @@ def catalog(store, base, temp, targets, incremental):
 
 
 def catalog_in_use(base):
+    # Never open analytics.duckdb in this process during publication. POSIX record
+    # locks are process-wide, so lockf can only detect readers in other processes.
     busy = False
     for old in base.glob(".retired-*.duckdb"):
         if old.is_symlink() or not re.fullmatch(r"\.retired-[a-f0-9]{32}\.duckdb", old.name):
@@ -398,7 +407,7 @@ def catalog_in_use(base):
 
 
 def collect_unused(folder, manifest):
-    # Readers hold a shared lease across lazy Arrow scans. A busy collection is swept on its next publish.
+    # Readers hold a shared lease across lazy Arrow scans. Keep the marker until a sweep succeeds.
     with (folder / ".readers").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -416,6 +425,22 @@ def collect_unused(folder, manifest):
                         (entry / f"{view}.parquet").unlink(missing_ok=True)
                 if not any(entry.iterdir()):
                     entry.rmdir()
+        (folder / ".gc-pending").unlink(missing_ok=True)
+
+
+def sweep_pending(base, targets):
+    for marker in base.glob("*/.gc-pending"):
+        folder = marker.parent
+        if folder.is_symlink() or marker.is_symlink() or (folder / "needs-rebuild").exists():
+            continue
+        try:
+            manifest = targets.get(folder)
+            if manifest is None:
+                manifest = load_manifest(folder)
+                partition_paths(folder, manifest, verify=True)
+            collect_unused(folder, manifest)
+        except (OSError, ValueError, pa.ArrowException):
+            logger.warning("Deferring analytics cleanup for %s", folder.name, exc_info=True)
 
 
 def rebuild(store, cid=None, *, incremental=False):
@@ -436,9 +461,11 @@ def rebuild(store, cid=None, *, incremental=False):
         catalog(store, base, temp, targets, incremental)
         for folder in targets:
             (folder / "needs-rebuild").unlink(missing_ok=True)
+            pending = folder / ".gc-pending"
+            if not pending.is_symlink():
+                pending.touch()
         if not catalog_in_use(base):
-            for folder, manifest in targets.items():
-                collect_unused(folder, manifest)
+            sweep_pending(base, targets)
     return status(store, cid)
 
 

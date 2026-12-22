@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -2190,8 +2191,8 @@ class Store:
             entity_counts = connection.execute(
                 "SELECT COUNT(*) AS total, COUNT(CASE WHEN latest_decision='accepted' THEN 1 END) AS accepted, "
                 "COUNT(CASE WHEN latest_decision='rejected' THEN 1 END) AS rejected "
-                "FROM entity_current c JOIN items recorded ON recorded.id=c.latest_item_id "
-                "WHERE recorded.created_at >= ? AND recorded.created_at < ?",
+                "FROM entity_current "
+                "WHERE latest_created_at >= ? AND latest_created_at < ?",
                 (month_bounds["start"][:-1], month_bounds["end"][:-1]),
             ).fetchone()
         by_key = {}
@@ -2225,11 +2226,14 @@ class Store:
         if not ids:
             return {}
         with self.connect() as conn:
-            rows = conn.execute(
-                f"SELECT id, data, created_at, collection_attribution, collector_deleted_at FROM {history_source('runs', 'run')} "
-                f"WHERE id IN ({','.join('?' for _ in ids)})", tuple(ids),
-            )
-            return {row["id"]: self._decode_run(row) for row in rows}
+            result = {}
+            for batch in batched(ids, 500):
+                rows = conn.execute(
+                    f"SELECT id, data, created_at, collection_attribution, collector_deleted_at FROM {history_source('runs', 'run')} "
+                    f"WHERE id IN ({','.join('?' for _ in batch)})", batch,
+                )
+                result.update({row["id"]: self._decode_run(row) for row in rows})
+            return result
 
     def save_run(self, run: dict[str, Any], connection: DialectConnection | None = None) -> None:
         if connection is None:
@@ -2285,6 +2289,8 @@ class Store:
         )}
 
     def attribute_run_items(self, connection, run_id, cid):
+        if self.dialect.name == "postgresql":
+            connection.execute("SELECT id FROM collectors WHERE id=(SELECT collector_id FROM runs WHERE id=?) FOR UPDATE", (run_id,))
         # Late attribution of legacy history moves only that Run out of the unowned partition.
         keys = self._run_keys(connection, run_id)
         if keys:
@@ -2460,12 +2466,12 @@ class Store:
             return "outcome='accepted' AND accepted_rank=1"
         raise ValueError("unsupported item view")
 
-    def _item_query_source(self, view: str, *, collector_id=None, entity_key=None, allowed_ids=None):
+    def _item_query_source(self, view: str, *, collector_id=None, collection_id=None, entity_key=None, allowed_ids=None):
         from extrio.collector_history import item_source
 
         if view == "observations":
             return item_source(), ()
-        where, params = self._entity_scope(collector_id, entity_key=entity_key, allowed_ids=allowed_ids)
+        where, params = self._entity_scope(collector_id, collection_id, entity_key, allowed_ids)
         column = self._current_column(view)
         return f"(SELECT * FROM {item_source()} WHERE id IN (SELECT {column} FROM entity_current WHERE {where})) current_items", params
 
@@ -2563,16 +2569,24 @@ class Store:
 
         where, scope = self._entity_scope(collector_id, entity_key=entity_key, allowed_ids=allowed_ids)
         filters, values = self._item_filter_clauses(
-            collector_id=None, entity_key=None, decision=None, run_id=run_id, source_host=source_host, q=q,
+            collector_id=None, entity_key=None, decision=None, run_id=run_id, q=q,
         )
         # Apply search to each winner independently. Quality always describes the latest observation,
         # even if a different, older accepted record is selected for display.
         def matches(column):
-            if not filters:
-                return ""
-            return f" AND EXISTS (SELECT 1 FROM items WHERE id=c.{column} AND " + " AND ".join(filters) + ")"
+            clause = ""
+            if filters:
+                clause = f" AND EXISTS (SELECT 1 FROM items WHERE id=c.{column} AND " + " AND ".join(filters) + ")"
+            if source_host is not None:
+                host = "accepted_source_host" if column == "latest_accepted_item_id" else "source_host"
+                clause += f" AND c.{host}=?"
+            return clause
 
         pending = f"SELECT 1 FROM entity_current c WHERE {where} AND latest_decision='rejected'" + matches("latest_item_id")
+        if source_host is not None:
+            values.append(source_host)
+            if view == "observations":
+                filters.append("source_host=?")
         params = [*scope, *values, *scope, *values]
         if view == "observations":
             selected = "SELECT id, observed_at AS observed, entity_key AS entity FROM items WHERE " + " AND ".join([where, *filters])
@@ -2632,7 +2646,7 @@ class Store:
                 metadata["pagination"] = {
                     "page": min(page_number, total_pages), "pageSize": limit, "totalPages": total_pages, "total": total,
                 }
-            if not compact and view != "observations" and cursor is None and page_number in (None, 1):
+            if not compact and view != "observations" and cursor is None:
                 metadata["facets"] = self._item_facets(connection, view, allowed_ids)
         has_more = len(rows) > limit
         items = [self._decode(row) for row in rows[:limit]]
@@ -2670,7 +2684,9 @@ class Store:
         this generator only guarantees stable ordered streaming.
         """
 
-        source, scope = self._item_query_source(view, collector_id=collector_id, entity_key=entity_key)
+        source, scope = self._item_query_source(
+            view, collector_id=collector_id, collection_id=collection_id, entity_key=entity_key, allowed_ids=allowed_ids,
+        )
         clauses, params = self._item_filter_clauses(
             collector_id=collector_id if view == "observations" else None,
             run_id=run_id,
@@ -3412,12 +3428,15 @@ class Store:
         if not ids:
             return {}
         with self.connect() as connection:
-            rows = connection.execute(
-                "SELECT a.* FROM delivery_attempts a JOIN (SELECT delivery_id, MAX(attempt_no) AS attempt_no "
-                f"FROM delivery_attempts WHERE delivery_id IN ({','.join('?' for _ in ids)}) GROUP BY delivery_id) latest "
-                "USING (delivery_id, attempt_no)", tuple(ids),
-            )
-            return {row["delivery_id"]: self._attempt_view(row) for row in rows}
+            result = {}
+            for batch in batched(ids, 500):
+                rows = connection.execute(
+                    "SELECT a.* FROM delivery_attempts a JOIN (SELECT delivery_id, MAX(attempt_no) AS attempt_no "
+                    f"FROM delivery_attempts WHERE delivery_id IN ({','.join('?' for _ in batch)}) GROUP BY delivery_id) latest "
+                    "USING (delivery_id, attempt_no)", batch,
+                )
+                result.update({row["delivery_id"]: self._attempt_view(row) for row in rows})
+            return result
 
     @staticmethod
     def _attempt_view(row):

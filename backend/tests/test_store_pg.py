@@ -673,6 +673,7 @@ def test_overview_postgres_full_aggregate_and_entity_query(pg_store: Store) -> N
     pg_store.save_items("overview_0", [make_item("overview_item", collector["id"], "overview_0", "2026-09-06T01:00:00Z", "entity")])
     with pg_store.transaction() as connection:
         connection.execute("UPDATE items SET created_at=? WHERE id=?", ("2026-09-06T00:00:00.001Z", "overview_item"))
+        connection.execute("UPDATE entity_current SET latest_created_at=(SELECT created_at FROM items WHERE id=latest_item_id)")
         connection.execute("UPDATE runs SET created_at=? WHERE id=?", ("2026-09-05T16:00:00.001Z", "overview_0"))
     result = pg_store.overview(timezone="Asia/Shanghai", now=datetime(2026, 9, 6, 12, tzinfo=UTC))
     assert result["today"]["runs"] == 205

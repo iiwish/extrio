@@ -50,7 +50,7 @@ def assert_parity(store, collections):
         assert (result["total"], result["pendingQualityCount"]) == (len(expected), len(pending))
         if view != "observations":
             assert "facets" in result
-            assert "facets" not in store.list_items_cursor(view=view, page_number=2)
+            assert store.list_items_cursor(view=view, page_number=2)["facets"] == result["facets"]
             assert "facets" not in store.list_items_cursor(view=view, compact=True)
     assert store.overview()["monthEntities"] == {
         "total": len(latest),
@@ -212,6 +212,11 @@ def test_workspace_and_attempt_query_counts(client, tmp_path, monkeypatch):
     assert len(rows) == 20 and all(row["latestAttempt"]["attemptNo"] == 2 for row in rows)
     assert len(calls) == 4 and sum("delivery_attempts" in query for query in calls) == 1
     calls.clear()
+    missing = [f"missing_{i}" for i in range(500)]
+    assert set(store.get_runs_by_ids([*missing, "run_1"])) == {"run_1"}
+    assert set(store.latest_delivery_attempts([*missing, delivery["id"]])) == {delivery["id"]}
+    assert len(calls) == 4
+    calls.clear()
     assert not store.has_active_run(sid)
     assert len(calls) == 1 and "SELECT 1" in calls[0] and "LIMIT 1" in calls[0]
 
@@ -239,5 +244,62 @@ with duckdb.connect(sys.argv[1], read_only=True) as db:
         analytics.rebuild(store, cid, incremental=True)
         assert previous.exists()
         assert reader.communicate("\n", timeout=10)[0].strip() == "first"
-    analytics.rebuild(store, cid, incremental=True)
+    marker = folder / ".gc-pending"
+    assert marker.exists()
+    analytics.rebuild(store, target(client)["id"], incremental=True)
     assert not previous.exists()
+    assert not marker.exists()
+
+
+def test_incremental_catalog_repairs_corruption_and_rejects_symlinks(client):
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://source.test", "source.test")
+    sid, cid = source["id"], source["collectionId"]
+    seed_items(store, sid, "original", [output_item("first", sid, "original", "2026-01-01", "k")])
+    analytics.rebuild(store, cid)
+    catalog = analytics.root(store) / "analytics.duckdb"
+    catalog.write_bytes(b"broken")
+    analytics.publish(store, target(client)["id"])
+    with duckdb.connect(str(catalog), read_only=True) as db:
+        assert db.execute("SELECT _item_id FROM latest_entities").fetchall() == [("first",)]
+    catalog.unlink()
+    catalog.symlink_to("missing")
+    with pytest.raises(ValueError, match="Invalid analytics catalog"):
+        analytics.rebuild(store, cid, incremental=True)
+
+
+def test_null_run_status_falls_back_to_completed_winner(client):
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://source.test", "source.test")
+    sid, cid = source["id"], source["collectionId"]
+    for day, rid in enumerate(("original", "legacy"), 1):
+        seed_items(store, sid, rid, [output_item(f"id_{rid}", sid, rid, f"2026-01-0{day}", "k")])
+    with store.transaction() as conn:
+        conn.execute("UPDATE runs SET status=NULL WHERE id='legacy'")
+    analytics.rebuild(store, cid)
+    with duckdb.connect(str(analytics.root(store) / "analytics.duckdb"), read_only=True) as db:
+        for view in analytics.PUBLIC_VIEWS:
+            assert db.execute(f"SELECT _item_id FROM {view}").fetchall() == [("id_original",)]
+
+
+def test_current_host_filters_and_scoped_export(client, monkeypatch):
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://source.test", "source.test")
+    sid, cid = source["id"], source["collectionId"]
+    for day, decision in enumerate(("accepted", "rejected"), 1):
+        row = output_item(f"id_{decision}", sid, decision, f"2026-01-0{day}", "k", decision=decision)
+        seed_items(store, sid, decision, [dict(row, sourceHost=f"{decision}.test")])
+    execute = DialectConnection.execute
+
+    def trace(conn, sql, params=()):
+        assert "EXISTS (SELECT 1 FROM items" not in sql
+        return execute(conn, sql, params)
+
+    monkeypatch.setattr(DialectConnection, "execute", trace)
+    latest = store.list_items_cursor(view="entities", source_host="rejected.test")
+    accepted = store.list_items_cursor(view="latest_accepted_entities", source_host="accepted.test")
+    assert (latest["total"], latest["pendingQualityCount"]) == (1, 1)
+    assert (accepted["total"], accepted["pendingQualityCount"]) == (1, 0)
+    scoped = dict(view="entities", collection_id=cid, allowed_ids=[cid])
+    assert [item["id"] for item in store.iter_items_export(**scoped)] == ["id_rejected"]
+    assert not list(store.iter_items_export(**{**scoped, "allowed_ids": ["another"]}))

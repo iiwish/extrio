@@ -5,6 +5,8 @@ import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 from test_api_output import output_client, output_item, seed_items
 
+from extrio.store_dialect import DialectConnection
+
 
 def seed_overview(store):
     collector = store.create_collector("Overview", "Collect", "https://example.com/list", "example.com")
@@ -67,6 +69,7 @@ def test_overview_latest_entities_before_period_filter_and_no_list_cap(tmp_path)
         with store.transaction() as connection:
             connection.execute("UPDATE items SET created_at=?", ("2026-09-01T00:00:00Z",))
             connection.execute("UPDATE items SET created_at=? WHERE id=?", ("2026-10-01T00:00:00Z", "latest"))
+            connection.execute("UPDATE entity_current SET latest_created_at=(SELECT created_at FROM items WHERE id=latest_item_id)")
         result = store.overview(timezone="UTC", now=datetime(2026, 9, 15, tzinfo=UTC))
         assert result["monthEntities"] == {"total": 204, "accepted": 204, "rejected": 0}
         assert result["collectors"] == {"total": len(store.list_collectors()), "published": 0}
@@ -78,3 +81,18 @@ def test_overview_dst_buckets_are_calendar_days(tmp_path):
         assert result["today"]["start"] == "2026-03-08T05:00:00Z"
         assert result["today"]["end"] == "2026-03-09T04:00:00Z"
         assert result["today"]["completed"] == 0
+
+
+def test_overview_uses_covering_index(tmp_path, monkeypatch):
+    execute = DialectConnection.execute
+    plan = []
+
+    def trace(conn, sql, params=()):
+        if "FROM entity_current" in sql:
+            plan.extend(row["detail"] for row in execute(conn, "EXPLAIN QUERY PLAN " + sql, params))
+        return execute(conn, sql, params)
+
+    monkeypatch.setattr(DialectConnection, "execute", trace)
+    with output_client(tmp_path) as (store, _):
+        store.overview()
+    assert len(plan) == 1 and "COVERING INDEX idx_current_created" in plan[0]

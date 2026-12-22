@@ -67,6 +67,7 @@ def test_numbered_pages_are_random_access_and_match_cursor_order(tmp_path):
         assert len(last["items"]) == 6
         assert last["pagination"]["page"] == 5
         second = client.get("/api/v1/items", params={**params, "page": 2}).json()
+        assert second["facets"] == last["facets"] == first["facets"]
         cursor_page = client.get("/api/v1/items", params={**params, "cursor": first["nextCursor"]}).json()
         assert [row["id"] for row in second["items"]] == [row["id"] for row in cursor_page["items"]]
         assert not {row["id"] for row in first["items"]} & {row["id"] for row in second["items"]}
