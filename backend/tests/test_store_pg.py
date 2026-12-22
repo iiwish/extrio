@@ -849,3 +849,41 @@ def test_pool_closed_between_lookup_and_checkout_uses_new_owner(pg_store, monkey
     new = pg_store.dialect._get_pool()
     assert new is not old and old.closed
     assert new.get_stats()["pool_available"] >= 1
+
+
+def test_api_waits_for_scheduler_before_locking_unrelated_collector(pg_store, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from extrio import app
+    from extrio.bounded_recovery import lock_control
+
+    monkeypatch.setattr(app, "store", pg_store)
+    monkeypatch.setattr(app.settings, "seed_demo", False)
+    scheduled = pg_store.create_collector("Scheduled", "Collect", "https://example.org/a", "example.org")
+    other = pg_store.create_collector("Manual", "Collect", "https://example.com/b", "example.com")
+    with TestClient(app.app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        with pg_store.transaction() as worker:
+            lock_control(pg_store, worker)
+            worker.execute("SELECT id FROM collectors WHERE id=? FOR UPDATE", (scheduled["id"],))
+            result = pool.submit(
+                client.post, f"/api/v1/collectors/{other['id']}/explorations", headers={"Idempotency-Key": "manual-during-tick"}
+            )
+            deadline = time.monotonic() + 5
+            while not worker.execute(
+                "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))"
+            ).fetchone():
+                assert not result.done() and time.monotonic() < deadline
+                time.sleep(0.01)
+            # The API must wait without owning the collector row needed by a recovery tick.
+            worker.execute("SELECT id FROM collectors WHERE id=? FOR UPDATE NOWAIT", (other["id"],))
+        assert result.result(timeout=5).status_code == 202
+
+
+def test_schedule_claims_ties_in_collector_order(pg_store):
+    from extrio.store import DEFAULT_COLLECTOR_SCHEDULE
+
+    ids = sorted(pg_store.create_collector("Demo", "Collect", f"https://example.com/{i}", "example.com")["id"] for i in range(4))
+    for cid in reversed(ids):
+        pg_store.save_schedule(cid, {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
+    due = pg_store.claim_due_schedules(datetime.now(UTC) + timedelta(days=2))
+    assert [row["collectorId"] for row in due] == ids

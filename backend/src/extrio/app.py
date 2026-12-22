@@ -45,6 +45,7 @@ from extrio.collector_lifecycle import (
     definition_command,
     lifecycle_command,
     lifecycle_plan,
+    lock_source_url,
     reassignment_command,
     reassignment_plan,
     require_active,
@@ -199,16 +200,17 @@ def model_setting_view(value: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
-def provider_credentials() -> dict[str, str]:
-    stored = store.get_platform_setting("model-provider-credentials") or {}
+def provider_credentials(db: Store) -> dict[str, str]:
+    stored = db.get_platform_setting("model-provider-credentials") or {}
     credentials = stored.get("credentials", {})
     return credentials if isinstance(credentials, dict) else {}
 
 
-def model_configuration_view(value: dict[str, Any] | None = None) -> dict[str, Any]:
+def model_configuration_view(value: dict[str, Any] | None = None, *, db: Store | None = None) -> dict[str, Any]:
+    db = db or store
     configured = value
     if configured is None:
-        legacy = store.get_platform_setting("model")
+        legacy = db.get_platform_setting("model")
         provider = legacy or {
             "provider": settings.model_provider,
             "baseUrl": settings.model_base_url,
@@ -247,7 +249,7 @@ def model_configuration_view(value: dict[str, Any] | None = None) -> dict[str, A
             "updatedAt": provider.get("updatedAt"),
         }
 
-    encrypted_credentials = provider_credentials()
+    encrypted_credentials = provider_credentials(db)
     default_model_id = configured.get("defaultModelId")
     providers = []
     for provider in configured.get("providers", []):
@@ -427,19 +429,15 @@ def require_idempotency(request: Request, key: str | None) -> JSONResponse | Non
     return None
 
 
-def replay(scope: str, key: str, body: Any, request: Request, *, db: Store | None = None) -> JSONResponse | None:
+def replay(scope: str, key: str, body: Any, request: Request, *, db: Store) -> JSONResponse | None:
     try:
-        result = (db or store).idempotency_replay(scope, key, body)
+        result = db.idempotency_replay(scope, key, body)
     except IdempotencyConflict:
         return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
     if result is None:
         return None
     status, value = result
     return JSONResponse(value, status_code=status, headers={"X-Request-ID": request.state.request_id, "Idempotency-Replayed": "true"})
-
-
-def remember(scope: str, key: str, body: Any, status: int, value: dict[str, Any]) -> None:
-    store.remember_idempotency(scope, key, body, status, value)
 
 
 async def request_body(request: Request) -> bytes:
@@ -846,27 +844,28 @@ def create_user(
     if body_error:
         return body_error
     scope = "POST:/users"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    try:
-        username = validate_username(body.get("username"))
-        password = validate_password(body.get("password"))
-        role = validate_role(body.get("role"))
-        display_name = validate_display_name(body.get("displayName"), username)
-    except ValueError as exc:
-        return platform_error(request, "VALIDATION_FAILED", str(exc), 422)
-    try:
-        user = store.create_user(
-            username=username,
-            password_hash=hash_password(password),
-            role=role,
-            display_name=display_name,
-        )
-    except UsernameTaken:
-        return platform_error(request, "USERNAME_TAKEN", "用户名已存在", 409, pointer="/username")
-    response.headers["Location"] = f"/api/v1/users/{user['id']}"
-    remember(scope, idempotency_key, body, 201, user)
-    return user
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        try:
+            username = validate_username(body.get("username"))
+            password = validate_password(body.get("password"))
+            role = validate_role(body.get("role"))
+            display_name = validate_display_name(body.get("displayName"), username)
+        except ValueError as exc:
+            return platform_error(request, "VALIDATION_FAILED", str(exc), 422)
+        try:
+            user = db.create_user(
+                username=username,
+                password_hash=hash_password(password),
+                role=role,
+                display_name=display_name,
+            )
+        except UsernameTaken:
+            return platform_error(request, "USERNAME_TAKEN", "用户名已存在", 409, pointer="/username")
+        response.headers["Location"] = f"/api/v1/users/{user['id']}"
+        db.record(scope, idempotency_key, body, 201, user)
+        return user
 
 
 @app.patch("/api/v1/users/{user_id}", dependencies=[require_roles(ROLE_ADMINISTRATOR)])
@@ -882,54 +881,49 @@ def update_user(
     if body_error:
         return body_error
     scope = f"PATCH:/users/{user_id}"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    target = store.get_user(user_id)
-    if target is None:
-        return platform_error(request, "USER_NOT_FOUND", "用户不存在", 404)
-    changes: dict[str, Any] = {}
-    password_hash = None
-    if "role" in body:
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        if db.dialect.name == "postgresql":
+            db.conn.execute("LOCK TABLE auth_users IN EXCLUSIVE MODE")
+        target = db.get_user(user_id)
+        if target is None:
+            return platform_error(request, "USER_NOT_FOUND", "用户不存在", 404)
+        changes: dict[str, Any] = {}
+        password_hash = None
+        if "role" in body:
+            try:
+                changes["role"] = validate_role(body.get("role"))
+            except ValueError as exc:
+                return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/role")
+        if "displayName" in body:
+            try:
+                changes["display_name"] = validate_display_name(body.get("displayName"), target["username"])
+            except ValueError as exc:
+                return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/displayName")
+        if "enabled" in body:
+            enabled = body.get("enabled")
+            if not isinstance(enabled, bool):
+                return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
+            changes["enabled"] = enabled
+        if "password" in body:
+            try:
+                password_hash = hash_password(validate_password(body.get("password")))
+            except ValueError as exc:
+                return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/password")
+        if request.state.auth_user and request.state.auth_user.get("id") == user_id and changes.get("enabled") is False:
+            return platform_error(request, "SELF_DISABLE", "不能禁用当前登录的账号", 409)
         try:
-            changes["role"] = validate_role(body.get("role"))
+            user = db.update_user(user_id, **changes) if changes else target
         except ValueError as exc:
-            return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/role")
-    if "displayName" in body:
-        try:
-            changes["display_name"] = validate_display_name(body.get("displayName"), target["username"])
-        except ValueError as exc:
-            return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/displayName")
-    if "enabled" in body:
-        enabled = body.get("enabled")
-        if not isinstance(enabled, bool):
-            return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
-        changes["enabled"] = enabled
-    if "password" in body:
-        try:
-            password_hash = hash_password(validate_password(body.get("password")))
-        except ValueError as exc:
-            return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/password")
-    if request.state.auth_user and request.state.auth_user.get("id") == user_id and changes.get("enabled") is False:
-        return platform_error(request, "SELF_DISABLE", "不能禁用当前登录的账号", 409)
-    demotes_last_administrator = (
-        target["role"] == ROLE_ADMINISTRATOR
-        and target["enabled"]
-        and (("role" in changes and changes["role"] != ROLE_ADMINISTRATOR) or changes.get("enabled") is False)
-        and store.count_active_administrators() <= 1
-    )
-    if demotes_last_administrator:
-        return platform_error(request, "LAST_ADMINISTRATOR", "不能移除最后一个可用的管理员账号", 409)
-    try:
-        user = store.update_user(user_id, **changes) if changes else target
-    except ValueError as exc:
-        if str(exc) == "LAST_ADMINISTRATOR":
-            return platform_error(request, "LAST_ADMINISTRATOR", "不能移除最后一个可用的管理员账号", 409)
-        raise
-    if password_hash is not None:
-        store.update_user_password(user_id, password_hash)
-        user = store.get_user(user_id)
-    remember(scope, idempotency_key, body, 200, user)
-    return user
+            if str(exc) == "LAST_ADMINISTRATOR":
+                return platform_error(request, "LAST_ADMINISTRATOR", "不能移除最后一个可用的管理员账号", 409)
+            raise
+        if password_hash is not None:
+            db.update_user_password(user_id, password_hash)
+            user = db.get_user(user_id)
+        db.record(scope, idempotency_key, body, 200, user)
+        return user
 
 
 @app.get("/gather-spec.schema.json", include_in_schema=False)
@@ -1396,45 +1390,52 @@ def update_model_setting(request: Request, raw_body: RequestBody, idempotency_ke
     if body_error:
         return body_error
     scope = "PUT:/settings/model"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    provider = str(body.get("provider", "")).strip()
-    base_url = str(body.get("baseUrl", "")).strip().rstrip("/")
-    model = str(body.get("model", "")).strip()
-    secret_ref = str(body.get("secretRef", "")).strip()
-    if provider not in ALLOWED_MODEL_PROVIDERS:
-        return platform_error(request, "VALIDATION_FAILED", "不支持的模型供应商", 422, pointer="/provider")
-    parsed = urlparse(base_url)
-    if parsed.scheme != "https" or not parsed.netloc:
-        return platform_error(request, "VALIDATION_FAILED", "模型 API 地址必须是有效的 HTTPS URL", 422, pointer="/baseUrl")
-    if not model:
-        return platform_error(request, "VALIDATION_FAILED", "模型 ID 不能为空", 422, pointer="/model")
-    if not re.fullmatch(r"env:[A-Z][A-Z0-9_]{2,127}", secret_ref):
-        return platform_error(request, "VALIDATION_FAILED", "密钥引用必须使用 env:VARIABLE_NAME 格式", 422, pointer="/secretRef")
-    saved = store.save_platform_setting(
-        "model",
-        {"provider": provider, "baseUrl": base_url, "model": model, "secretRef": secret_ref},
-    )
-    store.save_platform_setting(
-        "model-configurations",
-        {
-            "providers": [
-                {
-                    "id": "provider_legacy",
-                    "name": MODEL_PROVIDER_NAMES.get(provider, "模型供应商"),
-                    "provider": provider,
-                    "baseUrl": base_url,
-                    "secretRef": secret_ref,
-                    "enabled": True,
-                }
-            ],
-            "models": [{"id": "model_legacy", "providerId": "provider_legacy", "modelId": model, "enabled": True}],
-            "defaultModelId": "model_legacy",
-        },
-    )
-    value = model_setting_view(saved)
-    remember(scope, idempotency_key, body, 200, value)
-    return value
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        provider = str(body.get("provider", "")).strip()
+        base_url = str(body.get("baseUrl", "")).strip().rstrip("/")
+        model = str(body.get("model", "")).strip()
+        secret_ref = str(body.get("secretRef", "")).strip()
+        if provider not in ALLOWED_MODEL_PROVIDERS:
+            return platform_error(request, "VALIDATION_FAILED", "不支持的模型供应商", 422, pointer="/provider")
+        parsed = urlparse(base_url)
+        if parsed.scheme != "https" or not parsed.netloc:
+            return platform_error(request, "VALIDATION_FAILED", "模型 API 地址必须是有效的 HTTPS URL", 422, pointer="/baseUrl")
+        if not model:
+            return platform_error(request, "VALIDATION_FAILED", "模型 ID 不能为空", 422, pointer="/model")
+        if not re.fullmatch(r"env:[A-Z][A-Z0-9_]{2,127}", secret_ref):
+            return platform_error(request, "VALIDATION_FAILED", "密钥引用必须使用 env:VARIABLE_NAME 格式", 422, pointer="/secretRef")
+        db.lock_model_settings()
+        # An encrypted provider key would take precedence over the requested environment reference.
+        credentials = provider_credentials(db)
+        if "provider_legacy" in credentials:
+            del credentials["provider_legacy"]
+            db.save_platform_setting("model-provider-credentials", {"credentials": credentials})
+        saved = db.save_platform_setting(
+            "model",
+            {"provider": provider, "baseUrl": base_url, "model": model, "secretRef": secret_ref},
+        )
+        db.save_platform_setting(
+            "model-configurations",
+            {
+                "providers": [
+                    {
+                        "id": "provider_legacy",
+                        "name": MODEL_PROVIDER_NAMES.get(provider, "模型供应商"),
+                        "provider": provider,
+                        "baseUrl": base_url,
+                        "secretRef": secret_ref,
+                        "enabled": True,
+                    }
+                ],
+                "models": [{"id": "model_legacy", "providerId": "provider_legacy", "modelId": model, "enabled": True}],
+                "defaultModelId": "model_legacy",
+            },
+        )
+        value = model_setting_view(saved)
+        db.record(scope, idempotency_key, body, 200, value)
+        return value
 
 
 @app.get("/api/v1/settings/models")
@@ -1453,42 +1454,44 @@ def update_model_configuration(
     if body_error:
         return body_error
     scope = "PUT:/settings/models"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    normalized, validation_error = validate_model_configuration(body, request)
-    if validation_error:
-        return validation_error
-    existing_credentials = provider_credentials()
-    try:
-        validate_stored_credentials(store, credential_cipher)
-    except (ValueError, OSError):
-        return platform_error(request, "KEY_MATERIAL_UNAVAILABLE", "凭据密钥不可用，请管理员恢复原密钥", 503)
-    existing_configuration = store.get_platform_setting("model-configurations") or {}
-    legacy_secret_refs = {
-        str(provider.get("id")): str(provider.get("secretRef"))
-        for provider in existing_configuration.get("providers", [])
-        if provider.get("secretRef")
-    }
-    if not existing_configuration and settings.model_secret_ref:
-        legacy_secret_refs["provider_default"] = settings.model_secret_ref
-    next_credentials: dict[str, str] = {}
-    normalized_providers = []
-    for provider in normalized["providers"]:
-        api_key = provider.pop("apiKey", None)
-        provider_id = provider["id"]
-        if api_key:
-            next_credentials[provider_id] = credential_cipher.encrypt(api_key)
-        elif provider_id in existing_credentials:
-            next_credentials[provider_id] = existing_credentials[provider_id]
-        elif provider_id in legacy_secret_refs:
-            provider["secretRef"] = legacy_secret_refs[provider_id]
-        normalized_providers.append(provider)
-    normalized["providers"] = normalized_providers
-    store.save_platform_setting("model-provider-credentials", {"credentials": next_credentials})
-    saved = store.save_platform_setting("model-configurations", normalized)
-    value = model_configuration_view(saved)
-    remember(scope, idempotency_key, body, 200, value)
-    return value
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        normalized, validation_error = validate_model_configuration(body, request)
+        if validation_error:
+            return validation_error
+        db.lock_model_settings()
+        existing_credentials = provider_credentials(db)
+        try:
+            validate_stored_credentials(db, credential_cipher, db.conn)
+        except (ValueError, OSError):
+            return platform_error(request, "KEY_MATERIAL_UNAVAILABLE", "凭据密钥不可用，请管理员恢复原密钥", 503)
+        existing_configuration = db.get_platform_setting("model-configurations") or {}
+        legacy_secret_refs = {
+            str(provider.get("id")): str(provider.get("secretRef"))
+            for provider in existing_configuration.get("providers", [])
+            if provider.get("secretRef")
+        }
+        if not existing_configuration and settings.model_secret_ref:
+            legacy_secret_refs["provider_default"] = settings.model_secret_ref
+        next_credentials: dict[str, str] = {}
+        normalized_providers = []
+        for provider in normalized["providers"]:
+            api_key = provider.pop("apiKey", None)
+            provider_id = provider["id"]
+            if api_key:
+                next_credentials[provider_id] = credential_cipher.encrypt(api_key)
+            elif provider_id in existing_credentials:
+                next_credentials[provider_id] = existing_credentials[provider_id]
+            elif provider_id in legacy_secret_refs:
+                provider["secretRef"] = legacy_secret_refs[provider_id]
+            normalized_providers.append(provider)
+        normalized["providers"] = normalized_providers
+        db.save_platform_setting("model-provider-credentials", {"credentials": next_credentials})
+        saved = db.save_platform_setting("model-configurations", normalized)
+        value = model_configuration_view(saved, db=db)
+        db.record(scope, idempotency_key, body, 200, value)
+        return value
 
 
 @app.get("/api/v1/settings/platform")
@@ -1511,23 +1514,24 @@ def update_platform_settings(request: Request, raw_body: RequestBody, idempotenc
     if body_error:
         return body_error
     scope = "PUT:/settings/platform"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    flag = body.get("allowAnonymousHttp")
-    if not isinstance(flag, bool):
-        return platform_error(request, "VALIDATION_FAILED", "allowAnonymousHttp 必须是布尔值", 422, pointer="/allowAnonymousHttp")
-    saved = store.set_platform_setting_value(
-        "allowAnonymousHttp",
-        "true" if flag else "false",
-        updated_by=request.state.auth_user["id"] if request.state.auth_user else "system",
-    )
-    value = {
-        "allowAnonymousHttp": saved["value"] == "true",
-        "updatedBy": saved["updatedBy"],
-        "updatedAt": saved["updatedAt"],
-    }
-    remember(scope, idempotency_key, body, 200, value)
-    return value
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        flag = body.get("allowAnonymousHttp")
+        if not isinstance(flag, bool):
+            return platform_error(request, "VALIDATION_FAILED", "allowAnonymousHttp 必须是布尔值", 422, pointer="/allowAnonymousHttp")
+        saved = db.set_platform_setting_value(
+            "allowAnonymousHttp",
+            "true" if flag else "false",
+            updated_by=request.state.auth_user["id"] if request.state.auth_user else "system",
+        )
+        value = {
+            "allowAnonymousHttp": saved["value"] == "true",
+            "updatedBy": saved["updatedBy"],
+            "updatedAt": saved["updatedAt"],
+        }
+        db.record(scope, idempotency_key, body, 200, value)
+        return value
 
 
 @app.get("/api/v1/collectors/{collector_id}")
@@ -1969,51 +1973,52 @@ def create_collector(
     if body_error:
         return body_error
     scope = principal_scope(request, "POST:/collectors")
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    try:
-        source_url, source_host = normalize_source_url(
-            body.get("sourceUrl", ""),
-            allow_http_localhost=settings.allow_http_localhost,
-            allow_http_public=store.effective_allow_http_public(),
-        )
-    except SourceUrlError as exc:
-        return platform_error(request, exc.code, str(exc), 422, pointer="/sourceUrl")
-    if store.source_exists(source_url):
-        return platform_error(request, "SOURCE_ALREADY_EXISTS", "该 Source URL 已存在", 409, pointer="/sourceUrl")
-    for field in ("name", "intent"):
-        if not isinstance(body[field], str) or not body[field].strip():
-            return platform_error(request, "VALIDATION_FAILED", f"{field} 必须是非空字符串", 422, pointer=f"/{field}")
-    collection_id = body.get("collectionId")
-    if "collectionId" in body and (not isinstance(collection_id, str) or not collection_id.strip()):
-        return platform_error(request, "VALIDATION_FAILED", "collectionId 必须是非空字符串", 422, pointer="/collectionId")
-    limits = body.get("limits", {})
-    if not isinstance(limits, dict) or any(
-        key not in {"initialWindowDays", "maxPages", "maxItems"}
-        or type(value) is not int or not 1 <= value <= DEFAULT_COLLECTION_POLICY[key]
-        for key, value in limits.items()
-    ):
-        return platform_error(request, "VALIDATION_FAILED", "采集上限必须为正整数且不能超过默认值", 422, pointer="/limits")
-    name = body["name"].strip()
-    try:
-        collector = store.create_collector(
-            name, body["intent"].strip(), source_url, source_host,
-            collection_id=collection_id.strip() if collection_id else stable_id("collection", uuid.uuid4().hex, 40),
-            collection_name=name,
-            require_existing_collection=bool(collection_id),
-            initial_policy={**DEFAULT_COLLECTION_POLICY, **limits},
-            audit=request_audit(request),
-        )
-    except ValueError as exc:
-        code = str(exc)
-        if code not in COLLECTION_ERRORS:
-            raise
-        status, message = COLLECTION_ERRORS[code]
-        pointer = "/collectionId" if code in {"COLLECTION_NOT_FOUND", "COLLECTION_ARCHIVED"} else None
-        return platform_error(request, code, message, status, pointer=pointer)
-    response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
-    remember(scope, idempotency_key, body, 201, collector)
-    return collector
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        try:
+            source_url, source_host = normalize_source_url(
+                body.get("sourceUrl", ""),
+                allow_http_localhost=settings.allow_http_localhost,
+                allow_http_public=db.effective_allow_http_public(),
+            )
+        except SourceUrlError as exc:
+            return platform_error(request, exc.code, str(exc), 422, pointer="/sourceUrl")
+        if db.source_exists(source_url):
+            return platform_error(request, "SOURCE_ALREADY_EXISTS", "该 Source URL 已存在", 409, pointer="/sourceUrl")
+        for field in ("name", "intent"):
+            if not isinstance(body[field], str) or not body[field].strip():
+                return platform_error(request, "VALIDATION_FAILED", f"{field} 必须是非空字符串", 422, pointer=f"/{field}")
+        collection_id = body.get("collectionId")
+        if "collectionId" in body and (not isinstance(collection_id, str) or not collection_id.strip()):
+            return platform_error(request, "VALIDATION_FAILED", "collectionId 必须是非空字符串", 422, pointer="/collectionId")
+        limits = body.get("limits", {})
+        if not isinstance(limits, dict) or any(
+            key not in {"initialWindowDays", "maxPages", "maxItems"}
+            or type(value) is not int or not 1 <= value <= DEFAULT_COLLECTION_POLICY[key]
+            for key, value in limits.items()
+        ):
+            return platform_error(request, "VALIDATION_FAILED", "采集上限必须为正整数且不能超过默认值", 422, pointer="/limits")
+        name = body["name"].strip()
+        try:
+            collector = db.create_collector(
+                name, body["intent"].strip(), source_url, source_host,
+                collection_id=collection_id.strip() if collection_id else stable_id("collection", uuid.uuid4().hex, 40),
+                collection_name=name,
+                require_existing_collection=bool(collection_id),
+                initial_policy={**DEFAULT_COLLECTION_POLICY, **limits},
+                audit=request_audit(request),
+            )
+        except ValueError as exc:
+            code = str(exc)
+            if code not in COLLECTION_ERRORS:
+                raise
+            status, message = COLLECTION_ERRORS[code]
+            pointer = "/collectionId" if code in {"COLLECTION_NOT_FOUND", "COLLECTION_ARCHIVED"} else None
+            return platform_error(request, code, message, status, pointer=pointer)
+        response.headers["Location"] = f"/api/v1/collectors/{collector['id']}"
+        db.record(scope, idempotency_key, body, 201, collector)
+        return collector
 
 
 @app.post("/api/v1/collectors/batch", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
@@ -2028,109 +2033,125 @@ def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency
     if body_error:
         return body_error
     scope = "POST:/collectors/batch"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    sources = body.get("sources") or []
-    if not str(body.get("collectionName", "")).strip() or not str(body.get("intent", "")).strip():
-        return platform_error(request, "VALIDATION_FAILED", "collectionName 与 intent 不能为空", 422)
-    if not isinstance(sources, list) or not 1 <= len(sources) <= 1000:
-        return platform_error(request, "VALIDATION_FAILED", "sources 必须包含 1 至 1000 个精确入口", 422, pointer="/sources")
-    requested_collection_id = str(body.get("collectionId", "")).strip()
-    collection_name = str(body.get("collectionName", "")).strip()
-    intent = str(body.get("intent", "")).strip()
-    collection_version = "tender_notice_v4"
-    if requested_collection_id:
-        reference = store.get_collection(requested_collection_id)
-        if reference is None:
-            return platform_error(request, "COLLECTION_NOT_FOUND", "采集需求不存在", 404, pointer="/collectionId")
-        collection_id = requested_collection_id
-        if reference["status"] == "archived":
-            return platform_error(request, "COLLECTION_ARCHIVED", COLLECTION_ERRORS["COLLECTION_ARCHIVED"][1], 409)
-        collection_name = reference["name"]
-        intent = reference["intent"]
-        collection_version = reference.get("activeVersionId") or reference.get("collectionVersion", "tender_notice_v4")
-    else:
-        collection_id = stable_id("collection", f"{collection_name}_{uuid.uuid4().hex[:12]}", 40)
-    seen: set[str] = set()
-    results = []
-    for index, raw in enumerate(sources):
-        source_input = raw if isinstance(raw, dict) else {}
-        raw_url = str(source_input.get("entryUrl", "")).strip()
-        pointer = f"/sources/{index}/entryUrl"
-        try:
-            allowed_fields = {"entryUrl", "mode", "name", "scopeHint"}
-            if not isinstance(raw, dict) or set(raw) - allowed_fields:
-                raise SourceUrlError("VALIDATION_FAILED", "采集入口字段与 API 合同不一致")
-            mode = str(source_input.get("mode", "exact") or "exact").strip().lower()
-            if mode != "exact":
-                pointer = f"/sources/{index}/mode"
-                raise SourceUrlError("UNSUPPORTED_SOURCE_MODE", "当前版本仅支持 exact 模式")
+    with store.command() as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        sources = body.get("sources") or []
+        if not str(body.get("collectionName", "")).strip() or not str(body.get("intent", "")).strip():
+            return platform_error(request, "VALIDATION_FAILED", "collectionName 与 intent 不能为空", 422)
+        if not isinstance(sources, list) or not 1 <= len(sources) <= 1000:
+            return platform_error(request, "VALIDATION_FAILED", "sources 必须包含 1 至 1000 个精确入口", 422, pointer="/sources")
+        requested_collection_id = str(body.get("collectionId", "")).strip()
+        collection_name = str(body.get("collectionName", "")).strip()
+        intent = str(body.get("intent", "")).strip()
+        collection_version = "tender_notice_v4"
+        # Acquire every URL lock before any collection row, even for batches in opposite order.
+        allow_http_public = db.effective_allow_http_public()
+        entries = {}
+        for raw in sources:
+            if isinstance(raw, dict):
+                url = str(raw.get("entryUrl", "")).strip()
+                try:
+                    entries[url] = normalize_source_url(
+                        url, allow_http_localhost=settings.allow_http_localhost, allow_http_public=allow_http_public
+                    )
+                except SourceUrlError as exc:
+                    entries[url] = exc
+        for url in sorted({entry[0] for entry in entries.values() if not isinstance(entry, SourceUrlError)}):
+            lock_source_url(db, db.conn, url)
+        if requested_collection_id:
+            try:
+                db._lock_collection(db.conn, requested_collection_id)
+            except ValueError:
+                return platform_error(request, "COLLECTION_NOT_FOUND", "采集需求不存在", 404, pointer="/collectionId")
+            reference = db.get_collection(requested_collection_id)
+            collection_id = requested_collection_id
+            if reference["status"] == "archived":
+                return platform_error(request, "COLLECTION_ARCHIVED", COLLECTION_ERRORS["COLLECTION_ARCHIVED"][1], 409)
+            collection_name = reference["name"]
+            intent = reference["intent"]
+            collection_version = reference.get("activeVersionId") or reference.get("collectionVersion", "tender_notice_v4")
+        else:
+            collection_id = stable_id("collection", f"{collection_name}_{uuid.uuid4().hex[:12]}", 40)
+        seen: set[str] = set()
+        results = []
+        for index, raw in enumerate(sources):
+            source_input = raw if isinstance(raw, dict) else {}
+            raw_url = str(source_input.get("entryUrl", "")).strip()
             pointer = f"/sources/{index}/entryUrl"
-            source_url, source_host = normalize_source_url(
-                raw_url,
-                allow_http_localhost=settings.allow_http_localhost,
-                allow_http_public=store.effective_allow_http_public(),
-            )
-            parsed_url = urlparse(source_url)
-            if parsed_url.path in {"", "/"} and not parsed_url.query:
-                raise SourceUrlError("EXACT_ENTRY_REQUIRED", "exact 模式需要具体列表页，不能使用站点根目录")
-            if source_url in seen:
-                raise SourceUrlError("DUPLICATE_IN_BATCH", "批次内 URL 重复")
-            seen.add(source_url)
-            if store.source_exists(source_url):
-                raise SourceUrlError("SOURCE_ALREADY_EXISTS", "该 Source URL 已存在")
-            name = str(source_input.get("name", "")).strip() or source_host
-            scope_hint = str(source_input.get("scopeHint", "")).strip()
-            if len(name) > 200:
-                pointer = f"/sources/{index}/name"
-                raise SourceUrlError("VALIDATION_FAILED", "采集器名称不能超过 200 个字符")
-            if len(scope_hint) > 1000:
-                pointer = f"/sources/{index}/scopeHint"
-                raise SourceUrlError("VALIDATION_FAILED", "范围提示不能超过 1000 个字符")
-            collector = store.create_collector(
-                name,
-                intent,
-                source_url,
-                source_host,
-                scope_hint=scope_hint,
-                collection_id=collection_id,
-                collection_name=collection_name,
-                collection_version=collection_version,
-                require_existing_collection=bool(requested_collection_id),
-            )
-            results.append({"sourceUrl": raw_url, "status": "created", "collector": collector, "error": None})
-        except (SourceUrlError, ValueError) as exc:
-            if not isinstance(exc, SourceUrlError):
-                if str(exc) not in COLLECTION_ERRORS:
-                    raise
-                exc = SourceUrlError(str(exc), COLLECTION_ERRORS[str(exc)][1])
-            results.append(
-                {
-                    "sourceUrl": raw_url,
-                    "status": "rejected",
-                    "collector": None,
-                    "error": {
-                        "code": exc.code,
-                        "message": str(exc),
-                        "requestId": request.state.request_id,
-                        "retryable": False,
-                        "pointer": pointer,
-                        "details": {},
-                    },
-                }
-            )
-    created = sum(item["status"] == "created" for item in results)
-    value = {
-        "collectionId": collection_id if created or requested_collection_id else None,
-        "collectionName": collection_name,
-        "collectionVersion": collection_version if created or requested_collection_id else None,
-        "total": len(results),
-        "createdCount": created,
-        "rejectedCount": len(results) - created,
-        "results": results,
-    }
-    remember(scope, idempotency_key, body, 200, value)
-    return value
+            try:
+                allowed_fields = {"entryUrl", "mode", "name", "scopeHint"}
+                if not isinstance(raw, dict) or set(raw) - allowed_fields:
+                    raise SourceUrlError("VALIDATION_FAILED", "采集入口字段与 API 合同不一致")
+                mode = str(source_input.get("mode", "exact") or "exact").strip().lower()
+                if mode != "exact":
+                    pointer = f"/sources/{index}/mode"
+                    raise SourceUrlError("UNSUPPORTED_SOURCE_MODE", "当前版本仅支持 exact 模式")
+                pointer = f"/sources/{index}/entryUrl"
+                entry = entries[raw_url]
+                if isinstance(entry, SourceUrlError):
+                    raise entry
+                source_url, source_host = entry
+                parsed_url = urlparse(source_url)
+                if parsed_url.path in {"", "/"} and not parsed_url.query:
+                    raise SourceUrlError("EXACT_ENTRY_REQUIRED", "exact 模式需要具体列表页，不能使用站点根目录")
+                if source_url in seen:
+                    raise SourceUrlError("DUPLICATE_IN_BATCH", "批次内 URL 重复")
+                seen.add(source_url)
+                if db.source_exists(source_url):
+                    raise SourceUrlError("SOURCE_ALREADY_EXISTS", "该 Source URL 已存在")
+                name = str(source_input.get("name", "")).strip() or source_host
+                scope_hint = str(source_input.get("scopeHint", "")).strip()
+                if len(name) > 200:
+                    pointer = f"/sources/{index}/name"
+                    raise SourceUrlError("VALIDATION_FAILED", "采集器名称不能超过 200 个字符")
+                if len(scope_hint) > 1000:
+                    pointer = f"/sources/{index}/scopeHint"
+                    raise SourceUrlError("VALIDATION_FAILED", "范围提示不能超过 1000 个字符")
+                collector = db.create_collector(
+                    name,
+                    intent,
+                    source_url,
+                    source_host,
+                    scope_hint=scope_hint,
+                    collection_id=collection_id,
+                    collection_name=collection_name,
+                    collection_version=collection_version,
+                    require_existing_collection=bool(requested_collection_id),
+                )
+                results.append({"sourceUrl": raw_url, "status": "created", "collector": collector, "error": None})
+            except (SourceUrlError, ValueError) as exc:
+                if not isinstance(exc, SourceUrlError):
+                    if str(exc) not in COLLECTION_ERRORS:
+                        raise
+                    exc = SourceUrlError(str(exc), COLLECTION_ERRORS[str(exc)][1])
+                results.append(
+                    {
+                        "sourceUrl": raw_url,
+                        "status": "rejected",
+                        "collector": None,
+                        "error": {
+                            "code": exc.code,
+                            "message": str(exc),
+                            "requestId": request.state.request_id,
+                            "retryable": False,
+                            "pointer": pointer,
+                            "details": {},
+                        },
+                    }
+                )
+        created = sum(item["status"] == "created" for item in results)
+        value = {
+            "collectionId": collection_id if created or requested_collection_id else None,
+            "collectionName": collection_name,
+            "collectionVersion": collection_version if created or requested_collection_id else None,
+            "total": len(results),
+            "createdCount": created,
+            "rejectedCount": len(results) - created,
+            "results": results,
+        }
+        db.record(scope, idempotency_key, body, 200, value)
+        return value
 
 
 @app.post("/api/v1/collectors/{collector_id}/explorations", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
@@ -2156,7 +2177,7 @@ def start_exploration(
     if guidance is not None:
         replay_body["guidance"] = guidance
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/explorations")
-    with store.command(collector_id) as db:
+    with store.command(collector_id, source_work=True) as db:
         if found := replay(scope, idempotency_key, replay_body, request, db=db):
             return found
         collector = db.get_collector(collector_id)
@@ -2220,7 +2241,7 @@ def start_repair(
     note = (raw_note.strip() or None) if isinstance(raw_note, str) else None
     replay_body = {"collectorId": collector_id, "note": note}
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/repairs")
-    with store.command(collector_id) as db:
+    with store.command(collector_id, source_work=True) as db:
         if found := replay(scope, idempotency_key, replay_body, request, db=db):
             return found
         collector = db.get_collector(collector_id)
@@ -2317,22 +2338,25 @@ def cancel_operation(operation_id: str, request: Request, idempotency_key: str |
 
     if error := require_idempotency(request, idempotency_key):
         return error
-    if request.state.auth_user.get("agentTokenId"):
-        operation = store.get_operation(operation_id)
-        if operation is None:
-            return platform_error(request, "OPERATION_NOT_FOUND", "Operation 不存在", 404)
-        if operation.get("kind") != "run":
-            raise ScopeDenied
-    scope = principal_scope(request, f"POST:/operations/{operation_id}/cancel")
-    body = {"operationId": operation_id}
-    if found := replay(scope, idempotency_key, body, request):
-        return found
     try:
-        value = request_cancel(store, operation_id, request_audit(request))
-    except KeyError:
+        with store.command() as db:
+            if request.state.auth_user.get("agentTokenId"):
+                operation = db.get_operation(operation_id)
+                if operation is None:
+                    return platform_error(request, "OPERATION_NOT_FOUND", "Operation 不存在", 404)
+                if operation.get("kind") != "run":
+                    raise ScopeDenied
+            scope = principal_scope(request, f"POST:/operations/{operation_id}/cancel")
+            body = {"operationId": operation_id}
+            if found := replay(scope, idempotency_key, body, request, db=db):
+                return found
+            value = request_cancel(db, operation_id, request_audit(request))
+            db.record(scope, idempotency_key, body, 200, value)
+            return value
+    except KeyError as exc:
+        if exc.args != (operation_id,):
+            raise
         return platform_error(request, "OPERATION_NOT_FOUND", "Operation 不存在", 404)
-    remember(scope, idempotency_key, body, 200, value)
-    return value
 
 
 @app.get("/api/v1/ai-runs")
@@ -2467,7 +2491,7 @@ def start_run(collector_id: str, request: Request, response: Response, idempoten
         return error
     body = {"collectorId": collector_id}
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/runs")
-    with store.command(collector_id) as db:
+    with store.command(collector_id, source_work=True) as db:
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         try:
@@ -2488,7 +2512,7 @@ def reprocess_rejected(collector_id: str, request: Request, response: Response,
                        idempotency_key: str | None = Header(None, alias='Idempotency-Key')):
     if error := require_idempotency(request, idempotency_key):
         return error
-    with store.command(collector_id) as db:
+    with store.command(collector_id, source_work=True) as db:
         scope, body = f'POST:/collectors/{collector_id}/reprocess-rejected', {'collectorId': collector_id}
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found

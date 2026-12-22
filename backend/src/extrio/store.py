@@ -243,10 +243,15 @@ class Store:
         return self.dialect.transaction(self.database_url, self.path)
 
     @contextmanager
-    def command(self, collector_id: str | None = None) -> Iterator["CommandStore"]:
+    def command(self, collector_id: str | None = None, *, source_work: bool = False) -> Iterator["CommandStore"]:
         from extrio.collection_workflows import lock_collector
 
         with self.transaction() as conn:
+            if source_work:
+                # Match schedule dispatch and recovery ticks before acquiring any collector row.
+                from extrio.bounded_recovery import lock_control
+
+                lock_control(self, conn)
             if collector_id is not None:
                 lock_collector(self, conn, collector_id)
             yield CommandStore(self, conn)
@@ -1412,7 +1417,7 @@ class Store:
         with self.transaction() as connection:
             rows = connection.execute(
                 f"SELECT data FROM collector_schedules WHERE enabled={self.dialect.bool_true()} "
-                "AND next_run_at IS NOT NULL AND next_run_at<=? ORDER BY next_run_at",
+                "AND next_run_at IS NOT NULL AND next_run_at<=? ORDER BY next_run_at, collector_id",
                 (instant_iso,),
             ).fetchall()
             for row in rows:
@@ -1943,15 +1948,16 @@ class Store:
                 }
             ]
         with nullcontext(connection) if connection is not None else self.transaction() as connection:
+            from extrio.bounded_recovery import guard_source_work, lock_control
             from extrio.collection_workflows import lock_collector
             from extrio.collector_lifecycle import LifecycleError, active_blockers, require_active, source_execution_digest
 
+            if kind in {"run", "explore"}:
+                lock_control(self, connection)
             lock_collector(self, connection, collector_id)
             current_source = self.get_collector(collector_id, connection)
             require_active(current_source)
             if kind in {'run', 'explore'}:
-                from extrio.bounded_recovery import guard_source_work
-
                 guard_source_work(self, connection, current_source, job_payload.get('recoveryBatchId'))
             if expected_source_digest is not None and expected_source_digest != source_execution_digest(current_source):
                 raise LifecycleError("COLLECTOR_CONFLICT")
@@ -3591,6 +3597,11 @@ class CommandStore(Store):
 
         found = receipt(self, self.conn, scope, key, request)
         return (found[0], found[1]) if found else None
+
+    def lock_model_settings(self) -> None:
+        # Both model endpoints replace the same configuration, including on first insert.
+        if self.dialect.name == "postgresql":
+            self.conn.execute("SELECT pg_advisory_xact_lock(hashtext('extrio'), hashtext('model-settings'))")
 
     def record(self, scope: str, key: str, request: Any, status_code: int, response: dict[str, Any]) -> None:
         self.conn.execute(

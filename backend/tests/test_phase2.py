@@ -19,7 +19,7 @@ from extrio import analytics, app, user_cli
 from extrio.auth import hash_password
 from extrio.harvest import build_candidate
 from extrio.run_dispatch import RunDispatcher
-from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, CommandStore, payload_hash
+from extrio.store import DEFAULT_COLLECTION_POLICY, DEFAULT_COLLECTOR_SCHEDULE, CommandStore, payload_hash
 
 API = "/api/v1"
 P = API + "/proposals"
@@ -501,7 +501,12 @@ def test_full_notice_body_roundtrips_through_parquet_duckdb_and_query(admin):
     assert result.json()["rows"] == [{"chars": len(content)}]
 
 
-async def test_pending_approvals_survive_scheduled_run(admin):
+@pytest.mark.parametrize("action,payload", [
+    ("toggle_schedule", {"enabled": False}),
+    ("delete_collector", {}),
+    ("update_collector_intent", {"intent": "Changed"}),
+])
+async def test_pending_approvals_survive_scheduled_run(admin, action, payload):
     _, agent = create(admin, scopes=["proposals:create"])
     store = app.store
     source = ready_review_collector(store)
@@ -511,8 +516,7 @@ async def test_pending_approvals_survive_scheduled_run(admin):
     store.save_collector(source)
     assert admin.post(publish + "/approve").status_code == 200
     source = store.save_schedule(cid, {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
-    toggle = propose(admin, agent, source, payload={"enabled": False})
-    delete = propose(admin, agent, source, "delete_collector", {})
+    pending = propose(admin, agent, source, action, payload)
     store.claim_due_schedules(datetime.now(UTC) + timedelta(days=1))
     RunDispatcher(store, app.contracts, app.settings.tenant_id).dispatch_schedules()
 
@@ -523,9 +527,13 @@ async def test_pending_approvals_survive_scheduled_run(admin):
     await make_worker(store, Runtime()).process(store.claim_job(60))
     current = store.get_collector(cid)
     assert current["schedule"]["lastTriggeredAt"] and store.get_run(current["latestRunId"])["status"] == "succeeded"
-    assert admin.post(toggle + "/approve").json()["status"] == "executed"
-    assert not store.get_collector(cid)["schedule"]["enabled"]
-    assert admin.post(delete + "/approve").json()["status"] == "executed"
+    assert admin.post(pending + "/approve").json()["status"] == "executed"
+    if action == "delete_collector":
+        assert store.get_collector(cid) is None
+    elif action == "toggle_schedule":
+        assert not store.get_collector(cid)["schedule"]["enabled"]
+    else:
+        assert store.get_collector(cid)["intent"] == "Changed"
 
 
 @pytest.mark.parametrize("action,payload", [
@@ -550,40 +558,42 @@ def test_approvals_detect_semantic_changes_without_management_revision(admin, ac
     assert admin.get(proposal).json()["status"] == "pending"
 
 
+def race(admin, method, url, status, body=None):
+    headers = {"Idempotency-Key": "concurrent-write-command"}
+    barrier = threading.Barrier(4, timeout=10)
+
+    def submit(_):
+        barrier.wait()
+        return admin.request(method, url, headers=headers, json=body)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(submit, range(4)))
+    assert [r.status_code for r in results] == [status] * 4
+    assert sum(r.headers.get("Idempotency-Replayed") == "true" for r in results) == 3
+    if status == 204:
+        assert all(not r.content for r in results)
+        return
+    assert all(r.json() == results[0].json() for r in results)
+    return results[0].json()
+
+
 def test_concurrent_sink_commands_have_one_effect_and_one_receipt(admin):
     source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
     path = f"/api/v1/collectors/{source['id']}/sinks"
-    headers = {"Idempotency-Key": "concurrent-sink-command"}
+    headers = {"Idempotency-Key": "concurrent-write-command"}
 
-    def race(method, url, status, body=None):
-        barrier = threading.Barrier(4, timeout=10)
-
-        def submit(_):
-            barrier.wait()
-            return admin.request(method, url, headers=headers, json=body)
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            results = list(pool.map(submit, range(4)))
-        assert [r.status_code for r in results] == [status] * 4
-        assert sum(r.headers.get("Idempotency-Replayed") == "true" for r in results) == 3
-        if status == 204:
-            assert all(not r.content for r in results)
-            return
-        assert all(r.json() == results[0].json() for r in results)
-        return results[0].json()
-
-    created = race("POST", path, 201, {"url": "https://example.com/test"})
+    created = race(admin, "POST", path, 201, {"url": "https://example.com/test"})
     assert len(app.store.list_sinks_for_collector(source["id"])) == 1
     conflict = admin.post(path, headers=headers, json={"url": "https://example.com/other"})
     assert conflict.status_code == 409 and conflict.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
     target = path + "/" + created["id"]
-    assert race("PUT", target, 200, {"enabled": False})["version"] == 2
+    assert race(admin, "PUT", target, 200, {"enabled": False})["version"] == 2
     assert app.store.get_sink(created["id"])["version"] == 2
-    delivery = race("POST", target + "/test", 202)
+    delivery = race(admin, "POST", target + "/test", 202)
     assert len(app.store.list_deliveries_for_collector(source["id"])) == 1
-    race("POST", f"/api/v1/deliveries/{delivery['id']}/redeliver", 200)
+    race(admin, "POST", f"/api/v1/deliveries/{delivery['id']}/redeliver", 200)
     assert app.store.get_delivery(delivery["id"])["redeliveryCount"] == 1
-    race("DELETE", target, 204)
+    race(admin, "DELETE", target, 204)
     assert app.store.get_sink(created["id"]) is None
 
 
@@ -626,3 +636,160 @@ def test_unversioned_pending_proposals_keep_the_original_precondition(admin):
     assert admin.post(first + "/approve").status_code == 200
     conflict = admin.post(second + "/approve")
     assert conflict.status_code == 409 and conflict.json()["code"] == "REVISION_CONFLICT"
+
+
+def assert_stale(admin, path):
+    result = admin.post(path + "/approve")
+    assert result.status_code == 409 and result.json()["code"] == "REVISION_CONFLICT", result.text
+    assert admin.get(path).json()["status"] == "pending"
+
+
+def test_draft_approvals_cannot_invalidate_published_rule_or_schedule(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    change = propose(admin, agent, source, "update_collector_intent", {"intent": "Changed"})
+    delete = propose(admin, agent, source, "delete_collector", {})
+    toggle = propose(admin, agent, source)
+    source.update(
+        status="ready_review", candidate=build_candidate(source, app.contracts, LIST_HTML, [("https://example.com/detail/a", DETAIL_HTML)])
+    )
+    store.save_collector(source)
+    publish = propose(admin, agent, source, "publish_rule", {"reviewDecisions": REVIEW_DECISIONS})
+    assert admin.post(publish + "/approve").status_code == 200
+    assert_stale(admin, toggle)
+    live = store.save_schedule(source["id"], {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
+    assert_stale(admin, change)
+    assert_stale(admin, delete)
+    assert store.get_collector(source["id"]) == live
+
+
+def test_each_execution_input_invalidates_pending_approvals(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    store = app.store
+    source = ready_review_collector(store)
+    edit = propose(admin, agent, source, "update_collector_intent", {"intent": "Changed"})
+    delete = propose(admin, agent, source, "delete_collector", {})
+    toggle = propose(admin, agent, source)
+    for key, value, stale in [
+        ("activeRuleVersion", "replacement", [edit, delete, toggle]),
+        ("status", "exploring", [edit, delete, toggle]),
+        ("collectionVersion", "replacement", [edit, delete]),
+        ("pendingCollectionVersion", "new", [edit, delete]),
+        ("candidate", None, [edit]),
+    ]:
+        store.save_collector({**source, key: value})
+        for path in stale:
+            assert_stale(admin, path)
+    store.save_collector(source)
+    policy = source["collectionPolicy"]
+    store.create_collection_policy(source["id"], {**DEFAULT_COLLECTION_POLICY, "maxPages": policy["maxPages"] + 1})
+    assert_stale(admin, toggle)
+    store.save_schedule(source["id"], {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
+    assert_stale(admin, edit)
+    assert_stale(admin, delete)
+
+
+def test_delete_binds_history_and_sink_identity_even_with_unchanged_counts(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    store = app.store
+    source = store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    cid = source["id"]
+    draft = propose(admin, agent, source, "delete_collector", {})
+    store.save_schedule(cid, DEFAULT_COLLECTOR_SCHEDULE)  # New history, still disabled.
+    assert_stale(admin, draft)
+    path = f"{API}/collectors/{cid}/sinks"
+
+    def add_sink(suffix):
+        result = admin.post(path, headers={"Idempotency-Key": "create-sink-for-" + suffix}, json={"url": "https://example.com/" + suffix})
+        assert result.status_code == 201
+        return result.json()["id"]
+
+    original = add_sink("one")
+    delete = propose(admin, agent, source, "delete_collector", {})
+    store.delete_sink(original)
+    add_sink("two")
+    assert_stale(admin, delete)
+
+
+def test_toggle_tolerates_legacy_source_without_schedule(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    source = app.store.save_schedule(source["id"], {**DEFAULT_COLLECTOR_SCHEDULE, "cronExpression": "5 9 * * *"})
+    source.pop("schedule")
+    app.store.save_collector(source)
+    path = propose(admin, agent, source)
+    assert admin.post(path + "/approve").json()["status"] == "executed"
+    assert app.store.get_collector(source["id"])["schedule"]["cronExpression"] == "5 9 * * *"
+
+
+def model_body(index):
+    providers = [
+        {"id": name, "name": name, "provider": "openai", "baseUrl": "https://example.com/v1", "enabled": True}
+        for name in ("provider_legacy", "provider_other")
+    ]
+    providers[index]["apiKey"] = "fixture-" + str(index)
+    return {"providers": providers, "models": [], "defaultModelId": None}
+
+
+def test_concurrent_commands_replay_the_same_committed_result(admin):
+    user = race(admin, "POST", API + "/users", 201, {"username": "member", "password": "member-test", "role": "engineer"})
+    updated = race(admin, "PATCH", API + "/users/" + user["id"], 200, {"displayName": "Updated", "password": "updated-test"})
+    assert updated["displayName"] == "Updated"
+    race(admin, "PUT", API + "/settings/platform", 200, {"allowAnonymousHttp": False})
+    saved = race(admin, "PUT", API + "/settings/models", 200, model_body(0))
+    assert saved["providers"][0]["credentialConfigured"]
+    legacy = {"provider": "openai", "baseUrl": "https://example.com/v1", "model": "fixture", "secretRef": "env:EXTRIO_FIXTURE"}
+    race(admin, "PUT", API + "/settings/model", 200, legacy)
+    assert "provider_legacy" not in app.provider_credentials(app.store)
+    batch = {"collectionName": "Batch", "intent": "Collect", "sources": [{"entryUrl": f"https://example.com/{i}"} for i in range(3)]}
+    result = race(admin, "POST", API + "/collectors/batch", 200, batch)
+    assert result["createdCount"] == 3
+    assert {row["collectionId"] for row in app.store.list_collectors()} == {result["collectionId"]}
+    body = {"name": "Single", "intent": "Collect", "sourceUrl": "https://example.com/single"}
+    source = race(admin, "POST", API + "/collectors", 201, body)
+    operation = admin.post(API + "/collectors/" + source["id"] + "/explorations", headers={"Idempotency-Key": "start-for-cancel-test"})
+    assert operation.status_code == 202
+    cancelled = race(admin, "POST", API + "/operations/" + operation.json()["id"] + "/cancel", 200)
+    assert cancelled["status"] == "cancelled"
+
+
+def test_concurrent_model_updates_preserve_each_others_keys(admin):
+    barrier = threading.Barrier(2, timeout=10)
+
+    def submit(index):
+        barrier.wait()
+        return admin.put(API + "/settings/models", headers={"Idempotency-Key": f"model-concurrent-{index}"}, json=model_body(index))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(submit, range(2)))
+    assert all(r.status_code == 200 for r in responses)
+    assert sorted(sum(p["credentialConfigured"] for p in r.json()["providers"]) for r in responses) == [1, 2]
+    credentials = app.provider_credentials(app.store)
+    for index, key in enumerate(("provider_legacy", "provider_other")):
+        assert app.credential_cipher.decrypt(credentials[key]) == f"fixture-{index}"
+
+
+def test_failed_receipt_rolls_back_batch_user_password_and_configuration(admin, monkeypatch):
+    store = app.store
+    user = store.create_user(username="member", role="engineer", display_name="Member", password_hash="fixture")
+    initial = store.get_auth_credentials("member")
+
+    def fail_record(*args):
+        raise RuntimeError("receipt failed")
+
+    monkeypatch.setattr(CommandStore, "record", fail_record)
+    headers = {"Idempotency-Key": "receipt-rollback-test"}
+    with pytest.raises(RuntimeError, match="receipt failed"):
+        admin.patch(API + "/users/" + user["id"], headers=headers, json={"role": "reviewer", "password": "changed-test"})
+    assert store.get_auth_credentials("member") == initial
+    assert store.get_user(user["id"]) == user
+    with pytest.raises(RuntimeError, match="receipt failed"):
+        admin.put(API + "/settings/models", headers=headers, json=model_body(0))
+    assert not store.get_platform_setting("model-configurations")
+    assert not store.get_platform_setting("model-provider-credentials")
+    with pytest.raises(RuntimeError, match="receipt failed"):
+        admin.post(API + "/collectors/batch", headers=headers, json={
+            "collectionName": "Batch", "intent": "Collect", "sources": [{"entryUrl": f"https://example.com/{i}"} for i in range(2)],
+        })
+    assert not store.list_collectors() and not store.list_collections()

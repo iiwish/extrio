@@ -28,12 +28,9 @@ def instant(value):
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
-def lock_control(store, connection, *, wait=True):
+def lock_control(store, connection):
     if store.dialect.name == 'postgresql':
-        if wait:
-            connection.execute('SELECT pg_advisory_xact_lock(?)', (CONTROL_LOCK,))
-        elif not connection.execute('SELECT pg_try_advisory_xact_lock(?) AS locked', (CONTROL_LOCK,)).fetchone()['locked']:
-            raise RecoveryError('SOURCE_RECOVERY_ACTIVE')
+        connection.execute('SELECT pg_advisory_xact_lock(?)', (CONTROL_LOCK,))
 
 
 def get(store, identifier, connection=None):
@@ -75,8 +72,7 @@ def hosts(store, source, connection):
 
 
 def guard_source_work(store, connection, source, owner=None):
-    # Nonblocking acquisition avoids reversing existing collector/job lock order.
-    lock_control(store, connection, wait=False)
+    # Callers hold CONTROL_LOCK before locking the collector.
     rows = connection.execute("SELECT data FROM recovery_batches WHERE status IN ('cooling_down','running','cancelling') "
                               'OR hold_until > ?', (iso(datetime.now(UTC)),)).fetchall()
     for row in rows:
