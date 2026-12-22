@@ -20,6 +20,7 @@ from extrio.integrity import IntegrityError, canonical_bytes, verify_rule_attest
 from extrio.job_control import JobCancelled, JobLeaseLost, JobTimedOut, finish_resources, owned_transaction, renew_job
 from extrio.model_budget import BudgetError
 from extrio.model_gateway import CompilationContextError, ModelRepairNotApplicableError, ModelRuleCompiler
+from extrio.run_dispatch import RunDispatcher
 from extrio.runtime import CrawleeRuntime
 from extrio.runtime_health import HEARTBEAT_SECONDS, WorkerHeartbeat, deployment_digest
 from extrio.source_network import SourceNetworkError
@@ -738,28 +739,44 @@ class Worker:
             try:
                 await self._serve_active()
             finally:
-                self.store.close()
+                await _in_thread(self.store.close)
 
     async def _serve_active(self) -> None:
-        self.store.initialize()
-        self.heartbeat.pulse()
+        await _in_thread(self.store.initialize)
+        await _in_thread(self.heartbeat.pulse)
+        dispatcher = RunDispatcher(self.store, self.contracts, self.settings.tenant_id)
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         retention_task = asyncio.create_task(self._retention_loop())
         try:
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="analytics") as executor:
                 self._publisher = AnalyticsPublisher(self.store, executor)
-                delivery_task = asyncio.create_task(self._delivery_loop())
+                background = [
+                    asyncio.create_task(self._delivery_loop()),
+                    asyncio.create_task(self._dispatch_loop(dispatcher.dispatch_schedules)),
+                    asyncio.create_task(self._dispatch_loop(dispatcher.dispatch_recovery)),
+                ]
                 try:
                     await self._serve_jobs()
                 finally:
                     self.stop_event.set()
-                    await delivery_task
+                    await asyncio.gather(*background)
         finally:
             self._publisher = None
             heartbeat_task.cancel()
             retention_task.cancel()
             await asyncio.gather(heartbeat_task, retention_task, return_exceptions=True)
-            self.heartbeat.stop()
+            await _in_thread(self.heartbeat.stop)
+
+    async def _dispatch_loop(self, dispatch: Callable[[], None]) -> None:
+        while not self.stop_event.is_set():
+            try:
+                await _in_thread(dispatch)
+            except Exception:
+                logger.exception("%s failed", dispatch.__name__)
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=self.settings.schedule_poll_seconds)
+            except TimeoutError:
+                pass
 
     async def _retention_loop(self) -> None:
         from extrio.local_evidence import prune_expired_evidence

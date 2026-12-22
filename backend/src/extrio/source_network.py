@@ -85,9 +85,9 @@ class _HostGate:
 
     def defer(self, seconds: int) -> None:
         # The scheduled callback keeps this weakly indexed gate alive even
-        # after the last Run closes, but only until Retry-After expires.
+        # after the last Run closes, for at most an hour per hint.
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + seconds
+        deadline = loop.time() + min(seconds, 3600.0)
         if self.cooldown is not None:
             if self.cooldown.when() >= deadline:
                 return

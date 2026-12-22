@@ -3,15 +3,14 @@ import copy
 import csv
 import io
 import json
-import logging
 import os
 import re
 import tempfile
 import threading
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, asynccontextmanager, suppress
-from datetime import date, datetime, timedelta
+from contextlib import ExitStack, asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, TextIO
 from urllib.parse import urlparse
@@ -65,10 +64,10 @@ from extrio.integrity import (
     calculate_rule_digest,
     digest_value,
     immutable_rule_version,
-    verify_rule_attestation,
 )
 from extrio.local_evidence import evidence_status
 from extrio.metrics import METRICS_CONTENT_TYPE, render_metrics
+from extrio.run_dispatch import RunDispatcher, RunStartError
 from extrio.runtime_health import deployment_digest, runtime_status
 from extrio.security import SourceUrlError, normalize_source_url, trusted_client_identity
 from extrio.store import (
@@ -79,7 +78,6 @@ from extrio.store import (
     InvalidCursor,
     Store,
     UsernameTaken,
-    payload_hash,
     stable_id,
 )
 from extrio.store_dialect import DialectConnection
@@ -92,74 +90,6 @@ credential_cipher = CredentialCipher(settings.credential_encryption_key_path)
 TERMINAL = {"succeeded", "failed", "cancelled", "timed_out"}
 ALLOWED_MODEL_PROVIDERS = {"openai", "deepseek", "qwen", "custom"}
 MODEL_PROVIDER_NAMES = {"openai": "OpenAI", "deepseek": "DeepSeek", "qwen": "阿里云百炼", "custom": "OpenAI 兼容服务"}
-mutation_lock = threading.RLock()
-logger = logging.getLogger(__name__)
-
-
-async def schedule_dispatch_loop() -> None:
-    while True:
-        try:
-            with mutation_lock:
-                store.claim_due_schedules()
-            for occurrence in store.pending_schedule_occurrences():
-                try:
-                    dispatch_schedule_occurrence(occurrence)
-                except Exception:
-                    logger.exception("Schedule occurrence dispatch failed: %s", occurrence["occurrenceKey"])
-        except Exception:  # noqa: BLE001
-            logger.exception("Schedule dispatch failed")
-        await asyncio.sleep(settings.schedule_poll_seconds)
-
-
-async def recovery_dispatch_loop() -> None:
-    from extrio.bounded_recovery import tick
-
-    while True:
-        try:
-            tick(store, create_run_operation)
-        except Exception:
-            logger.exception('Bounded recovery dispatch failed; no success inferred')
-        await asyncio.sleep(settings.schedule_poll_seconds)
-
-
-def dispatch_schedule_occurrence(occurrence: dict[str, Any]) -> None:
-    from extrio.collection_workflows import lock_collector
-
-    with store.transaction() as connection:
-        blocker = None
-        try:
-            lock_collector(store, connection, occurrence["collectorId"])
-        except LifecycleError as exc:
-            blocker = exc
-        row = connection.execute(
-            "SELECT status FROM schedule_occurrences WHERE occurrence_key=?"
-            + (" FOR UPDATE" if store.dialect.name == "postgresql" else ""),
-            (occurrence["occurrenceKey"],),
-        ).fetchone()
-        if not row or row["status"] != "claimed":
-            return
-        try:
-            if blocker:
-                raise blocker
-            schedule = store._decode(connection.execute(
-                "SELECT data FROM collector_schedules WHERE id=? AND collector_id=?",
-                (occurrence["scheduleId"], occurrence["collectorId"]),
-            ).fetchone())
-            if not schedule or not schedule["enabled"]:
-                raise RunStartError("SCHEDULE_DISABLED", "Schedule is disabled")
-            seed = f"{schedule['id']}\n{schedule['revision']}\n{occurrence['scheduledAt']}"
-            if occurrence["occurrenceKey"] != f"occurrence_{payload_hash(seed)[:32]}":
-                raise RunStartError("SCHEDULE_CHANGED", "Schedule revision changed")
-            operation = create_run_operation(occurrence["collectorId"], connection)
-        except (RunStartError, LifecycleError) as exc:
-            store.finish_schedule_occurrence(
-                occurrence["occurrenceKey"], status="skipped", run_id=None, reason=exc.code, connection=connection,
-            )
-        else:
-            # The job and its receipt commit together; an interrupted dispatch remains pending.
-            store.finish_schedule_occurrence(
-                occurrence["occurrenceKey"], status="dispatched", run_id=operation["resourceId"], reason=None, connection=connection,
-            )
 
 
 def persist_published_rule(
@@ -218,22 +148,8 @@ def persist_published_rule(
     )
 
 
-def verified_run_integrity(collector: dict[str, Any], connection: DialectConnection | None = None) -> dict[str, Any]:
-    rule_version_id = collector.get("activeRuleVersion")
-    rule_version = store.get_rule_version(rule_version_id, connection) if rule_version_id else None
-    attestation = store.latest_rule_attestation(rule_version_id, connection) if rule_version_id else None
-    signing_key = store.get_signing_key(attestation["keyId"], connection) if attestation else None
-    if not rule_version or not attestation or not signing_key:
-        raise IntegrityError("published rule does not have a complete integrity bundle")
-    verified = verify_rule_attestation(
-        spec=rule_version["gatherSpec"],
-        attestation=attestation,
-        signing_key=signing_key,
-        contracts=contracts,
-        expected_rule_version_id=rule_version_id,
-        expected_tenant_id=settings.tenant_id,
-    )
-    return {**verified, "ruleVersionId": rule_version_id}
+def verified_run_integrity(collector, connection=None):
+    return RunDispatcher(store, contracts, settings.tenant_id).verified_run_integrity(collector, connection)
 
 
 def next_rule_version_id(collector_id: str, version: int) -> str:
@@ -511,9 +427,9 @@ def require_idempotency(request: Request, key: str | None) -> JSONResponse | Non
     return None
 
 
-def replay(scope: str, key: str, body: Any, request: Request) -> JSONResponse | None:
+def replay(scope: str, key: str, body: Any, request: Request, *, db: Store | None = None) -> JSONResponse | None:
     try:
-        result = store.idempotency_replay(scope, key, body)
+        result = (db or store).idempotency_replay(scope, key, body)
     except IdempotencyConflict:
         return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
     if result is None:
@@ -526,14 +442,23 @@ def remember(scope: str, key: str, body: Any, status: int, value: dict[str, Any]
     store.remember_idempotency(scope, key, body, status, value)
 
 
-async def read_contract_body(
+async def request_body(request: Request) -> bytes:
+    return await request.body()
+
+
+# Receive asynchronously, then parse and execute the whole contract in FastAPI's thread pool.
+RequestBody = Annotated[bytes, Depends(request_body)]
+
+
+def read_contract_body(
     request: Request,
+    raw_body: bytes,
     *,
     required: set[str],
     optional: set[str] | None = None,
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
     try:
-        body = await request.json()
+        body = json.loads(raw_body)
     except Exception:  # noqa: BLE001
         return None, platform_error(request, "VALIDATION_FAILED", "请求体必须是有效 JSON 对象", 422, pointer="/")
     fields = set(body) if isinstance(body, dict) else set()
@@ -543,8 +468,7 @@ async def read_contract_body(
     return body, None
 
 
-@asynccontextmanager
-async def active_lifespan(_app: FastAPI):
+def initialize_api(_app: FastAPI):
     store.initialize()
     _app.state.deployment_digest = deployment_digest(settings)
     if settings.seed_demo and not store.list_collectors():
@@ -573,27 +497,16 @@ async def active_lifespan(_app: FastAPI):
                     actor_id="system_startup",
                     action="rule.integrity_bootstrapped",
                 )
-    schedule_task = asyncio.create_task(schedule_dispatch_loop())
-    recovery_task = asyncio.create_task(recovery_dispatch_loop())
-    try:
-        yield
-    finally:
-        schedule_task.cancel()
-        recovery_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await schedule_task
-        with suppress(asyncio.CancelledError):
-            await recovery_task
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     with instance_lock(settings.artifact_path):
         try:
-            async with active_lifespan(_app):
-                yield
+            await asyncio.to_thread(initialize_api, _app)
+            yield
         finally:
-            store.close()
+            await asyncio.to_thread(store.close)
 
 
 class ScopeDenied(Exception):
@@ -654,10 +567,10 @@ async def request_id_middleware(request: Request, call_next):
     else:
         token = request.cookies.get(settings.auth_cookie_name, "")
         if token:
-            session_user = store.get_auth_session(session_token_hash(token))
+            session_user = await asyncio.to_thread(store.get_auth_session, session_token_hash(token))
             if session_user is not None and not session_user.get("enabled", True):
                 # Disabled accounts lose their sessions immediately; the request is unauthenticated.
-                store.delete_auth_session(session_token_hash(token))
+                await asyncio.to_thread(store.delete_auth_session, session_token_hash(token))
                 session_user = None
             request.state.auth_user = session_user
 
@@ -854,10 +767,10 @@ def get_auth_state(request: Request):
 
 
 @app.post("/api/v1/auth/setup")
-async def setup_auth(request: Request):
+def setup_auth(request: Request, raw_body: RequestBody):
     if not settings.auth_enabled:
         return platform_error(request, "FORBIDDEN", "当前部署未启用身份认证", 409)
-    body, body_error = await read_contract_body(request, required={"username", "password"}, optional={"displayName"})
+    body, body_error = read_contract_body(request, raw_body, required={"username", "password"}, optional={"displayName"})
     if body_error:
         return body_error
     try:
@@ -879,10 +792,10 @@ async def setup_auth(request: Request):
 
 
 @app.post("/api/v1/auth/login")
-async def login(request: Request):
+def login(request: Request, raw_body: RequestBody):
     if not settings.auth_enabled:
         return platform_error(request, "FORBIDDEN", "当前部署未启用身份认证", 409)
-    body, body_error = await read_contract_body(request, required={"username", "password"})
+    body, body_error = read_contract_body(request, raw_body, required={"username", "password"})
     if body_error:
         return body_error
     username = str(body.get("username", "")).strip()
@@ -921,14 +834,15 @@ def list_users():
 
 
 @app.post("/api/v1/users", status_code=201, dependencies=[require_roles(ROLE_ADMINISTRATOR)])
-async def create_user(
+def create_user(
     request: Request,
+    raw_body: RequestBody,
     response: Response,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"username", "password", "role"}, optional={"displayName"})
+    body, body_error = read_contract_body(request, raw_body, required={"username", "password", "role"}, optional={"displayName"})
     if body_error:
         return body_error
     scope = "POST:/users"
@@ -956,14 +870,15 @@ async def create_user(
 
 
 @app.patch("/api/v1/users/{user_id}", dependencies=[require_roles(ROLE_ADMINISTRATOR)])
-async def update_user(
+def update_user(
     user_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required=set(), optional={"role", "displayName", "enabled", "password"})
+    body, body_error = read_contract_body(request, raw_body, required=set(), optional={"role", "displayName", "enabled", "password"})
     if body_error:
         return body_error
     scope = f"PATCH:/users/{user_id}"
@@ -1088,12 +1003,13 @@ def get_collector_lifecycle(collector_id: str, request: Request):
 
 
 @app.post("/api/v1/collectors/{collector_id}/lifecycle", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def manage_collector_lifecycle(
-    collector_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")
+def manage_collector_lifecycle(
+    collector_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, error = await read_contract_body(request, required={"action", "planDigest"})
+    body, error = read_contract_body(request, raw_body, required={"action", "planDigest"})
     if error:
         return error
     if body["action"] not in ("archive", "restore", "delete") or not isinstance(body["planDigest"], str):
@@ -1116,10 +1032,13 @@ def get_collector_reassignment(collector_id: str, request: Request, target_colle
 
 
 @app.post("/api/v1/collectors/{collector_id}/reassignment", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def reassign_collector(collector_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def reassign_collector(
+    collector_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, error = await read_contract_body(request, required={"targetCollectionId", "planDigest", "confirmedChanges"})
+    body, error = read_contract_body(request, raw_body, required={"targetCollectionId", "planDigest", "confirmedChanges"})
     if error:
         return error
     if (
@@ -1157,31 +1076,36 @@ def collection_field_suggestions(collection_id: str, request: Request):
 
 
 @app.post("/api/v1/collections/{collection_id}/apply-template", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def apply_collection_template(
-    collection_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")
+def apply_collection_template(
+    collection_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    return await execute_field_workflow(request, collection_id, "apply-template", idempotency_key)
+    return execute_field_workflow(request, raw_body, collection_id, "apply-template", idempotency_key)
 
 
 @app.post("/api/v1/collections/{collection_id}/field-suggestions", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def start_field_suggestion(collection_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
-    return await execute_field_workflow(request, collection_id, "field-suggestions", idempotency_key)
+def start_field_suggestion(
+    collection_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
+    return execute_field_workflow(request, raw_body, collection_id, "field-suggestions", idempotency_key)
 
 
 @app.post("/api/v1/collections/{collection_id}/field-suggestions/{suggestion_id}/apply", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def apply_field_suggestion(
-    collection_id: str, suggestion_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")
+def apply_field_suggestion(
+    collection_id: str, suggestion_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    return await execute_field_workflow(request, collection_id, "apply-suggestion", idempotency_key, suggestion_id)
+    return execute_field_workflow(request, raw_body, collection_id, "apply-suggestion", idempotency_key, suggestion_id)
 
 
-async def execute_field_workflow(request, collection_id, kind, key, suggestion_id=None):
+def execute_field_workflow(request, raw_body: bytes, collection_id, kind, key, suggestion_id=None):
     from extrio.field_suggestions import field_workflow_command
 
     if error := require_idempotency(request, key):
         return error
     extra = {"templateId"} if kind == "apply-template" else {"selectedKeys"} if kind == "apply-suggestion" else set()
-    body, error = await read_contract_body(request, required={"revision"} | extra)
+    body, error = read_contract_body(request, raw_body, required={"revision"} | extra)
     if error:
         return error
     if type(body["revision"]) is not int or body["revision"] < 1:
@@ -1252,13 +1176,13 @@ def collection_detail(collection_id: str, request: Request):
     }
 
 
-async def execute_collection_command(request: Request, collection_id: str | None, key: str | None):
+def execute_collection_command(request: Request, raw_body: bytes, collection_id: str | None, key: str | None):
     if error := require_idempotency(request, key):
         return error
     method = request.method
     required = {"name", "intent"} if method == "POST" else {"revision"}
     optional = {"name", "intent", "status", "fieldDraft"} if method == "PATCH" else set()
-    body, error = await read_contract_body(request, required=required, optional=optional)
+    body, error = read_contract_body(request, raw_body, required=required, optional=optional)
     if error:
         return error
     for field, maximum in (("name", 200), ("intent", 10000)):
@@ -1307,18 +1231,24 @@ async def execute_collection_command(request: Request, collection_id: str | None
 
 
 @app.post("/api/v1/collections", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def create_collection(request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
-    return await execute_collection_command(request, None, idempotency_key)
+def create_collection(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+    return execute_collection_command(request, raw_body, None, idempotency_key)
 
 
 @app.patch("/api/v1/collections/{collection_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def update_collection(collection_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
-    return await execute_collection_command(request, collection_id, idempotency_key)
+def update_collection(
+    collection_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
+    return execute_collection_command(request, raw_body, collection_id, idempotency_key)
 
 
 @app.delete("/api/v1/collections/{collection_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def delete_collection(collection_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
-    return await execute_collection_command(request, collection_id, idempotency_key)
+def delete_collection(
+    collection_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
+    return execute_collection_command(request, raw_body, collection_id, idempotency_key)
 
 
 @app.post(
@@ -1326,9 +1256,10 @@ async def delete_collection(collection_id: str, request: Request, idempotency_ke
     status_code=201,
     dependencies=[require_roles(*REVIEWER_OR_ADMIN)],
 )
-async def publish_collection_version(
+def publish_collection_version(
     collection_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
@@ -1336,7 +1267,7 @@ async def publish_collection_version(
     target = store.get_collection(collection_id)
     if target is None:
         return platform_error(request, "COLLECTION_NOT_FOUND", COLLECTION_ERRORS["COLLECTION_NOT_FOUND"][1], 404)
-    body, error = await read_contract_body(request, required={"revision"}, optional={"note"})
+    body, error = read_contract_body(request, raw_body, required={"revision"}, optional={"note"})
     if error:
         return error
     if type(body["revision"]) is not int or body["revision"] < 1:
@@ -1411,26 +1342,28 @@ def get_collection_migration(collector_id: str, request: Request, target_version
 
 
 @app.post("/api/v1/collectors/{collector_id}/collection-migration", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
-async def migrate_collection_version(
-    collector_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")
+def migrate_collection_version(
+    collector_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    return await execute_migration(request, collector_id, idempotency_key)
+    return execute_migration(request, raw_body, collector_id, idempotency_key)
 
 
 @app.post("/api/v1/collectors/{collector_id}/collection-migration/cancel", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
-async def cancel_collection_migration(
-    collector_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")
+def cancel_collection_migration(
+    collector_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    return await execute_migration(request, collector_id, idempotency_key, cancel=True)
+    return execute_migration(request, raw_body, collector_id, idempotency_key, cancel=True)
 
 
-async def execute_migration(request, collector_id, key, *, cancel=False):
+def execute_migration(request, raw_body: bytes, collector_id, key, *, cancel=False):
     from extrio.collection_workflows import migration_command
 
     if error := require_idempotency(request, key):
         return error
-    body, error = await read_contract_body(
-        request, required={"targetVersionId"} if cancel else {"targetVersionId", "planDigest", "confirmedChanges"}
+    body, error = read_contract_body(
+        request, raw_body, required={"targetVersionId"} if cancel else {"targetVersionId", "planDigest", "confirmedChanges"}
     )
     if error:
         return error
@@ -1443,8 +1376,7 @@ async def execute_migration(request, collector_id, key, *, cancel=False):
     ):
         return platform_error(request, "VALIDATION_FAILED", "迁移计划或审核决定无效", 422)
     try:
-        with mutation_lock:
-            status, value, replayed = migration_command(store, collector_id, body, key, request_audit(request), cancel=cancel)
+        status, value, replayed = migration_command(store, collector_id, body, key, request_audit(request), cancel=cancel)
         return JSONResponse(value, status_code=status, headers={"Idempotency-Replayed": "true"} if replayed else {})
     except (ValueError, IdempotencyConflict) as exc:
         return collection_workflow_error(request, exc)
@@ -1457,10 +1389,10 @@ def get_model_setting():
 
 
 @app.put("/api/v1/settings/model", dependencies=[require_roles(*ADMIN_ONLY)])
-async def update_model_setting(request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def update_model_setting(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"provider", "baseUrl", "model", "secretRef"})
+    body, body_error = read_contract_body(request, raw_body, required={"provider", "baseUrl", "model", "secretRef"})
     if body_error:
         return body_error
     scope = "PUT:/settings/model"
@@ -1511,10 +1443,13 @@ def get_model_configuration():
 
 
 @app.put("/api/v1/settings/models", dependencies=[require_roles(*ADMIN_ONLY)])
-async def update_model_configuration(request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def update_model_configuration(
+    request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"providers", "models", "defaultModelId"})
+    body, body_error = read_contract_body(request, raw_body, required={"providers", "models", "defaultModelId"})
     if body_error:
         return body_error
     scope = "PUT:/settings/models"
@@ -1569,10 +1504,10 @@ def get_platform_settings():
 
 
 @app.put("/api/v1/settings/platform", dependencies=[require_roles(*ADMIN_ONLY)])
-async def update_platform_settings(request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def update_platform_settings(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"allowAnonymousHttp"})
+    body, body_error = read_contract_body(request, raw_body, required={"allowAnonymousHttp"})
     if body_error:
         return body_error
     scope = "PUT:/settings/platform"
@@ -1615,14 +1550,15 @@ def get_collector(collector_id: str, request: Request):
 
 
 @app.patch("/api/v1/collectors/{collector_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def update_collector_definition(
+def update_collector_definition(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"name", "intent", "sourceUrl", "managementRevision"})
+    body, body_error = read_contract_body(request, raw_body, required={"name", "intent", "sourceUrl", "managementRevision"})
     if body_error:
         return body_error
     if (
@@ -1688,11 +1624,13 @@ def _normalize_candidate_pagination(value: Any) -> dict[str, Any] | None:
 def _validate_candidate_against_latest_samples(
     collector: dict[str, Any],
     candidate: dict[str, Any],
+    *,
+    db: Store | None = None,
 ) -> list[dict[str, Any]]:
     operation = next(
         (
             item
-            for item in store.list_operations()
+            for item in (db or store).list_operations()
             if item.get("kind") == "explore"
             and item.get("resourceId") == collector["id"]
             and item.get("status") == "succeeded"
@@ -1755,30 +1693,29 @@ def _validate_candidate_against_latest_samples(
 
 
 @app.patch("/api/v1/collectors/{collector_id}/candidate-rule", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def update_candidate_rule(
+def update_candidate_rule(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    required = {"listSelector", "detailLinkSelector", "pagination", "fields"}
-    allowed = required | {"listFields", 'listDateSelector', 'officialResolutionVersion'}
-    try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001
-        return platform_error(request, "VALIDATION_FAILED", "请求体必须是有效 JSON 对象", 422, pointer="/")
-    if not isinstance(body, dict) or not required.issubset(body) or not set(body).issubset(allowed):
-        return platform_error(request, "VALIDATION_FAILED", "请求字段与 API 合同不一致", 422, pointer="/")
-    with mutation_lock:
+    body, error = read_contract_body(
+        request, raw_body, required={"listSelector", "detailLinkSelector", "pagination", "fields"},
+        optional={"listFields", "listDateSelector", "officialResolutionVersion"},
+    )
+    if error:
+        return error
+    with store.command(collector_id) as db:
         scope = f"PATCH:/collectors/{collector_id}/candidate-rule"
-        if found := replay(scope, idempotency_key, body, request):
+        if found := replay(scope, idempotency_key, body, request, db=db):
             return found
-        collector = store.get_collector(collector_id)
+        collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
         require_active(collector)
-        if collector.get("activeOperationId") or store.has_active_run(collector_id):
+        if collector.get("activeOperationId") or db.has_active_run(collector_id):
             return platform_error(request, "OPERATION_ALREADY_ACTIVE", "异步任务运行期间不能修改候选规则", 409)
         candidate = copy.deepcopy(collector.get("candidate"))
         if not candidate:
@@ -1935,7 +1872,7 @@ async def update_candidate_rule(
         for field in candidate["fields"]:
             field["selector"] = selectors[field["key"]]
         try:
-            preview_items = _validate_candidate_against_latest_samples(collector, candidate)
+            preview_items = _validate_candidate_against_latest_samples(collector, candidate, db=db)
         except Exception as exc:  # noqa: BLE001
             return platform_error(
                 request,
@@ -1951,78 +1888,83 @@ async def update_candidate_rule(
             reviewDecisions=None,
             updatedAt="刚刚",
         )
-        store.save_collector(collector)
-        remember(scope, idempotency_key, body, 200, collector)
+        db.save_collector(collector)
+        db.record(scope, idempotency_key, body, 200, collector)
         return collector
 
 
 @app.post("/api/v1/collectors/{collector_id}/collection-policy", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def save_collection_policy(
+def save_collection_policy(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
     required = {"mode", "initialWindowDays", "lookbackDays", "consecutiveOlderPages", "maxPages", "maxItems", "timezone"}
-    body, body_error = await read_contract_body(request, required=required, optional={'checkpointMode'})
+    body, body_error = read_contract_body(request, raw_body, required=required, optional={'checkpointMode'})
     if body_error:
         return body_error
-    with mutation_lock:
+    with store.command(collector_id) as db:
         scope = f"POST:/collectors/{collector_id}/collection-policy"
-        if found := replay(scope, idempotency_key, body, request):
+        if found := replay(scope, idempotency_key, body, request, db=db):
             return found
-        collector = store.get_collector(collector_id)
+        collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
         require_active(collector)
-        if collector.get("activeOperationId") or store.has_active_run(collector_id):
+        if collector.get("activeOperationId") or db.has_active_run(collector_id):
             return platform_error(request, "OPERATION_ALREADY_ACTIVE", "异步任务运行期间不能修改采集范围", 409)
         try:
-            updated = store.create_collection_policy(collector_id, body)
+            updated = db.create_collection_policy(collector_id, body)
         except LifecycleError:
             raise
         except ValueError as exc:
             return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/collectionPolicy")
-        remember(scope, idempotency_key, body, 200, updated)
+        db.record(scope, idempotency_key, body, 200, updated)
         return updated
 
 
 @app.put("/api/v1/collectors/{collector_id}/schedule", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def update_collector_schedule(
+def update_collector_schedule(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
     required = {"enabled", "cronExpression", "timezone", "overlapPolicy"}
-    body, body_error = await read_contract_body(request, required=required)
+    body, body_error = read_contract_body(request, raw_body, required=required)
     if body_error:
         return body_error
-    with mutation_lock:
+    with store.command(collector_id) as db:
         scope = f"PUT:/collectors/{collector_id}/schedule"
-        if found := replay(scope, idempotency_key, body, request):
+        if found := replay(scope, idempotency_key, body, request, db=db):
             return found
-        collector = store.get_collector(collector_id)
+        collector = db.get_collector(collector_id)
         if not collector:
             return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
         try:
-            updated = store.save_schedule(collector_id, body)
+            updated = db.save_schedule(collector_id, body)
         except LifecycleError:
             raise
         except ValueError as exc:
             return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/schedule")
-        remember(scope, idempotency_key, body, 200, updated)
+        db.record(scope, idempotency_key, body, 200, updated)
         return updated
 
 
 @app.post("/api/v1/collectors", status_code=201, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def create_collector(request: Request, response: Response, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def create_collector(
+    request: Request, raw_body: RequestBody, response: Response,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(
-        request, required={"name", "intent", "sourceUrl"}, optional={"collectionId", "limits"}
+    body, body_error = read_contract_body(
+        request, raw_body, required={"name", "intent", "sourceUrl"}, optional={"collectionId", "limits"}
     )
     if body_error:
         return body_error
@@ -2075,11 +2017,11 @@ async def create_collector(request: Request, response: Response, idempotency_key
 
 
 @app.post("/api/v1/collectors/batch", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def create_collectors_batch(request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def create_collectors_batch(request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(
-        request,
+    body, body_error = read_contract_body(
+        request, raw_body,
         required={"collectionName", "intent", "sources"},
         optional={"collectionId"},
     )
@@ -2192,28 +2134,18 @@ async def create_collectors_batch(request: Request, idempotency_key: str | None 
 
 
 @app.post("/api/v1/collectors/{collector_id}/explorations", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def start_exploration(
+def start_exploration(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     response: Response,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     body: dict[str, Any] = {}
-    if (await request.body()).strip():
-        body, body_error = await read_contract_body(request, required=set(), optional={"guidance"})
+    if raw_body.strip():
+        body, body_error = read_contract_body(request, raw_body, required=set(), optional={"guidance"})
         if body_error:
             return body_error
-    with mutation_lock:
-        return _start_exploration(collector_id, request, response, idempotency_key, body)
-
-
-def _start_exploration(
-    collector_id: str,
-    request: Request,
-    response: Response,
-    idempotency_key: str | None,
-    body: dict[str, Any] | None = None,
-):
     if error := require_idempotency(request, idempotency_key):
         return error
     raw_guidance = (body or {}).get("guidance")
@@ -2224,125 +2156,117 @@ def _start_exploration(
     if guidance is not None:
         replay_body["guidance"] = guidance
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/explorations")
-    if found := replay(scope, idempotency_key, replay_body, request):
-        return found
-    collector = store.get_collector(collector_id)
-    if not collector:
-        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    require_active(collector)
-    if collector["activeOperationId"]:
-        active = store.get_operation(collector["activeOperationId"])
-        if active and active["status"] not in TERMINAL:
-            return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
-    ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
-    trigger = "regeneration" if collector.get("activeRuleVersion") or collector.get("candidate") else "initial_generation"
-    operation = store.create_async_command(
-        kind="explore",
-        audit=request_audit(request),
-        collector_id=collector_id,
-        expected_source_digest=source_execution_digest(collector),
-        resource_type="collector",
-        resource_id=collector_id,
-        job_payload={
-            "collectorId": collector_id,
-            "previousStatus": collector["status"],
-            "aiRunId": ai_run_id,
-            "guidance": guidance,
-        },
-        collector_changes={"status": "exploring", "updatedAt": "刚刚"},
-        ai_run={
-            "id": ai_run_id,
-            "collectorId": collector_id,
-            "collectorName": collector["name"],
-            "sourceUrl": collector["sourceUrl"],
-            "kind": "rule_generation",
-            "trigger": trigger,
-            "initiatedBy": request.state.auth_user["id"] if request.state.auth_user else "system",
-            "guidance": guidance,
-        },
-    )
-    response.headers["Location"] = operation["statusUrl"]
-    remember(scope, idempotency_key, replay_body, 202, operation)
-    return operation
+    with store.command(collector_id) as db:
+        if found := replay(scope, idempotency_key, replay_body, request, db=db):
+            return found
+        collector = db.get_collector(collector_id)
+        if not collector:
+            return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
+        require_active(collector)
+        if collector["activeOperationId"]:
+            active = db.get_operation(collector["activeOperationId"])
+            if active and active["status"] not in TERMINAL:
+                return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
+        ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
+        trigger = "regeneration" if collector.get("activeRuleVersion") or collector.get("candidate") else "initial_generation"
+        operation = db.create_async_command(
+            kind="explore",
+            audit=request_audit(request),
+            collector_id=collector_id,
+            expected_source_digest=source_execution_digest(collector),
+            resource_type="collector",
+            resource_id=collector_id,
+            job_payload={
+                "collectorId": collector_id,
+                "previousStatus": collector["status"],
+                "aiRunId": ai_run_id,
+                "guidance": guidance,
+            },
+            collector_changes={"status": "exploring", "updatedAt": "刚刚"},
+            ai_run={
+                "id": ai_run_id,
+                "collectorId": collector_id,
+                "collectorName": collector["name"],
+                "sourceUrl": collector["sourceUrl"],
+                "kind": "rule_generation",
+                "trigger": trigger,
+                "initiatedBy": request.state.auth_user["id"] if request.state.auth_user else "system",
+                "guidance": guidance,
+            },
+        )
+        response.headers["Location"] = operation["statusUrl"]
+        db.record(scope, idempotency_key, replay_body, 202, operation)
+        return operation
 
 
 @app.post("/api/v1/collectors/{collector_id}/repairs", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def start_repair(
+def start_repair(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     response: Response,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
     body: dict[str, Any] = {}
-    if (await request.body()).strip():
-        body, body_error = await read_contract_body(request, required=set(), optional={"note"})
+    if raw_body.strip():
+        body, body_error = read_contract_body(request, raw_body, required=set(), optional={"note"})
         if body_error:
             return body_error
-    with mutation_lock:
-        return _start_repair(collector_id, request, response, idempotency_key, body)
-
-
-def _start_repair(
-    collector_id: str,
-    request: Request,
-    response: Response,
-    idempotency_key: str | None,
-    body: dict[str, Any],
-):
     raw_note = body.get("note")
     if raw_note is not None and (not isinstance(raw_note, str) or len(raw_note) > 500):
         return platform_error(request, "VALIDATION_FAILED", "note 必须是不超过 500 字的字符串", 422, pointer="/note")
     note = (raw_note.strip() or None) if isinstance(raw_note, str) else None
     replay_body = {"collectorId": collector_id, "note": note}
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/repairs")
-    if found := replay(scope, idempotency_key, replay_body, request):
-        return found
-    collector = store.get_collector(collector_id)
-    if not collector:
-        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    require_active(collector)
-    if collector.get("pendingCollectionVersion"):
-        return platform_error(request, "MIGRATION_ALREADY_ACTIVE", "字段迁移需要重新生成规则，不使用保持旧合同的规则修复", 409)
-    if not (collector.get("candidate") or {}).get("gatherSpec"):
-        return platform_error(request, "REPAIR_NOT_APPLICABLE", "Collector 尚无可修复的规则，请先完成探索并发布或生成候选规则", 409)
-    if collector["activeOperationId"]:
-        active = store.get_operation(collector["activeOperationId"])
-        if active and active["status"] not in TERMINAL:
-            return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
-    ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
-    ai_run = {
-        "id": ai_run_id,
-        "collectorId": collector_id,
-        "collectorName": collector["name"],
-        "sourceUrl": collector["sourceUrl"],
-        "kind": "rule_repair",
-        "trigger": "repair",
-        "initiatedBy": request.state.auth_user["id"] if request.state.auth_user else "system",
-    }
-    if note:
-        ai_run["note"] = note
-    operation = store.create_async_command(
-        kind="explore",
-        audit=request_audit(request),
-        collector_id=collector_id,
-        expected_source_digest=source_execution_digest(collector),
-        resource_type="collector",
-        resource_id=collector_id,
-        job_payload={
+    with store.command(collector_id) as db:
+        if found := replay(scope, idempotency_key, replay_body, request, db=db):
+            return found
+        collector = db.get_collector(collector_id)
+        if not collector:
+            return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
+        require_active(collector)
+        if collector.get("pendingCollectionVersion"):
+            return platform_error(request, "MIGRATION_ALREADY_ACTIVE", "字段迁移需要重新生成规则，不使用保持旧合同的规则修复", 409)
+        if not (collector.get("candidate") or {}).get("gatherSpec"):
+            return platform_error(request, "REPAIR_NOT_APPLICABLE", "Collector 尚无可修复的规则，请先完成探索并发布或生成候选规则", 409)
+        if collector["activeOperationId"]:
+            active = db.get_operation(collector["activeOperationId"])
+            if active and active["status"] not in TERMINAL:
+                return platform_error(request, "OPERATION_ALREADY_ACTIVE", "Collector 已有进行中的异步任务", 409)
+        ai_run_id = stable_id("ai_run", uuid.uuid4().hex, 32)
+        ai_run = {
+            "id": ai_run_id,
             "collectorId": collector_id,
-            "previousStatus": collector["status"],
-            "aiRunId": ai_run_id,
-            "repair": True,
-            "guidance": note,
-        },
-        collector_changes={"status": "exploring", "updatedAt": "刚刚"},
-        ai_run=ai_run,
-    )
-    response.headers["Location"] = operation["statusUrl"]
-    remember(scope, idempotency_key, replay_body, 202, operation)
-    return operation
+            "collectorName": collector["name"],
+            "sourceUrl": collector["sourceUrl"],
+            "kind": "rule_repair",
+            "trigger": "repair",
+            "initiatedBy": request.state.auth_user["id"] if request.state.auth_user else "system",
+        }
+        if note:
+            ai_run["note"] = note
+        operation = db.create_async_command(
+            kind="explore",
+            audit=request_audit(request),
+            collector_id=collector_id,
+            expected_source_digest=source_execution_digest(collector),
+            resource_type="collector",
+            resource_id=collector_id,
+            job_payload={
+                "collectorId": collector_id,
+                "previousStatus": collector["status"],
+                "aiRunId": ai_run_id,
+                "repair": True,
+                "guidance": note,
+            },
+            collector_changes={"status": "exploring", "updatedAt": "刚刚"},
+            ai_run=ai_run,
+        )
+        response.headers["Location"] = operation["statusUrl"]
+        db.record(scope, idempotency_key, replay_body, 202, operation)
+        return operation
 
 
 @app.get("/api/v1/collectors/{collector_id}/evidence-bundle")
@@ -2430,31 +2354,32 @@ def get_ai_run(ai_run_id: str, request: Request):
 
 
 @app.post("/api/v1/collectors/{collector_id}/publish", dependencies=[require_roles(*REVIEWER_OR_ADMIN)])
-async def publish_rule(collector_id: str, request: Request, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+def publish_rule(
+    collector_id: str, request: Request, raw_body: RequestBody,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"reviewDecisions"})
+    body, body_error = read_contract_body(request, raw_body, required={"reviewDecisions"})
     if body_error:
         return body_error
-    with mutation_lock:
-        return _publish_rule(collector_id, request, idempotency_key, body)
-
-
-def _publish_rule(collector_id: str, request: Request, idempotency_key: str, body: dict[str, Any]):
     scope = f"POST:/collectors/{collector_id}/publish"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    collector = store.get_collector(collector_id)
-    if not collector:
-        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    try:
-        published = publish_reviewed(store, collector, body.get("reviewDecisions"), request_audit(request))
-    except proposals.Error:
-        return platform_error(request, "REVIEW_DECISION_INVALID", "每个候选字段都必须具有有效的审核决定", 409, pointer="/reviewDecisions")
-    except IntegrityError as exc:
-        return platform_error(request, exc.code, str(exc), 409)
-    remember(scope, idempotency_key, body, 200, published)
-    return published
+    with store.command(collector_id) as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        collector = db.get_collector(collector_id)
+        if not collector:
+            return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
+        try:
+            published = publish_reviewed(db, collector, body.get("reviewDecisions"), request_audit(request))
+        except proposals.Error:
+            return platform_error(
+                request, "REVIEW_DECISION_INVALID", "每个候选字段都必须具有有效的审核决定", 409, pointer="/reviewDecisions"
+            )
+        except IntegrityError as exc:
+            return platform_error(request, exc.code, str(exc), 409)
+        db.record(scope, idempotency_key, body, 200, published)
+        return published
 
 
 def publish_reviewed(command_store, collector, decisions, audit):
@@ -2485,127 +2410,8 @@ def publish_reviewed(command_store, collector, decisions, audit):
     )
 
 
-class RunStartError(RuntimeError):
-    def __init__(self, code: str, message: str, status_code: int = 409):
-        super().__init__(message)
-        self.code = code
-        self.status_code = status_code
-
-
-def create_run_operation(collector_id: str, connection: DialectConnection | None = None, *, audit: dict | None = None,
-                         retry_rejected: bool = False,
-                         recovery_batch_id: str | None = None, request_limit: int | None = None) -> dict[str, Any]:
-    collector = store.get_collector(collector_id, connection)
-    if not collector:
-        raise RunStartError("COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    if collector.get("lifecycle", "active") == "archived":
-        raise RunStartError("COLLECTOR_ARCHIVED", "请先恢复采集来源")
-    if collector.get("pendingCollectionVersion"):
-        raise RunStartError("MIGRATION_ALREADY_ACTIVE", "请完成字段迁移审核并发布规则，或放弃迁移")
-    if collector["status"] != "published" or not collector["activeRuleVersion"]:
-        raise RunStartError("RULE_NOT_PUBLISHED", "Collector 没有可执行的已发布规则")
-    try:
-        integrity = verified_run_integrity(collector, connection)
-    except IntegrityError as exc:
-        raise RunStartError(exc.code, str(exc)) from exc
-    if store.has_active_run(collector_id, connection):
-        raise RunStartError("RUN_ALREADY_ACTIVE", "Collector 已有进行中的 Run")
-    collector = store.ensure_collection_policy(collector_id, connection)
-    policy = collector["collectionPolicy"]
-    from extrio.coverage import valid_progress
-
-    observed = policy.get('checkpointMode') == 'observed'
-    progress = collector.get('coverageProgress')
-    if not observed or not valid_progress(progress, integrity['ruleDigest'], policy['id']):
-        progress = None
-    retry_records = None
-    if retry_rejected:
-        _, rejected = store.rejected_entities(collector_id, connection, limit=min(
-            policy['maxItems'], collector['candidate']['gatherSpec']['collect']['budget']['maxItems']))
-        if not rejected:
-            raise RunStartError('NO_REJECTED_ITEMS', '没有待重新处理的拒收项')
-        retry_records = [item['lineage'].get('listRecord') or {
-            'detailUrl': item['extractedData'].get('detailUrl') or item['sourceUrl'], 'listTitle': item['listTitle']}
-            for item in rejected]
-    checkpoint = store.get_checkpoint(collector_id, connection)
-    if observed and checkpoint and checkpoint.get('ruleDigest') != integrity['ruleDigest']:
-        checkpoint = None
-    if checkpoint and checkpoint.get("policyVersionId") == policy["id"]:
-        execution_mode = "incremental"
-        checkpoint_before = copy.deepcopy(checkpoint)
-        window_start = datetime.fromisoformat(checkpoint["watermark"]).date() - timedelta(days=policy["lookbackDays"])
-    else:
-        execution_mode = "initial"
-        checkpoint_before = None
-        local_today = datetime.now(ZoneInfo(policy["timezone"])).date()
-        window_start = local_today - timedelta(days=policy["initialWindowDays"])
-    if progress and not retry_rejected:
-        window_start = date.fromisoformat(progress['windowStart'])
-    run_id = stable_id("run", uuid.uuid4().hex)
-    run = {
-        "id": run_id,
-        "operationId": None,
-        "collectorId": collector_id,
-        "collectorName": collector["name"],
-        "collectionMode": collector["candidate"]["mode"],
-        "status": "queued",
-        "startedAt": "刚刚",
-        "duration": "—",
-        "acceptedCount": 0,
-        "rejectedCount": 0,
-        "pagesFetched": 0,
-        "listPagesFetched": 0,
-        "detailUrlsDiscovered": 0,
-        "detailPagesFetched": 0,
-        "recordsOutsideWindow": 0,
-        "duplicateDetailUrls": 0,
-        "newItems": 0,
-        "updatedItems": 0,
-        "unchangedItems": 0,
-        "paginationStopReason": "not_applicable",
-        "ruleVersion": collector["activeRuleVersion"],
-        "ruleDigest": integrity["ruleDigest"],
-        "ruleAttestationId": integrity["attestationId"],
-        "signingKeyId": integrity["keyId"],
-        "trustRevision": integrity["trustRevision"],
-        "integrityStatus": "verified",
-        "policyContextStatus": "fixed",
-        "policyVersion": policy["id"],
-        "policyDigest": policy["digest"],
-        "executionMode": execution_mode,
-        "windowStart": window_start.isoformat(),
-        "checkpointBefore": checkpoint_before,
-        "checkpointAfter": None,
-        "artifactMode": "sampled",
-        "summary": "等待 Crawlee Worker 执行。",
-        "recoveryAction": "无需操作。",
-        "items": [],
-        **({'coverageMode': 'observed', 'coverageProgressBefore': progress, 'coverageProgressAfter': None,
-            'pendingQualityCount': store.rejected_entities(collector_id, connection, limit=1)[0]} if observed else {}),
-        **({'runPurpose': 'retry_rejected'} if retry_rejected else {}),
-        **({'recoveryBatchId': recovery_batch_id, 'sourceRequestLimit': request_limit} if recovery_batch_id else {}),
-    }
-    operation = store.create_async_command(
-        kind="run",
-        audit=audit,
-        collector_id=collector_id,
-        expected_source_digest=source_execution_digest(collector),
-        resource_type="run",
-        resource_id=run_id,
-        job_payload={
-            "collectorId": collector_id,
-            "runId": run_id,
-            "integrity": integrity,
-            "policyVersionId": policy["id"],
-            "policyDigest": policy["digest"],
-            "checkpointBefore": checkpoint_before,
-            **({'retryRecords': retry_records} if retry_records is not None else {}),
-            **({'recoveryBatchId': recovery_batch_id, 'maxJobAttempts': 1} if recovery_batch_id else {}),
-        },
-        run=run,
-        connection=connection,
-    )
-    return operation
+def create_run_operation(collector_id: str, connection: DialectConnection | None = None, **options):
+    return RunDispatcher(store, contracts, settings.tenant_id).create_run_operation(collector_id, connection, **options)
 
 
 @app.get('/api/v1/runs/{run_id}/recovery')
@@ -2625,12 +2431,12 @@ def recovery_detail(batch_id: str, request: Request):
     return public(value) if value else platform_error(request, 'RECOVERY_NOT_FOUND', '恢复批次不存在', 404)
 
 
-async def recovery_command(request, key, *, run_id=None, batch_id=None):
+def recovery_command(request, raw_body: bytes, key, *, run_id=None, batch_id=None):
     from extrio.bounded_recovery import public, request_stop, start
 
     if error := require_idempotency(request, key):
         return error
-    _, error = await read_contract_body(request, required=set(), optional=set())
+    _, error = read_contract_body(request, raw_body, required=set(), optional=set())
     if error:
         return error
     audit = {'tenantId': settings.tenant_id, 'actorId': request.state.auth_user['id'], 'requestId': request.state.request_id}
@@ -2642,39 +2448,39 @@ async def recovery_command(request, key, *, run_id=None, batch_id=None):
 
 
 @app.post('/api/v1/runs/{run_id}/recovery', dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def start_recovery(run_id: str, request: Request, idempotency_key: str | None = Header(None, alias='Idempotency-Key')):
-    return await recovery_command(request, idempotency_key, run_id=run_id)
+def start_recovery(
+    run_id: str, request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias='Idempotency-Key')
+):
+    return recovery_command(request, raw_body, idempotency_key, run_id=run_id)
 
 
 @app.post('/api/v1/recovery-batches/{batch_id}/cancel', dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def cancel_recovery(batch_id: str, request: Request, idempotency_key: str | None = Header(None, alias='Idempotency-Key')):
-    return await recovery_command(request, idempotency_key, batch_id=batch_id)
+def cancel_recovery(
+    batch_id: str, request: Request, raw_body: RequestBody, idempotency_key: str | None = Header(None, alias='Idempotency-Key')
+):
+    return recovery_command(request, raw_body, idempotency_key, batch_id=batch_id)
 
 
 @app.post("/api/v1/collectors/{collector_id}/runs", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
 def start_run(collector_id: str, request: Request, response: Response, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
-    with mutation_lock:
-        return _start_run(collector_id, request, response, idempotency_key)
-
-
-def _start_run(collector_id: str, request: Request, response: Response, idempotency_key: str | None):
     if error := require_idempotency(request, idempotency_key):
         return error
     body = {"collectorId": collector_id}
     scope = principal_scope(request, f"POST:/collectors/{collector_id}/runs")
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    try:
-        operation = create_run_operation(collector_id, audit=request_audit(request))
-    except RunStartError as exc:
-        return platform_error(request, exc.code, str(exc), exc.status_code)
-    except ValueError as exc:
-        if str(exc) == "MIGRATION_ALREADY_ACTIVE":
-            return collection_workflow_error(request, exc)
-        raise
-    response.headers["Location"] = operation["statusUrl"]
-    remember(scope, idempotency_key, body, 202, operation)
-    return operation
+    with store.command(collector_id) as db:
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        try:
+            operation = create_run_operation(collector_id, db.conn, audit=request_audit(request))
+        except RunStartError as exc:
+            return platform_error(request, exc.code, str(exc), exc.status_code)
+        except ValueError as exc:
+            if str(exc) == "MIGRATION_ALREADY_ACTIVE":
+                return collection_workflow_error(request, exc)
+            raise
+        response.headers["Location"] = operation["statusUrl"]
+        db.record(scope, idempotency_key, body, 202, operation)
+        return operation
 
 
 @app.post('/api/v1/collectors/{collector_id}/reprocess-rejected', status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
@@ -2682,16 +2488,16 @@ def reprocess_rejected(collector_id: str, request: Request, response: Response,
                        idempotency_key: str | None = Header(None, alias='Idempotency-Key')):
     if error := require_idempotency(request, idempotency_key):
         return error
-    with mutation_lock:
+    with store.command(collector_id) as db:
         scope, body = f'POST:/collectors/{collector_id}/reprocess-rejected', {'collectorId': collector_id}
-        if found := replay(scope, idempotency_key, body, request):
+        if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         try:
-            operation = create_run_operation(collector_id, retry_rejected=True)
+            operation = create_run_operation(collector_id, db.conn, retry_rejected=True)
         except RunStartError as exc:
             return platform_error(request, exc.code, str(exc), exc.status_code)
         response.headers['Location'] = operation['statusUrl']
-        remember(scope, idempotency_key, body, 202, operation)
+        db.record(scope, idempotency_key, body, 202, operation)
         return operation
 
 
@@ -2807,8 +2613,8 @@ def sink_not_found(request: Request) -> JSONResponse:
     return platform_error(request, "SINK_NOT_FOUND", "Sink 不存在", 404)
 
 
-def get_collector_sink(collector_id: str, sink_id: str) -> dict[str, Any] | None:
-    sink = store.get_sink(sink_id)
+def get_collector_sink(db: Store, collector_id: str, sink_id: str) -> dict[str, Any] | None:
+    sink = db.get_sink(sink_id)
     if sink is None or sink["collectorId"] != collector_id:
         return None
     return sink
@@ -3050,80 +2856,82 @@ def list_sinks(collector_id: str, request: Request):
 
 
 @app.post("/api/v1/collectors/{collector_id}/sinks", status_code=201, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def create_sink(
+def create_sink(
     collector_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required={"url"}, optional={"type", "secret", "enabled"})
+    body, body_error = read_contract_body(request, raw_body, required={"url"}, optional={"type", "secret", "enabled"})
     if body_error:
         return body_error
     sink_type = str(body.get("type") or "webhook")
     require_sink_access(request, sink_type)
-    if store.get_collector(collector_id) is None:
-        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    scope = f"POST:/collectors/{collector_id}/sinks"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    if error := validate_sink_target(request, sink_type, body):
-        return error
-    enabled = body.get("enabled", True)
-    if not isinstance(enabled, bool):
-        return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
-    secret = body.get("secret")
-    if secret is not None and (not isinstance(secret, str) or not secret.strip()):
-        return platform_error(request, "VALIDATION_FAILED", "secret 必须是非空字符串", 422, pointer="/secret")
-    sink = store.create_sink(
-        collector_id,
-        cipher=credential_cipher,
-        url=str(body["url"]).strip(),
-        secret=secret,
-        enabled=enabled,
-        sink_type=sink_type,
-    )
-    value = sink_view(sink)
-    remember(scope, idempotency_key, body, 201, value)
-    return value
+    with store.command(collector_id) as db:
+        scope = f"POST:/collectors/{collector_id}/sinks"
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        if error := validate_sink_target(request, sink_type, body):
+            return error
+        enabled = body.get("enabled", True)
+        if not isinstance(enabled, bool):
+            return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
+        secret = body.get("secret")
+        if secret is not None and (not isinstance(secret, str) or not secret.strip()):
+            return platform_error(request, "VALIDATION_FAILED", "secret 必须是非空字符串", 422, pointer="/secret")
+        sink = db.create_sink(
+            collector_id,
+            cipher=credential_cipher,
+            url=str(body["url"]).strip(),
+            secret=secret,
+            enabled=enabled,
+            sink_type=sink_type,
+        )
+        value = sink_view(sink)
+        db.record(scope, idempotency_key, body, 201, value)
+        return value
 
 
 @app.put("/api/v1/collectors/{collector_id}/sinks/{sink_id}", dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def update_sink(
+def update_sink(
     collector_id: str,
     sink_id: str,
     request: Request,
+    raw_body: RequestBody,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = await read_contract_body(request, required=set(), optional={"url", "secret", "enabled"})
+    body, body_error = read_contract_body(request, raw_body, required=set(), optional={"url", "secret", "enabled"})
     if body_error:
         return body_error
-    current = get_collector_sink(collector_id, sink_id)
-    if current is None:
-        return sink_not_found(request)
-    require_sink_access(request, current["type"])
-    scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    if error := validate_sink_target(request, current["type"], body, current):
-        return error
-    url = body["url"].strip() if "url" in body else None
-    enabled = body.get("enabled") if "enabled" in body else None
-    if enabled is not None and not isinstance(enabled, bool):
-        return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
-    secret = body.get("secret") if "secret" in body else None
-    if secret is not None and (not isinstance(secret, str) or not secret.strip()):
-        return platform_error(request, "VALIDATION_FAILED", "secret 必须是非空字符串", 422, pointer="/secret")
-    updated = store.update_sink(sink_id, cipher=credential_cipher, url=url, secret=secret, enabled=enabled)
-    value = sink_view(updated)
-    remember(scope, idempotency_key, body, 200, value)
-    return value
+    with store.command(collector_id) as db:
+        current = get_collector_sink(db, collector_id, sink_id)
+        if current is None:
+            return sink_not_found(request)
+        require_sink_access(request, current["type"])
+        scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        if error := validate_sink_target(request, current["type"], body, current):
+            return error
+        url = body["url"].strip() if "url" in body else None
+        enabled = body.get("enabled") if "enabled" in body else None
+        if enabled is not None and not isinstance(enabled, bool):
+            return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
+        secret = body.get("secret") if "secret" in body else None
+        if secret is not None and (not isinstance(secret, str) or not secret.strip()):
+            return platform_error(request, "VALIDATION_FAILED", "secret 必须是非空字符串", 422, pointer="/secret")
+        updated = db.update_sink(sink_id, cipher=credential_cipher, url=url, secret=secret, enabled=enabled)
+        value = sink_view(updated)
+        db.record(scope, idempotency_key, body, 200, value)
+        return value
 
 
 @app.delete("/api/v1/collectors/{collector_id}/sinks/{sink_id}", status_code=204, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
-async def delete_sink(
+def delete_sink(
     collector_id: str,
     sink_id: str,
     request: Request,
@@ -3133,22 +2941,23 @@ async def delete_sink(
         return error
     body = {"collectorId": collector_id, "sinkId": sink_id}
     scope = f"DELETE:/collectors/{collector_id}/sinks/{sink_id}"
-    current = get_collector_sink(collector_id, sink_id)
-    kind = current["type"] if current else store.deleted_sink_type(scope, idempotency_key)
-    if kind is None:
-        return sink_not_found(request)
-    require_sink_access(request, kind)
-    try:
-        replayed = store.idempotency_replay(scope, idempotency_key, body)
-    except IdempotencyConflict:
-        return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
-    if replayed is not None:
-        return Response(status_code=204, headers={"Idempotency-Replayed": "true"})
-    if current is None:
-        return sink_not_found(request)
-    store.delete_sink(sink_id)
-    store.remember_idempotency(scope, idempotency_key, body, 204, {"type": kind})
-    return Response(status_code=204)
+    with store.command(collector_id) as db:
+        current = get_collector_sink(db, collector_id, sink_id)
+        kind = current["type"] if current else db.deleted_sink_type(scope, idempotency_key)
+        if kind is None:
+            return sink_not_found(request)
+        require_sink_access(request, kind)
+        try:
+            replayed = db.idempotency_replay(scope, idempotency_key, body)
+        except IdempotencyConflict:
+            return platform_error(request, "IDEMPOTENCY_KEY_REUSED", "Idempotency-Key 已被不同请求占用", 409)
+        if replayed is not None:
+            return Response(status_code=204, headers={"Idempotency-Replayed": "true"})
+        if current is None:
+            return sink_not_found(request)
+        db.delete_sink(sink_id)
+        db.record(scope, idempotency_key, body, 204, {"type": kind})
+        return Response(status_code=204)
 
 
 @app.post("/api/v1/collectors/{collector_id}/sinks/{sink_id}/test", status_code=202, dependencies=[require_roles(*ENGINEER_OR_ADMIN)])
@@ -3163,23 +2972,22 @@ def test_sink(
         return error
     body = {"collectorId": collector_id, "sinkId": sink_id}
     scope = f"POST:/collectors/{collector_id}/sinks/{sink_id}/test"
-    if store.get_collector(collector_id) is None:
-        return platform_error(request, "COLLECTOR_NOT_FOUND", "Collector 不存在", 404)
-    current = get_collector_sink(collector_id, sink_id)
-    if current is None:
-        return sink_not_found(request)
-    require_sink_access(request, current["type"])
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    delivery = store.enqueue_delivery(
-        collector_id=collector_id,
-        sink_id=sink_id,
-        item_event_id=f"test_{uuid.uuid4().hex}",
-    )
-    value = delivery_view(delivery)
-    response.headers["Location"] = f"/api/v1/deliveries/{delivery['id']}"
-    remember(scope, idempotency_key, body, 202, value)
-    return value
+    with store.command(collector_id) as db:
+        current = get_collector_sink(db, collector_id, sink_id)
+        if current is None:
+            return sink_not_found(request)
+        require_sink_access(request, current["type"])
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        delivery = db.enqueue_delivery(
+            collector_id=collector_id,
+            sink_id=sink_id,
+            item_event_id=f"test_{uuid.uuid4().hex}",
+        )
+        value = delivery_view(delivery)
+        response.headers["Location"] = f"/api/v1/deliveries/{delivery['id']}"
+        db.record(scope, idempotency_key, body, 202, value)
+        return value
 
 
 @app.get("/api/v1/collectors/{collector_id}/deliveries")
@@ -3211,22 +3019,23 @@ def redeliver_delivery(
         return error
     body = {"deliveryId": delivery_id}
     scope = f"POST:/deliveries/{delivery_id}/redeliver"
-    delivery = store.get_delivery(delivery_id)
-    if delivery is None:
-        return platform_error(request, "DELIVERY_NOT_FOUND", "Delivery 不存在", 404)
-    sink = get_collector_sink(delivery["collectorId"], delivery["sinkId"])
-    if sink is None:
-        return sink_not_found(request)
-    require_sink_access(request, sink["type"], event=delivery["itemEventId"])
-    if found := replay(scope, idempotency_key, body, request):
-        return found
-    try:
-        redelivered = store.redeliver_delivery(delivery_id, audit=request_audit(request))
-    except ValueError:
-        return platform_error(request, "DELIVERY_IN_FLIGHT", "Delivery 正在投递中，请等待租约过期后再重试", 409)
-    value = delivery_view(redelivered)
-    remember(scope, idempotency_key, body, 200, value)
-    return value
+    with store.command() as db:
+        delivery = db.get_delivery(delivery_id)
+        if delivery is None:
+            return platform_error(request, "DELIVERY_NOT_FOUND", "Delivery 不存在", 404)
+        sink = get_collector_sink(db, delivery["collectorId"], delivery["sinkId"])
+        if sink is None:
+            return sink_not_found(request)
+        require_sink_access(request, sink["type"], event=delivery["itemEventId"])
+        if found := replay(scope, idempotency_key, body, request, db=db):
+            return found
+        try:
+            redelivered = db.redeliver_delivery(delivery_id, audit=request_audit(request))
+        except ValueError:
+            return platform_error(request, "DELIVERY_IN_FLIGHT", "Delivery 正在投递中，请等待租约过期后再重试", 409)
+        value = delivery_view(redelivered)
+        db.record(scope, idempotency_key, body, 200, value)
+        return value
 
 
 def custom_openapi():

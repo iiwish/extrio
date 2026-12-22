@@ -243,6 +243,15 @@ class Store:
         return self.dialect.transaction(self.database_url, self.path)
 
     @contextmanager
+    def command(self, collector_id: str | None = None) -> Iterator["CommandStore"]:
+        from extrio.collection_workflows import lock_collector
+
+        with self.transaction() as conn:
+            if collector_id is not None:
+                lock_collector(self, conn, collector_id)
+            yield CommandStore(self, conn)
+
+    @contextmanager
     def read_transaction(self) -> Iterator[DialectConnection]:
         """Keep one consistent snapshot, including during streaming exports."""
         with self.connect() as connection:
@@ -2599,13 +2608,9 @@ class Store:
 
     def has_active_run(self, collector_id: str, connection: DialectConnection | None = None) -> bool:
         query = "SELECT data FROM runs WHERE collector_id=?"
-        target = connection or self.connect()
-        try:
+        with nullcontext(connection) if connection is not None else self.connect() as target:
             rows = target.execute(query, (collector_id,)).fetchall()
             return any(self.dialect.decode_json(row["data"])["status"] in NONTERMINAL_RUN_STATUSES for row in rows)
-        finally:
-            if connection is None:
-                target.close()
 
     def ensure_signing_key(self, signing_key: dict[str, Any], *, audit: dict[str, Any] | None = None) -> dict[str, Any]:
         with self.transaction() as connection:
@@ -3566,3 +3571,29 @@ class Store:
         raw = self.get_platform_setting_value("allowAnonymousHttp")
         configured = get_settings().allow_http_public
         return configured and (raw is None or raw.strip().lower() == "true")
+
+
+class CommandStore(Store):
+    """Use one outer transaction for nested Store calls, audit and receipt."""
+
+    def __init__(self, store, conn):
+        self.dialect, self.path, self.database_url = store.dialect, store.path, store.database_url
+        self.conn = conn
+
+    def connect(self):
+        return nullcontext(self.conn)
+
+    def transaction(self):
+        return nullcontext(self.conn)
+
+    def idempotency_replay(self, scope: str, key: str, request: Any) -> tuple[int, dict[str, Any]] | None:
+        from extrio.collection_workflows import receipt
+
+        found = receipt(self, self.conn, scope, key, request)
+        return (found[0], found[1]) if found else None
+
+    def record(self, scope: str, key: str, request: Any, status_code: int, response: dict[str, Any]) -> None:
+        self.conn.execute(
+            "INSERT INTO idempotency(scope, key, request_hash, status_code, response, created_at) VALUES(?, ?, ?, ?, ?, ?)",
+            (scope, key, payload_hash(request), status_code, self.dialect.json_param(response), utc_now()),
+        )

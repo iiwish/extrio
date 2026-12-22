@@ -7,10 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from test_api import ready_review_collector
+from test_bounded_recovery import seed, start
 from test_release_upgrade import databases as databases
 
 import extrio.app as app_module
+from extrio import bounded_recovery, worker
+from extrio.run_dispatch import RunDispatcher
 from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store
 
 
@@ -21,22 +25,20 @@ def scheduled_store(tmp_path, monkeypatch, databases):
     monkeypatch.setattr(app_module, "store", store)
     source = ready_review_collector(store)
     app_module.persist_published_rule(
-        source, rule_version_id="rule_schedule_v1",
+        source,
+        rule_version_id="rule_schedule_v1",
         review_decisions={"title": "approved", "buyer": "approved", "publishedAt": "approved", "budget": "risk_accepted"},
-        request_id="schedule-test", actor_id="schedule-test",
+        request_id="schedule-test",
+        actor_id="schedule-test",
     )
     store.save_schedule(source["id"], {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
 
-    async def end_poll(_seconds):
-        raise asyncio.CancelledError
-
-    monkeypatch.setattr(app_module.asyncio, "sleep", end_poll)
-    return store, source["id"]
+    yield store, source["id"]
+    store.close()
 
 
 def poll_once():
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(app_module.schedule_dispatch_loop())
+    RunDispatcher(app_module.store, app_module.contracts, app_module.settings.tenant_id).dispatch_schedules()
 
 
 def claim(store):
@@ -59,6 +61,7 @@ def test_claimed_schedule_survives_restart(scheduled_store, monkeypatch):
     assert occurrence_state(restarted, occurrence["occurrenceKey"])["status"] == "dispatched"
     poll_once()
     assert len(restarted.list_runs()) == 1
+    restarted.close()
 
 
 def test_enqueue_and_dispatch_receipt_roll_back_together(scheduled_store, monkeypatch):
@@ -110,19 +113,24 @@ def test_process_exit_during_dispatch_leaves_no_partial_job(scheduled_store):
     occurrence = claim(store)
     code = """
 import os
-import extrio.app as app
-app.store.initialize(migrate=False)
-finish = app.store.finish_schedule_occurrence
+from extrio.run_dispatch import RunDispatcher
+from extrio.worker import Worker
+worker = Worker()
+store = worker.store
+store.initialize(migrate=False)
+finish = store.finish_schedule_occurrence
 def exit_before_commit(*args, **kwargs):
     finish(*args, **kwargs)
     os._exit(17)
-app.store.finish_schedule_occurrence = exit_before_commit
-app.dispatch_schedule_occurrence(app.store.pending_schedule_occurrences()[0])
+store.finish_schedule_occurrence = exit_before_commit
+dispatcher = RunDispatcher(store, worker.contracts, worker.settings.tenant_id)
+dispatcher.dispatch_schedule_occurrence(store.pending_schedule_occurrences()[0])
 """
     result = subprocess.run(
         [sys.executable, "-c", code],
         env={**os.environ, "EXTRIO_DATABASE_PATH": str(store.path), "EXTRIO_DATABASE_URL": store.database_url or ""},
-        capture_output=True, timeout=20,
+        capture_output=True,
+        timeout=20,
     )
     assert result.returncode == 17, result.stderr.decode()
     assert store.list_runs() == []
@@ -152,3 +160,51 @@ def test_recovery_does_not_revive_paused_or_revised_schedule(scheduled_store, en
     assert occurrence_state(store, occurrence["occurrenceKey"])["status"] == "skipped"
     with store.connect() as connection:
         assert connection.execute("SELECT reason FROM schedule_occurrences").fetchone()["reason"] == reason
+
+
+async def test_workers_dispatch_due_schedule_and_recovery_without_api(scheduled_store, monkeypatch):
+    store, source_id = scheduled_store
+    # Prepare an independent rate-limited source before starting workers.
+    with TestClient(app_module.app) as client:
+        _, _, failed = seed(client, host="recovery.example.org")
+    store.initialize(migrate=False)
+    now = datetime.now(UTC)
+    failed["finishedAtIso"] = (now - timedelta(hours=1)).isoformat()
+    store.save_run(failed)
+    batch = start(store, failed, now=now)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "next_schedule_time", lambda *_: (now - timedelta(minutes=1)).isoformat())
+        store.save_schedule(source_id, {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
+
+    config = app_module.settings.model_copy(
+        update={
+            "database_path": store.path,
+            "database_url": store.database_url,
+            "schedule_poll_seconds": 0.05,
+        }
+    )
+    monkeypatch.setattr(worker, "get_settings", lambda: config)
+    monkeypatch.setattr(app_module, "store", None)
+    workers = [worker.Worker(), worker.Worker()]
+    for instance in workers:
+        # Leave dispatched jobs in the queue without hitting the network.
+        monkeypatch.setattr(instance, "_claim_next_job", lambda: None)
+    tasks = [asyncio.create_task(instance.serve()) for instance in workers]
+    try:
+        async with asyncio.timeout(10):
+            while len(await asyncio.to_thread(store.list_runs)) < 3:
+                await asyncio.wait(tasks, timeout=0.02, return_when=asyncio.FIRST_COMPLETED)
+                if any(task.done() for task in tasks):
+                    pytest.fail("Worker stopped before dispatch")
+    finally:
+        for instance in workers:
+            instance.stop_event.set()
+        await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    runs = store.list_runs()
+    (scheduled,) = [run for run in runs if run["collectorId"] == source_id]
+    (resumed,) = [run for run in runs if run.get("recoveryBatchId") == batch["id"]]
+    assert bounded_recovery.get(store, batch["id"])["attemptRunIds"] == [resumed["id"]]
+    with store.connect() as conn:
+        (row,) = conn.execute("SELECT status,run_id FROM schedule_occurrences").fetchall()
+        assert row["status"] == "dispatched" and row["run_id"] == scheduled["id"]
+        assert conn.execute("SELECT COUNT(*) AS n FROM jobs WHERE status='queued'").fetchone()["n"] == 2

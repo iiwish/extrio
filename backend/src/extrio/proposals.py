@@ -2,18 +2,16 @@
 
 import json
 import uuid
-from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from extrio.collection_workflows import lock_collector
-from extrio.collection_workflows import receipt as replay
 from extrio.collector_lifecycle import definition_command, lifecycle_command, lifecycle_plan
 from extrio.integrity import IntegrityError
 from extrio.receipts import receipt, summary
-from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, Store, payload_hash, utc_now
+from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, payload_hash, utc_now
 
 ALLOWED_REVIEW_DECISIONS = frozenset({"approved", "risk_accepted", "excluded"})
 JSON_BYTE_LIMIT = 65536
@@ -44,20 +42,6 @@ class Error(Exception):
         self.code, self.status = code, status
 
 
-class CommandStore(Store):
-    """Borrow the proposal transaction for existing Store commands, including signing."""
-
-    def __init__(self, store, conn):
-        self.dialect, self.path, self.database_url = store.dialect, store.path, store.database_url
-        self.conn = conn
-
-    def connect(self):
-        return nullcontext(self.conn)
-
-    def transaction(self):
-        return nullcontext(self.conn)
-
-
 def locked_target(store, kind, key):
     conn = store.conn
     if kind == "collection":
@@ -76,6 +60,32 @@ def locked_target(store, kind, key):
         value = store.get_collector(key, conn)
         revision = value.get("managementRevision", 0)
     return value, revision
+
+
+def target_digest(action: Action, target: dict) -> str:
+    """Bind approvals to reviewed inputs, independent of collection activity."""
+    if action == "toggle_schedule":
+        schedule = target["schedule"]
+        snapshot = {key: schedule.get(key) for key in ("id", "revision", *DEFAULT_COLLECTOR_SCHEDULE)}
+    elif action == "publish_rule":
+        snapshot = {key: target.get(key) for key in (
+            "candidate", "reviewDecisions", "status", "activeRuleVersion", "collectionId",
+            "collectionVersion", "pendingCollectionVersion", "collectionMigration",
+        )}
+    elif action == "update_collector_intent":
+        snapshot = {key: target.get(key) for key in ("name", "intent", "sourceUrl", "sourceHost", "collectionId")}
+    elif action == "delete_collector":
+        snapshot = {key: target.get(key) for key in ("name", "sourceUrl", "collectionId", "lifecycle")}
+    else:
+        # Collection deletion and delivery replay still require the full reviewed state.
+        snapshot = target
+    return "v2:" + payload_hash({"id": target["id"], "action": action, "snapshot": snapshot})
+
+
+def matches_target(action: Action, target: dict, stored: str) -> bool:
+    # Unversioned pending proposals contain only the original full-state hash.
+    # They can be approved only when that exact reviewed state still exists.
+    return stored == (target_digest(action, target) if stored.startswith("v2:") else payload_hash(target))
 
 
 def validate(spec):
@@ -171,12 +181,12 @@ def create(store, spec, actor, audit, idempotency_key=None):
     key = "proposal_" + uuid.uuid4().hex
     encode = store.dialect.json_param
     expires = (datetime.now(UTC) + timedelta(seconds=spec.expiresInSeconds)).isoformat().replace("+00:00", "Z")
-    with store.transaction() as conn:
+    with store.command() as scoped:
+        conn = scoped.conn
         scope = actor["id"] + ":POST:/proposals"
         body = spec.model_dump(mode="json")
-        if idempotency_key and (previous := replay(store, conn, scope, idempotency_key, body)):
+        if idempotency_key and (previous := scoped.idempotency_replay(scope, idempotency_key, body)):
             return fetch(store, conn, previous[1]["id"])
-        scoped = CommandStore(store, conn)
         try:
             target, rev = locked_target(scoped, spec.targetType, spec.targetId)
         except ValueError as exc:
@@ -218,7 +228,7 @@ def create(store, spec, actor, audit, idempotency_key=None):
                 spec.targetId,
                 spec.action,
                 rev,
-                payload_hash(target),
+                target_digest(spec.action, target),
                 encode(spec.payload),
                 payload_hash(spec.payload),
                 encode(impact),
@@ -233,10 +243,7 @@ def create(store, spec, actor, audit, idempotency_key=None):
             ),
         )
         if idempotency_key:
-            conn.execute(
-                "INSERT INTO idempotency(scope,key,request_hash,status_code,response,created_at) VALUES(?,?,?,?,?,?)",
-                (scope, idempotency_key, payload_hash(body), 201, encode({"id": key}), utc_now()),
-            )
+            scoped.record(scope, idempotency_key, body, 201, {"id": key})
         return fetch(store, conn, key)
 
 
@@ -251,7 +258,9 @@ def execute(store, p, target, audit, publish):
         store.delete_collection(key, p["expectedRevision"], store.conn)
         return {"id": key, "deleted": True}
     if action == "delete_collector":
-        plan = p["impactSummary"]["before"]["plan"]
+        # The reviewed identity is locked and verified. Recompute live history
+        # counts and blockers for lifecycle_command under the same lock.
+        plan = lifecycle_plan(store, key, store.conn)
         return lifecycle_command(store, key, {"action": "delete", "planDigest": plan["planDigest"]}, p["id"], audit)[1]
     if action == "update_collector_intent":
         normalized = {k: target[k] for k in ("name", "sourceUrl", "sourceHost")}
@@ -267,8 +276,8 @@ def decide(store, key, approve, note, actor, audit, publish):
         raise Error("FORBIDDEN", 403)
     if not approve and not note:
         raise Error("DECISION_NOTE_REQUIRED", 422)
-    with store.transaction() as conn:
-        scoped = CommandStore(store, conn)
+    with store.command() as scoped:
+        conn = scoped.conn
         suffix = " FOR UPDATE" if store.dialect.name == "postgresql" else ""
         row = conn.execute("SELECT * FROM agent_proposals WHERE id=?" + suffix, (key,)).fetchone()
         p = view(store, row)
@@ -296,7 +305,7 @@ def decide(store, key, approve, note, actor, audit, publish):
             kind, target_id, action = p["targetType"], p["targetId"], p["action"]
             try:
                 before, revision = locked_target(scoped, kind, target_id)
-                if revision != p["expectedRevision"] or payload_hash(before) != row["target_digest"]:
+                if revision != p["expectedRevision"] or not matches_target(action, before, row["target_digest"]):
                     raise Error("REVISION_CONFLICT")
                 if p["expiresAt"] <= utc_now():
                     raise Error("PROPOSAL_NOT_PENDING")

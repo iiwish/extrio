@@ -1,6 +1,7 @@
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -8,6 +9,7 @@ import httpx
 import pytest
 from test_agent_tokens import admin as admin
 from test_agent_tokens import create
+from test_api import ready_review_collector
 from test_collection_versions import client as client
 from test_item_query import seed_entity_query
 from test_job_recovery import DETAIL_HTML, LIST_HTML, make_worker, prepared_run, result_for
@@ -16,6 +18,8 @@ from test_mcp_server import REVIEW_DECISIONS
 from extrio import analytics, app, user_cli
 from extrio.auth import hash_password
 from extrio.harvest import build_candidate
+from extrio.run_dispatch import RunDispatcher
+from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, CommandStore, payload_hash
 
 API = "/api/v1"
 P = API + "/proposals"
@@ -262,7 +266,15 @@ def test_proposal_idempotency_and_read_scope(admin):
     _, second = create(admin, scopes=["proposals:create"])
     source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
     headers = {**first, "Idempotency-Key": "proposal-test-create"}
-    key = propose(admin, headers, source)
+    barrier = threading.Barrier(4, timeout=10)
+
+    def submit(_):
+        barrier.wait()
+        return propose(admin, headers, source)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        key, *others = executor.map(submit, range(4))
+    assert others == [key] * 3
     assert propose(admin, headers, source) == key
     assert admin.get(P, headers=first).json()["total"] == 1
     assert admin.get(P, headers=second).json()["total"] == 0
@@ -487,3 +499,130 @@ def test_full_notice_body_roundtrips_through_parquet_duckdb_and_query(admin):
     query = f"select length(body) as chars from ({sql})"
     result = admin.post(API + "/analytics/query", json={"collectionId": cid, "sql": query})
     assert result.json()["rows"] == [{"chars": len(content)}]
+
+
+async def test_pending_approvals_survive_scheduled_run(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    store = app.store
+    source = ready_review_collector(store)
+    cid = source["id"]
+    publish = propose(admin, agent, source, "publish_rule", {"reviewDecisions": REVIEW_DECISIONS})
+    source.update(previewItems=[], qualityBacklogCount=3, updatedAt="refreshed")
+    store.save_collector(source)
+    assert admin.post(publish + "/approve").status_code == 200
+    source = store.save_schedule(cid, {**DEFAULT_COLLECTOR_SCHEDULE, "enabled": True})
+    toggle = propose(admin, agent, source, payload={"enabled": False})
+    delete = propose(admin, agent, source, "delete_collector", {})
+    store.claim_due_schedules(datetime.now(UTC) + timedelta(days=1))
+    RunDispatcher(store, app.contracts, app.settings.tenant_id).dispatch_schedules()
+
+    class Runtime:
+        async def run(self, source, run, progress):
+            return result_for(source, run)
+
+    await make_worker(store, Runtime()).process(store.claim_job(60))
+    current = store.get_collector(cid)
+    assert current["schedule"]["lastTriggeredAt"] and store.get_run(current["latestRunId"])["status"] == "succeeded"
+    assert admin.post(toggle + "/approve").json()["status"] == "executed"
+    assert not store.get_collector(cid)["schedule"]["enabled"]
+    assert admin.post(delete + "/approve").json()["status"] == "executed"
+
+
+@pytest.mark.parametrize("action,payload", [
+    ("publish_rule", {"reviewDecisions": REVIEW_DECISIONS}),
+    ("update_collector_intent", {"intent": "New objective"}),
+    ("toggle_schedule", {"enabled": True}),
+])
+def test_approvals_detect_semantic_changes_without_management_revision(admin, action, payload):
+    _, agent = create(admin, scopes=["proposals:create"])
+    source = ready_review_collector(app.store)
+    proposal = propose(admin, agent, source, action, payload)
+    if action == "publish_rule":
+        source["candidate"]["gatherSpec"]["collect"]["list"]["itemsSelector"] = ".different"
+        app.store.save_collector(source)
+    elif action == "toggle_schedule":
+        app.store.save_schedule(source["id"], {**DEFAULT_COLLECTOR_SCHEDULE, "cronExpression": "1 9 * * *"})
+    else:
+        source["intent"] = "Other objective"
+        app.store.save_collector(source)
+    result = admin.post(proposal + "/approve")
+    assert result.status_code == 409 and result.json()["code"] == "REVISION_CONFLICT"
+    assert admin.get(proposal).json()["status"] == "pending"
+
+
+def test_concurrent_sink_commands_have_one_effect_and_one_receipt(admin):
+    source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    path = f"/api/v1/collectors/{source['id']}/sinks"
+    headers = {"Idempotency-Key": "concurrent-sink-command"}
+
+    def race(method, url, status, body=None):
+        barrier = threading.Barrier(4, timeout=10)
+
+        def submit(_):
+            barrier.wait()
+            return admin.request(method, url, headers=headers, json=body)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(submit, range(4)))
+        assert [r.status_code for r in results] == [status] * 4
+        assert sum(r.headers.get("Idempotency-Replayed") == "true" for r in results) == 3
+        if status == 204:
+            assert all(not r.content for r in results)
+            return
+        assert all(r.json() == results[0].json() for r in results)
+        return results[0].json()
+
+    created = race("POST", path, 201, {"url": "https://example.com/test"})
+    assert len(app.store.list_sinks_for_collector(source["id"])) == 1
+    conflict = admin.post(path, headers=headers, json={"url": "https://example.com/other"})
+    assert conflict.status_code == 409 and conflict.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+    target = path + "/" + created["id"]
+    assert race("PUT", target, 200, {"enabled": False})["version"] == 2
+    assert app.store.get_sink(created["id"])["version"] == 2
+    delivery = race("POST", target + "/test", 202)
+    assert len(app.store.list_deliveries_for_collector(source["id"])) == 1
+    race("POST", f"/api/v1/deliveries/{delivery['id']}/redeliver", 200)
+    assert app.store.get_delivery(delivery["id"])["redeliveryCount"] == 1
+    race("DELETE", target, 204)
+    assert app.store.get_sink(created["id"]) is None
+
+
+def test_sink_and_receipt_rollback_together_off_event_loop(admin, monkeypatch):
+    source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    path = f"/api/v1/collectors/{source['id']}/sinks"
+    headers = {"Idempotency-Key": "sink-rollback-test"}
+    body = {"url": "https://example.com/test"}
+    loop_thread = admin.portal.call(threading.get_ident)
+    session = app.store.get_auth_session
+    record = CommandStore.record
+
+    def check_session(token):
+        assert threading.get_ident() != loop_thread
+        return session(token)
+
+    def fail_before_commit(*args):
+        assert threading.get_ident() != loop_thread
+        record(*args)
+        raise RuntimeError("receipt rollback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.store, "get_auth_session", check_session)
+        patch.setattr(CommandStore, "record", fail_before_commit)
+        with pytest.raises(RuntimeError, match="receipt rollback"):
+            admin.post(path, headers=headers, json=body)
+    assert not app.store.list_sinks_for_collector(source["id"])
+    result = admin.post(path, headers=headers, json=body)
+    assert result.status_code == 201 and "Idempotency-Replayed" not in result.headers
+    assert app.store.get_sink(result.json()["id"])
+
+
+def test_unversioned_pending_proposals_keep_the_original_precondition(admin):
+    _, agent = create(admin, scopes=["proposals:create"])
+    source = app.store.create_collector("Source", "Collect", "https://example.com/list", "example.com")
+    first, second = propose(admin, agent, source), propose(admin, agent, source)
+    original = payload_hash(app.store.get_collector(source["id"]))
+    with app.store.transaction() as conn:
+        conn.execute("UPDATE agent_proposals SET target_digest=? WHERE target_id=?", (original, source["id"]))
+    assert admin.post(first + "/approve").status_code == 200
+    conflict = admin.post(second + "/approve")
+    assert conflict.status_code == 409 and conflict.json()["code"] == "REVISION_CONFLICT"

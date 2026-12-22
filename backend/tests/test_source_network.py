@@ -469,3 +469,13 @@ async def test_retry_after_survives_run_close_then_expires():
         await asyncio.sleep(1.05)
         await second.fetch("http://127.0.0.1/c")
     assert requests == ["127.0.0.1", "127.0.0.2", "127.0.0.1"]
+
+
+async def test_host_gate_caps_memory_cooldown_without_shortening_recovery_hint():
+    transport = httpx.MockTransport(lambda _: httpx.Response(429, headers={"Retry-After": "86400"}))
+    async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, transport=transport) as network:
+        with pytest.raises(SourceNetworkError, match="source_rate_limited"):
+            await network.fetch("http://127.0.0.1/a")
+        assert network.retry_after == 86400
+        remaining = network.host_gates["127.0.0.1"].cooldown.when() - asyncio.get_running_loop().time()
+        assert 3599 < remaining <= 3600
