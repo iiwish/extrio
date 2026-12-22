@@ -564,3 +564,5 @@
   border-radius: 6px;
   font-size: 12px;
 }
+
+.collector-list-collection small.text-destructive { color: var(--destructive); }

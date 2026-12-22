@@ -262,8 +262,8 @@ export function NewCollectorPage() {
     <>
       <CollectorsPage />
       <Dialog open onOpenChange={(open) => { if (!open && !mutation.isPending) navigate(creationContext.returnPath) }}>
-      <DialogContent className="collector-create-dialog" aria-describedby={undefined} showCloseButton={!mutation.isPending} onInteractOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => { if (mutation.isPending || blocker.state === 'blocked') event.preventDefault() }}>
-      <DialogHeader><DialogTitle>{t('create.title')}</DialogTitle></DialogHeader>
+      <DialogContent className="collector-create-dialog" showCloseButton={!mutation.isPending} onInteractOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => { if (mutation.isPending || blocker.state === 'blocked') event.preventDefault() }}>
+      <DialogHeader><DialogTitle>{t('create.title')}</DialogTitle><DialogDescription>{t('create.relationship')}</DialogDescription></DialogHeader>
       <form className="collector-form collector-create-form" onSubmit={submit} noValidate>
         {collectorsQuery.isError && <Alert variant="destructive"><AlertDescription>{collectorsQuery.error.message}<Button type="button" variant="outline" onClick={() => collectorsQuery.refetch()}>{t('common:action.retry')}</Button></AlertDescription></Alert>}
         {requestedCollectionId && collectorsQuery.isSuccess && !collections.some((value) => value.id === requestedCollectionId)

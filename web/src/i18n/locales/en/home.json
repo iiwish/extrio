@@ -11,7 +11,7 @@
     "month": "Last 12 months"
   },
   "action": {
-    "newCollector": "New source"
+    "newCollector": "New collection"
   },
   "error": {
     "loadFailed": "Some operational data failed to load. Refresh and try again."
@@ -52,6 +52,8 @@
     "dataPassRate": "Data pass rate"
   },
   "attention": {
+    "deliveryFailed": "Failed deliveries · {{failures}}",
+    "deliveryEnabled": "Targets enabled · {{enabled}}/{{targets}}",
     "migration": "Complete field version migration",
     "migrationDetail": "Target version awaits recompilation, review and publication",
     "checkPublish": "Check rule publication",

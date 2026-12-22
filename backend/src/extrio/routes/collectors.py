@@ -37,7 +37,7 @@ from extrio.store import (
     IdempotencyConflict,
     stable_id,
 )
-from extrio.workspace_pagination import collector_page
+from extrio.workspace_pagination import collector_page, with_delivery_summary
 
 router = APIRouter()
 
@@ -124,13 +124,13 @@ def list_collectors(
         return collector_page(deps.services.store, page_number, limit, lifecycle, view, q, collection_id, request.state.allowed_ids)
     ids = request.state.allowed_ids
     return page(
-        [
+        with_delivery_summary(deps.services.store, [
             authz.visible_source(deps.services.store, row, ids)
             for row in deps.services.store.list_collectors()
             if (lifecycle == "all" or row["lifecycle"] == lifecycle)
             and (not ids or row["collectionId"] in ids)
             and (not collection_id or row["collectionId"] == collection_id)
-        ],
+        ], ids),
         limit,
     )
 

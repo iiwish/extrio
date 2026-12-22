@@ -1,4 +1,5 @@
-import { Bot, KeyRound, Settings2 } from 'lucide-react'
+import { AccessProfiles, canReadProfiles } from './access-profiles'
+import { Shield, Bot, KeyRound, Settings2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -11,7 +12,9 @@ export function SettingsPage() {
   const [params, setParams] = useSearchParams()
   const { user, authEnabled } = useAuth()
   const manageTokens = authEnabled && user.role === 'administrator'
-  const tab = manageTokens && params.get('tab') === 'tokens' ? 'tokens' : params.get('tab') === 'models' ? 'models' : 'system'
+  const access = canReadProfiles(authEnabled, user.role)
+  const requested = params.get('tab')
+  const tab = requested === 'models' || (requested === 'tokens' && manageTokens) || (requested === 'access' && access) ? requested : 'diagnostics'
   return <div className="page-frame settings-root">
     <h1 className="sr-only">{t('common:nav.settings')}</h1>
     <Tabs value={tab} onValueChange={(value) => {
@@ -20,11 +23,13 @@ export function SettingsPage() {
       setParams(next)
     }}>
       <TabsList variant="line" className="settings-tabs" aria-label={t('common:nav.settings')}>
-        <TabsTrigger value="system"><Settings2 />{t('tabs.system')}</TabsTrigger>
+        <TabsTrigger value="diagnostics"><Settings2 />{t('tabs.diagnostics')}</TabsTrigger>
+        {access && <TabsTrigger value="access"><Shield />{t('tabs.access')}</TabsTrigger>}
         <TabsTrigger value="models"><Bot />{t('tabs.models')}</TabsTrigger>
-        {manageTokens && <TabsTrigger value="tokens"><KeyRound />{t('tokens.title')}</TabsTrigger>}
+        {manageTokens && <TabsTrigger value="tokens"><KeyRound />{t('tabs.tokens')}</TabsTrigger>}
       </TabsList>
-      <TabsContent value="system"><SystemSettingsPage /></TabsContent>
+      <TabsContent value="diagnostics"><SystemSettingsPage /></TabsContent>
+      {access && <TabsContent value="access"><AccessProfiles /></TabsContent>}
       <TabsContent value="models"><ModelSettingsPage /></TabsContent>
       {manageTokens && <TabsContent value="tokens"><AgentTokens /></TabsContent>}
     </Tabs>

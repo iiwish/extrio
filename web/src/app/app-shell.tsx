@@ -1,3 +1,9 @@
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { LoaderCircle, LogOut, UserRound } from 'lucide-react'
+import { api, apiEnvironmentLabel } from '@/api/client'
+import { useAuth } from '@/features/auth/auth-gate'
+import { Button } from '@/components/ui/button'
+import { APP_LANGUAGES, getAppLanguage, setAppLanguage, type AppLanguage } from '@/i18n/language'
 import { ThemeSwitch } from './theme-switch'
 import { ArrowLeft, ChevronRight, ClipboardCheck, Database, FileText, Layers3, LayoutDashboard, PlayCircle, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -17,7 +23,37 @@ const primaryNavItems = [
 const settingsNavItem = { to: '/settings', key: 'nav.settings', icon: Settings2 }
 const navItems = [...primaryNavItems, settingsNavItem]
 
+export function AccountBar() {
+  const { t } = useTranslation('common')
+  const { user, logout, authEnabled } = useAuth()
+  const exit = useMutation({ mutationFn: logout })
+  const [open, setOpen] = useState(false)
+  return <div className="account-context" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }} onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}>
+    <Button className="account-trigger" variant="ghost" size="icon-sm" aria-expanded={open} aria-label={user.displayName || user.username} onClick={() => setOpen(!open)}><UserRound /></Button>
+    <div className="account-bar" data-open={open}>
+      <span className="truncate text-muted-foreground">{apiEnvironmentLabel()}</span>
+      <select aria-label={t('settings:language.label')} value={getAppLanguage()} onChange={event => setAppLanguage(event.target.value as AppLanguage)}>
+        {APP_LANGUAGES.map(language => <option key={language.code} value={language.code}>{language.label}</option>)}
+      </select>
+      <strong className="truncate" title={user.username}>{user.displayName || user.username}</strong>
+      <span className="text-muted-foreground">{t('roles.' + user.role)}</span>
+      {authEnabled && <Button variant="ghost" size="icon-sm" aria-label={t('topbar.logout')} title={t('topbar.logout')} disabled={exit.isPending} onClick={() => exit.mutate()}>
+        {exit.isPending ? <LoaderCircle className="animate-spin" /> : <LogOut />}
+      </Button>}
+      {exit.error && <span className="absolute right-4 top-full rounded border bg-card p-2 text-destructive" role="alert">{exit.error.message}</span>}
+    </div>
+  </div>
+}
+
 function MainNav() {
+  const { user } = useAuth()
+  const { data: pendingCount } = useQuery({
+    queryKey: ['proposals', 'count', user.id],
+    queryFn: ({ signal }) => api.proposals('pending', 1, 1, signal).then(page => page.total),
+    staleTime: 60_000, retry: false,
+  })
   const { t } = useTranslation('common')
   return (
     <nav className="side-nav" aria-label={t('nav.mainNavAria')}>
@@ -25,6 +61,7 @@ function MainNav() {
         <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) => cn('nav-link', isActive && 'is-active')}>
           <Icon className="size-4" aria-hidden="true" />
           <span>{t(key)}</span>
+          {to === '/proposals' && (pendingCount ?? 0) > 0 && <span className="ml-auto rounded-full bg-primary px-2 text-xs text-primary-foreground" aria-label={t('proposals.queue', { count: pendingCount })}>{pendingCount}</span>}
         </NavLink>
       ))}
     </nav>
@@ -114,6 +151,7 @@ export function AppShell() {
               </nav>
               : <strong>{currentArea}</strong>}
           </div>
+          <AccountBar />
         </header>
         <main className="app-main">
           <Outlet context={{ setTopbarBackTarget }} />

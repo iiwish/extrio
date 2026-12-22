@@ -92,6 +92,11 @@ export function HomePage() {
   const attentionItems = useMemo(() => collectors
     .map((collector) => attentionFor(collector, collector.latestRunId ? runById.get(collector.latestRunId) : undefined, t))
     .filter((item): item is AttentionItem => item !== null)
+    .concat(collectors.flatMap((collector): AttentionItem[] => collector.deliverySummary?.failures ? [{
+      collector, label: t('attention.deliveryFailed', { ...collector.deliverySummary }),
+      detail: t('attention.deliveryEnabled', { ...collector.deliverySummary }),
+      target: `/collectors/${collector.id}?section=config`, tone: 'danger', rank: 0,
+    }] : []))
     .sort((left, right) => left.rank - right.rank), [collectors, runById, t])
 
   const overview = overviewQuery.data

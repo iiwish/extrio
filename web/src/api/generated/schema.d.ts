@@ -2252,6 +2252,12 @@ export interface components {
             after: components["schemas"]["CollectionField"] | null;
         };
         Collector: {
+            deliverySummary?: {
+                targets: number;
+                enabled: number;
+                /** @description Outstanding failed or dead-lettered deliveries excluding tests. */
+                failures: number;
+            };
             accessProfileRef?: components["schemas"]["ProfileBinding"];
             receipt?: components["schemas"]["Receipt"];
             /**

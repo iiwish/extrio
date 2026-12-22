@@ -5,7 +5,10 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiRequestError, api } from '@/api/client'
-import type { CollectionPolicy, CollectionPolicyInput, CollectorDetail, CollectorSchedule, CollectorScheduleInput, ExplorationInput, UpdateCollectorInput } from '@/api/types'
+import { useAuth } from '@/features/auth/auth-gate'
+import { canReadProfiles, useProfiles } from '@/features/settings/access-profiles'
+import { candidateInput } from './collector-rule-workspace'
+import type { CandidateRuleEditInput, CollectionPolicy, CollectionPolicyInput, CollectorDetail, CollectorSchedule, CollectorScheduleInput, ExplorationInput, UpdateCollectorInput } from '@/api/types'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -23,17 +26,26 @@ export function CollectorConfiguration({
   collector,
   disabled,
   definitionPending,
+  onBind,
+  binding,
   onSaveDefinition,
   onRegenerate,
 }: {
   collector: CollectorDetail
   disabled: boolean
   definitionPending: boolean
+  binding: boolean
+  onBind: (input: CandidateRuleEditInput) => void
   onSaveDefinition: (input: UpdateCollectorInput, key: string) => Promise<CollectorDetail>
   onRegenerate: (input?: ExplorationInput) => Promise<void>
 }) {
   const workspaceLink = useWorkspaceLink()
   const { t } = useTranslation('collectorDetail')
+  const { user, authEnabled } = useAuth()
+  const profiles = useProfiles()
+  const ref = collector.accessProfileRef
+  const [selection, setSelection] = useState('')
+  const selected = profiles.data?.find(item => item.id === selection && item.secretState === 'configured')
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [copying, setCopying] = useState(false)
   const canOpenUrl = /^https?:\/\//i.test(collector.sourceUrl)
@@ -75,6 +87,25 @@ export function CollectorConfiguration({
         <dl className="configuration-facts">
           <div><dt>{t('config.definition.intent')}</dt><dd>{collector.intent}</dd></div>
           <div><dt>{t('config.definition.requirement')}</dt><dd><Link className="configuration-collection-link" to={workspaceLink(`/collections/${encodeURIComponent(collector.collectionId)}`)}><Layers3 />{collector.collectionName}</Link></dd></div>
+          {canReadProfiles(authEnabled, user.role) && <div>
+            <dt>{t('settings:tabs.access')}</dt>
+            <dd>{ref ? <span className="break-all">{profiles.data?.find(item => item.id === ref.profileId)?.name ?? ref.profileId} · v{ref.version}</span> : t('settings:access.none')}
+              {profiles.isError && <Button variant="ghost" onClick={() => void profiles.refetch()}>{t('common:action.retry')}</Button>}
+              {['administrator', 'engineer'].includes(user.role) && <div className="mt-2 grid gap-2">
+                <small>{t('settings:access.candidate')}</small>
+                {collector.candidate && <>
+                  <select className="min-w-0 rounded border bg-card p-1" aria-label={t('settings:access.choose')} value={selection} disabled={disabled || binding} onChange={e => setSelection(e.target.value)}>
+                    <option value="">{t('settings:access.choose')}</option>
+                    {profiles.data?.filter(item => item.secretState === 'configured').map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
+                  </select>
+                  <Button size="sm" variant="outline" disabled={disabled || binding || !selected || (ref?.profileId === selected.id && ref.version === selected.version)}
+                    onClick={() => selected && collector.candidate && onBind({ ...candidateInput(collector.candidate, t), accessProfileRef: { profileId: selected.id, version: selected.version, shapeDigest: selected.shapeDigest } })}>
+                    {t('settings:access.bind')}
+                  </Button>
+                </>}
+              </div>}
+            </dd>
+          </div>}
         </dl>
         <details className="source-contract-details"><summary><LockKeyhole size={14} />{t('config.definition.dataContract')}</summary><code>{collector.collectionVersion}</code></details>
       </article>

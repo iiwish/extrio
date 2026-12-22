@@ -11,7 +11,7 @@
     "month": "最近 12 个月"
   },
   "action": {
-    "newCollector": "新建采集来源"
+    "newCollector": "新建采集"
   },
   "error": {
     "loadFailed": "部分运营数据加载失败，请刷新后重试。"
@@ -52,6 +52,8 @@
     "dataPassRate": "数据通过率"
   },
   "attention": {
+    "deliveryFailed": "交付失败 {{failures}} 笔",
+    "deliveryEnabled": "交付目标 {{enabled}}/{{targets}} 启用",
     "migration": "完成字段版本迁移",
     "migrationDetail": "目标版本待重新编译、审核与发布",
     "checkPublish": "检查规则发布状态",

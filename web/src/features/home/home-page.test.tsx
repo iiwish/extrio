@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seedCollectors, seedRuns } from '@/api/fixtures'
+import { api } from '@/api/client'
 import { HomePage } from './home-page'
 
 function json(data: unknown) {
@@ -37,6 +38,13 @@ describe('HomePage operational dashboard', () => {
     vi.unstubAllGlobals()
   })
 
+  it('links failed deliveries to the source configuration', async () => {
+    vi.spyOn(api, 'collectors').mockResolvedValueOnce([{ ...seedCollectors[0], deliverySummary: { enabled: 1, targets: 2, failures: 3 } }])
+    renderPage()
+    expect((await screen.findByText('交付失败 3 笔')).closest('a')).toHaveAttribute('href', '/collectors/' + seedCollectors[0].id + '?section=config')
+    vi.restoreAllMocks()
+  })
+
   it('summarizes operational health instead of repeating entity lists', async () => {
     renderPage()
 
@@ -47,7 +55,7 @@ describe('HomePage operational dashboard', () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/items'))).toBe(false)
     expect(screen.queryByText('采集运营')).not.toBeInTheDocument()
     expect(screen.queryByText('产出、质量与需要介入的异常')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '新建采集来源' })).toHaveAttribute('href', '/collectors/new')
+    expect(screen.getByRole('link', { name: '新建采集' })).toHaveAttribute('href', '/collectors/new')
     const periodControl = screen.getByRole('group', { name: '趋势聚合口径' })
     expect(within(periodControl).getByRole('button', { name: '按日' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('heading', { name: '概览' })).toBeVisible()

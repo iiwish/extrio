@@ -237,6 +237,10 @@ function ruleEditorDraft(candidate: CandidateRule, t: Translator): RuleEditorDra
   }
 }
 
+export function candidateInput(candidate: CandidateRule, t: Translator) {
+  return ruleEditInput(ruleEditorDraft(candidate, t), candidate.mode)
+}
+
 function ruleEditInput(draft: RuleEditorDraft, mode: CandidateRule['mode']): CandidateRuleEditInput {
   const pagination: CandidateRuleEditInput['pagination'] = mode === 'single' || draft.paginationType === 'none'
     ? { type: 'none' }

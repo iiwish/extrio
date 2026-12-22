@@ -4455,6 +4455,13 @@ components:
       type: object
       required: [id, name, intent, sourceUrl, sourceHost, status, collectionId, collectionName, collectionVersion, activeRuleVersion, activeCollectionPolicyId, activeOperationId, latestRunId, updatedAt]
       properties:
+        deliverySummary:
+          type: object
+          required: [targets, enabled, failures]
+          properties:
+            targets: {type: integer, minimum: 0}
+            enabled: {type: integer, minimum: 0}
+            failures: {type: integer, minimum: 0, description: Outstanding failed or dead-lettered deliveries excluding tests.}
         accessProfileRef: {$ref: '#/components/schemas/ProfileBinding'}
         receipt: {$ref: '#/components/schemas/Receipt'}
         lifecycle:

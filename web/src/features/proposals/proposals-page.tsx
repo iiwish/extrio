@@ -14,7 +14,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/features/auth/auth-gate'
 import './proposals.css'
 
-const states = ['pending', 'executed', 'rejected', 'expired', 'failed', 'approved', '']
+const historyStates = ['executed', 'rejected', 'expired', 'failed', 'approved']
 const pretty = (value: unknown) => JSON.stringify(value, null, 2)
 
 function ProposalReview({ id }: { id: string }) {
@@ -108,7 +108,9 @@ export function ProposalsPage() {
         <header>
           <h1>{t('proposals.title')}</h1>
           <select aria-label={t('proposals.status')} value={status} onChange={e => updateParams({ status: e.target.value || 'all' })}>
-            {states.map(s => <option key={s} value={s}>{t('proposals.' + (s || 'all'))}</option>)}
+            <option value="pending">{t('proposals.pending')}</option>
+            <optgroup label={t('proposals.history')}>{historyStates.map(s => <option key={s} value={s}>{t('proposals.' + s)}</option>)}</optgroup>
+            <option value="">{t('proposals.all')}</option>
           </select>
           <Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw />{t('proposals.refresh')}</Button>
         </header>
@@ -119,7 +121,7 @@ export function ProposalsPage() {
         <table>
           <thead><tr>{['action', 'target', 'by', 'created', 'expires', 'status'].map(k => <th key={k}>{t('proposals.' + k)}</th>)}</tr></thead>
           <tbody>{data.items.map((p: Proposal) => <tr key={p.id}>
-            <td><Link to={{ pathname: p.webReviewPath, search: params.toString() }}>{t('proposals.' + p.action)}</Link></td>
+            <td><span className="mr-2 rounded bg-muted px-1.5 py-1 text-xs">{t('proposals.' + (p.action === 'publish_rule' ? 'rule' : p.action === 'replay_delivery' ? 'delivery' : 'configuration'))}</span><Link to={{ pathname: p.webReviewPath, search: params.toString() }}>{t('proposals.' + p.action)}</Link></td>
             <td>{p.targetId}</td><td>{p.proposedBy.name}</td><td>{date(p.createdAt)}</td><td>{date(p.expiresAt)}</td>
             <td><strong className="proposal-state">{t('proposals.' + p.status)}</strong></td>
           </tr>)}</tbody>

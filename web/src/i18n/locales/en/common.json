@@ -130,7 +130,12 @@
     "types": { "string": "Text", "number": "Number", "integer": "Integer", "boolean": "Boolean", "date": "Date", "datetime": "Date and time", "url": "URL", "html": "HTML", "object": "Object", "array": "Array" }
   },
   "proposals": {
-    "title": "Change proposals",
+    "history": "History",
+    "rule": "Rule",
+    "configuration": "Configuration",
+    "delivery": "Delivery",
+    "queue": "{{count}} pending",
+    "title": "Proposals",
     "action": "Action",
     "status": "Status",
     "all": "All statuses",

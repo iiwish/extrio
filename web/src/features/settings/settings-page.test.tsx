@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiRequestError } from '@/api/client'
 import { AuthGate } from '@/features/auth/auth-gate'
+import { AccountBar } from '@/app/app-shell'
 import { SettingsPage } from './settings-page'
 
 function LocationState() {
@@ -72,7 +73,7 @@ describe('settings tabs', () => {
   it('keeps the session visible when logout fails and permits retry', async () => {
     vi.spyOn(api, 'authState').mockResolvedValueOnce({ authEnabled: true, authenticated: true, setupRequired: false, user: { id: 'admin', username: 'admin', displayName: 'Admin', role: 'administrator' } }).mockResolvedValue({authEnabled:true,authenticated:false,setupRequired:false,user:null})
     const logout = vi.spyOn(api, 'logout').mockRejectedValueOnce(new Error('offline')).mockResolvedValue({authenticated:false})
-    mount('/settings', true)
+    render(<QueryClientProvider client={new QueryClient()}><AuthGate><AccountBar /></AuthGate></QueryClientProvider>)
     await userEvent.setup().click(await screen.findByRole('button', { name: '退出登录' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('offline')
     expect(screen.getByText('Admin')).toBeInTheDocument()
@@ -82,16 +83,16 @@ describe('settings tabs', () => {
   })
   it('separates system and model requests and supports URL history', async () => {
     const models = vi.spyOn(api, 'modelConfiguration').mockResolvedValue(empty)
-    mount()
-    expect(screen.getByRole('tab', { name: '系统设置' })).toHaveAttribute('aria-selected', 'true')
+    mount('/settings?tab=system')
+    expect(screen.getByRole('tab', { name: '运行诊断' })).toHaveAttribute('aria-selected', 'true')
     expect(await screen.findByRole('region', { name: '用户列表' })).toBeInTheDocument()
     expect(models).not.toHaveBeenCalled()
-    await userEvent.setup().click(screen.getByRole('tab', { name: '模型设置' }))
+    await userEvent.setup().click(screen.getByRole('tab', { name: '模型' }))
     await waitFor(() => expect(models).toHaveBeenCalledTimes(1))
     expect(screen.getByLabelText('route')).toHaveTextContent('?tab=models')
     expect(screen.queryByRole('region', { name: '用户列表' })).not.toBeInTheDocument()
     await userEvent.setup().click(screen.getByRole('button', { name: 'History back' }))
-    expect(screen.getByRole('tab', { name: '系统设置' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tab', { name: '运行诊断' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('opens models directly, disables editing while failed and retries without a false empty state', async () => {
@@ -123,8 +124,8 @@ describe('agent tokens', () => {
       user: { id: 'reader', username: 'reader', displayName: 'Reader', role: 'viewer' } })
     const list = vi.spyOn(api, 'agentTokens').mockResolvedValue([])
     mount('/settings?tab=tokens', true)
-    expect(await screen.findByRole('tab', { name: '系统设置' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('tab', { name: 'Agent Token' })).toBeNull()
+    expect(await screen.findByRole('tab', { name: '运行诊断' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tab', { name: '令牌' })).toBeNull()
     expect(list).not.toHaveBeenCalled()
   })
 
@@ -213,5 +214,59 @@ describe('agent tokens', () => {
     ])
     await user.click(screen.getByRole('button', { name: '完成' }))
     expect(screen.queryByDisplayValue('ext_rotated_fixture')).toBeNull()
+  })
+})
+
+describe('access profiles', () => {
+  const profile: import('@/api/types').AccessProfile = {
+    id: 'access_demo', authProbe: {}, name: 'Feed', version: 3, shapeDigest: 'digest', generation: 2,
+    credentialConfigured: false, secretState: 'expired', disabledAt: null, updatedAt: '',
+    authType: 'bearer', allowedOrigins: ['https://example.org'], allowedPathPrefixes: ['/data'],
+    injectionSpec: { location: 'header', name: 'Authorization' }, modelExposure: 'deny',
+  }
+
+  function open(role: import('@/api/types').UserRole) {
+    vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+      user: { id: 'u', username: 'u', displayName: 'User', role } })
+    vi.spyOn(api, 'accessProfiles').mockResolvedValue([profile])
+    mount('/settings?tab=access', true)
+    return userEvent.setup()
+  }
+
+  it.each(['engineer', 'reviewer'] as const)('shows only metadata to %s', async role => {
+    open(role)
+    expect(await screen.findByText('认证过期')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '新建访问配置' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '轮换凭据' })).toBeNull()
+  })
+
+  it('prevents viewer reads and falls back to diagnostics', async () => {
+    open('viewer')
+    expect(await screen.findByRole('tab', { name: '运行诊断' })).toHaveAttribute('aria-selected', 'true')
+    expect(api.accessProfiles).not.toHaveBeenCalled()
+  })
+
+  it('clears rejected secrets, requires fresh credentials for edits and confirms disable', async () => {
+    const user = open('administrator')
+    const rotate = vi.spyOn(api, 'rotateProfile').mockRejectedValue(new Error('private-fixture'))
+    const save = vi.spyOn(api, 'saveProfile').mockResolvedValue(profile)
+    const disable = vi.spyOn(api, 'disableProfile').mockResolvedValue(profile)
+    await user.click(await screen.findByRole('button', { name: '轮换凭据' }))
+    const dialog = () => within(screen.getByRole('dialog'))
+    await user.type(dialog().getByLabelText('新凭据'), 'private-fixture')
+    await user.click(dialog().getByRole('button', { name: '轮换凭据' }))
+    expect(rotate).toHaveBeenCalledWith(profile.id, 'private-fixture')
+    expect(dialog().getByLabelText('新凭据')).toHaveValue('')
+    expect(dialog().getByRole('alert')).not.toHaveTextContent('private-fixture')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: '编辑' }))
+    expect(dialog().getByLabelText('新凭据')).toHaveValue('')
+    await user.type(dialog().getByLabelText('新凭据'), 'replacement')
+    await user.click(dialog().getByRole('button', { name: '编辑' }))
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ secret: 'replacement', allowedOrigins: profile.allowedOrigins }), profile.id)
+    await user.click(screen.getByRole('button', { name: '停用' }))
+    expect(disable).not.toHaveBeenCalled()
+    await user.click(dialog().getByRole('button', { name: '停用' }))
+    expect(disable).toHaveBeenCalledWith(profile.id)
   })
 })

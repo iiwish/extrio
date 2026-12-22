@@ -1,11 +1,27 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { api } from '@/api/client'
+import { vi } from 'vitest'
+import { cleanup, render as mount, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AppShell } from './app-shell'
 
+function render(element: React.ReactElement) {
+  return mount(<QueryClientProvider client={new QueryClient()}>{element}</QueryClientProvider>)
+}
+
 describe('AppShell navigation', () => {
-  afterEach(cleanup)
+  afterEach(() => { cleanup(); vi.restoreAllMocks() })
+
+  it.each([0, 4])('shows only positive pending totals (%i)', async total => {
+    vi.spyOn(api, 'proposals').mockResolvedValue({ items: [], total })
+    render(<MemoryRouter><AppShell /></MemoryRouter>)
+    expect(screen.getByLabelText('界面语言')).toBeVisible()
+    expect(screen.getByText('Local Administrator')).toBeVisible()
+    if (total) expect(await screen.findByLabelText('4 项待审批')).toBeVisible()
+    else expect(screen.getByRole('link', { name: '提案' })).toHaveTextContent(/^提案$/)
+  })
 
   it('preserves requirement pagination while removing detail-only section state', () => {
     render(<MemoryRouter initialEntries={['/collections/one?q=demo&page=3&pageSize=20&section=sources']}><Routes><Route element={<AppShell />}><Route path="collections/:id" element={<div>详情</div>} /></Route></Routes></MemoryRouter>)

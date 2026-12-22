@@ -206,7 +206,7 @@ describe('Settings 用户管理', () => {
 
     renderSettingsPage(<AuthGate><SystemSettingsPage /></AuthGate>)
 
-    expect(await screen.findByText('界面语言')).toBeInTheDocument()
+    expect(await screen.findByText('实例运行状态')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '用户列表' })).not.toBeInTheDocument()
     expect(screen.queryByText('用户管理')).not.toBeInTheDocument()
   })
@@ -227,7 +227,7 @@ describe('Role surfaces in the console chrome', () => {
     vi.unstubAllGlobals()
   })
 
-  it('keeps the signed-in role and logout in settings rather than the topbar', async () => {
+  it('keeps the signed-in role and logout in the topbar across routes', async () => {
     vi.spyOn(api, 'authState').mockResolvedValue(authenticatedState('reviewer'))
     vi.spyOn(api, 'modelConfiguration').mockResolvedValue(configuration)
 
@@ -237,7 +237,7 @@ describe('Role surfaces in the console chrome', () => {
     </Route></Routes></AuthGate>)
 
     const settings = await screen.findByRole('link', { name: '设置' })
-    expect(screen.queryByText('规则审核员')).not.toBeInTheDocument()
+    expect(screen.getByText('规则审核员')).toBeInTheDocument()
     await userEvent.setup().click(settings)
     expect(await screen.findByText('规则审核员')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '退出登录' })).toBeInTheDocument()

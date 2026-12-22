@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Check, ChevronDown, CircleAlert, Eye, EyeOff, KeyRound, LogOut, MoreHorizontal, Pencil, Plus, Power, RefreshCw, ShieldCheck, Star, Trash2, Users } from 'lucide-react'
+import { Bot, Check, ChevronDown, CircleAlert, Eye, EyeOff, KeyRound, MoreHorizontal, Pencil, Plus, Power, RefreshCw, ShieldCheck, Star, Trash2, Users } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDialogReturnFocus } from '@/lib/dialog-return-focus'
-import { ApiRequestError, api, apiEnvironmentLabel } from '@/api/client'
+import { ApiRequestError, api } from '@/api/client'
 import type {
   CreateUserInput,
   ModelConfiguration,
@@ -22,7 +22,6 @@ import { RuntimeDiagnosticsSection } from './runtime-diagnostics'
 import { DetailPanel } from '@/components/detail-panel'
 import './system-settings.css'
 import './model-settings.css'
-import { APP_LANGUAGES, getAppLanguage, setAppLanguage, type AppLanguage } from '@/i18n/language'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -89,23 +88,8 @@ function Status({ enabled, ready }: { enabled: boolean; ready?: boolean }) {
 }
 
 export function SystemSettingsPage() {
-  const { t } = useTranslation('settings')
-  const { user: currentUser, logout } = useAuth()
-  const logoutMutation = useMutation({mutationFn:logout})
+  const { user: currentUser } = useAuth()
   return <div className="settings-page system-settings-page">
-    <DetailPanel className="settings-preferences" aria-label={t('language.label')}>
-      <label className="field-group grid-flow-col items-center">
-        <span>{t('language.label')}</span>
-        <Select value={getAppLanguage()} onValueChange={(value) => setAppLanguage(value as AppLanguage)}>
-          <SelectTrigger aria-label={t('language.label')} className="h-7 w-36"><SelectValue /></SelectTrigger>
-          <SelectContent>{APP_LANGUAGES.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}</SelectContent>
-        </Select>
-      </label>
-      <span className="settings-account"><strong>{currentUser.displayName || currentUser.username}</strong><span>{t(`common:roles.${currentUser.role}`)}</span></span>
-      <span className="settings-environment">{apiEnvironmentLabel()}</span>
-      <Button type="button" variant="ghost" size="icon-sm" disabled={logoutMutation.isPending} onClick={() => logoutMutation.mutate()} title={t('common:topbar.logout')} aria-label={t('common:topbar.logout')}><LogOut /></Button>
-    </DetailPanel>
-    {logoutMutation.error && <Alert variant="destructive"><AlertDescription>{logoutMutation.error.message}</AlertDescription></Alert>}
     <RuntimeDiagnosticsSection />
     {currentUser.role === 'administrator' && <CollectionPolicySection />}
     {currentUser.role === 'administrator' && <UsersSection currentUserId={currentUser.id} />}

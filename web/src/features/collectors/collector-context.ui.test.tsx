@@ -12,7 +12,7 @@ import { I18nextProvider, setI18n } from 'react-i18next'
 import { initI18n } from '@/i18n'
 
 const authUser = vi.hoisted(() => ({role: 'viewer', displayName: 'G4 Real Reviewer', username: 'g4-reviewer'}))
-vi.mock('@/features/auth/auth-gate', () => ({useAuth: () => ({user: authUser})}))
+vi.mock('@/features/auth/auth-gate', () => ({useAuth: () => ({user: authUser, authEnabled: authUser.role === "engineer"})}))
 afterEach(() => {cleanup(); setI18n(i18next); vi.restoreAllMocks(); authUser.role = 'viewer'})
 
 function renderConfiguration(source: CollectorDetail, edit = false, section: string = 'config') {
@@ -298,4 +298,26 @@ it('displays contract coverage and missing requirement fields gap in review work
   expect(screen.getAllByText('缺失必填字段')).toHaveLength(2)
   expect(screen.getByText('安全 (选填缺口)')).toBeInTheDocument()
   expect(screen.getByText('阻断 (必填缺失)')).toBeInTheDocument()
+})
+
+it('binds only an active profile version and digest to the candidate', async () => {
+  authUser.role = 'engineer'
+  const source = { ...seedCollectors[0], latestRunId: null, activeOperationId: null }
+  const profile = {
+    id: 'access_demo', name: 'Feed', version: 3, shapeDigest: 'digest', generation: 2,
+    credentialConfigured: true, secretState: 'configured' as const, disabledAt: null, updatedAt: '',
+    authType: 'bearer' as const, allowedOrigins: ['https://example.org'], allowedPathPrefixes: ['/data'],
+    injectionSpec: { location: 'header' as const, name: 'Authorization' }, modelExposure: 'deny' as const, authProbe: {},
+  }
+  vi.spyOn(api, 'accessProfiles').mockResolvedValue([profile, { ...profile, id: 'old', name: 'Old', secretState: 'expired' }])
+  const accessProfileRef = { profileId: profile.id, version: 3, shapeDigest: profile.shapeDigest }
+  const save = vi.spyOn(api, 'updateCandidateRule').mockResolvedValue({ ...source, accessProfileRef })
+  renderConfiguration(source)
+  const user = userEvent.setup()
+  const option = await screen.findByRole('option', { name: 'Feed · v3' })
+  expect(screen.queryByRole('option', { name: 'Old · v3' })).toBeNull()
+  await user.selectOptions(screen.getByLabelText('选择可用配置'), option)
+  await user.click(screen.getByRole('button', { name: '绑定到候选规则' }))
+  await waitFor(() => expect(save).toHaveBeenCalledWith(source.id, expect.objectContaining({ accessProfileRef })))
+  expect(save.mock.calls[0][1]).not.toHaveProperty('secret')
 })

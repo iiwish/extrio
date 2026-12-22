@@ -575,3 +575,38 @@
   color: var(--muted-foreground);
   font-size: 11px;
 }
+
+.account-bar {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+.account-bar strong { max-width: 15ch; }
+.account-bar select { background: var(--card); color: var(--foreground); padding: 4px; }
+.topbar-context, .topbar-trail { min-width: 0; white-space: nowrap; }
+.topbar-context strong, .topbar-trail a { overflow: hidden; text-overflow: ellipsis; }
+.account-context { min-width: 0; }
+.account-context .account-trigger { display: none; }
+@media (max-width: 1023px) {
+  .app-column .topbar { width: 100vw; left: 0; }
+}
+@media (max-width: 720px) {
+  .account-context .account-trigger { display: inline-flex; }
+  .account-bar { display: none; }
+  .account-bar[data-open="true"] {
+    position: absolute;
+    right: 12px;
+    top: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: min(320px, calc(100vw - 24px));
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    box-shadow: 0 6px 16px rgb(0 0 0 / 12%);
+  }
+}

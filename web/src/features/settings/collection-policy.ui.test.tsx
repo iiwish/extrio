@@ -124,7 +124,7 @@ describe('Settings 采集策略', () => {
 
     renderSettingsPage(<AuthGate><SystemSettingsPage /></AuthGate>)
 
-    expect(await screen.findByText('界面语言')).toBeInTheDocument()
+    expect(await screen.findByText('实例运行状态')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '采集策略' })).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: '允许匿名 HTTP 来源' })).not.toBeInTheDocument()
     expect(platformSettingsQuery).not.toHaveBeenCalled()

@@ -1,6 +1,7 @@
 import i18next from 'i18next'
 
 import type {
+  AccessProfile, AccessProfileInput,
   Proposal,
   ProposalList,
   AgentToken,
@@ -346,6 +347,15 @@ export const api = {
   proposal: (id: string) => request<Proposal>(`/proposals/${encodeURIComponent(id)}`),
   decideProposal: (id: string, action: 'approve' | 'reject', note: string) =>
     command<Proposal>(`/proposals/${encodeURIComponent(id)}/${action}`, { body: JSON.stringify({ note }) }),
+  accessProfiles: () => request<{ items: AccessProfile[] }>('/access-profiles').then(result => result.items),
+  saveProfile: (input: AccessProfileInput, id?: string) =>
+    command<AccessProfile>(id ? '/access-profiles/' + encodeURIComponent(id) : '/access-profiles', {
+      method: id ? 'PUT' : 'POST', body: JSON.stringify(input),
+    }),
+  rotateProfile: (id: string, secret: NonNullable<AccessProfileInput['secret']>) =>
+    command<AccessProfile>('/access-profiles/' + encodeURIComponent(id) + '/rotate-secret', { body: JSON.stringify({ secret }) }),
+  disableProfile: (id: string) =>
+    command<AccessProfile>('/access-profiles/' + encodeURIComponent(id) + '/disable', { body: '{}' }),
   agentTokens: () => request<{ items: AgentToken[] }>('/agent-tokens').then((result) => result.items),
   createAgentToken: (input: AgentTokenInput) => command<IssuedAgentToken>('/agent-tokens', {
     body: JSON.stringify(input),

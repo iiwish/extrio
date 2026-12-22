@@ -444,3 +444,17 @@ def test_output_loop_endpoints_require_authentication(tmp_path: Path) -> None:
     finally:
         app_module.store = original_store
         app_module.settings = original_settings
+
+
+def test_source_lists_report_outstanding_deliveries_without_test_events(tmp_path: Path) -> None:
+    with output_client(tmp_path) as (store, client):
+        source = store.create_collector("Demo", "Notices", "https://example.com/list", "example.com")
+        cipher = CredentialCipher(tmp_path / "keys" / "cipher.key")
+        sink = store.create_sink(source["id"], cipher=cipher, url="https://hooks.example.com/extrio", secret="fake-secret")
+        for event in ("test_demo", "obs_demo"):
+            delivery = store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id=event)
+            store.mark_delivery_dead_lettered(delivery["id"])
+        for suffix in ("", "?page=1&view=attention"):
+            rows = client.get("/api/v1/collectors" + suffix).json()["items"]
+            row = next(item for item in rows if item["id"] == source["id"])
+            assert row["deliverySummary"] == {"targets": 1, "enabled": 1, "failures": 1}

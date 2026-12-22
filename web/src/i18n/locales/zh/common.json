@@ -130,7 +130,12 @@
     "types": { "string": "文本", "number": "数值", "integer": "整数", "boolean": "布尔值", "date": "日期", "datetime": "日期时间", "url": "链接", "html": "HTML", "object": "对象", "array": "数组" }
   },
   "proposals": {
-    "title": "变更提案",
+    "history": "历史状态",
+    "rule": "规则发布",
+    "configuration": "配置变更",
+    "delivery": "交付",
+    "queue": "{{count}} 项待审批",
+    "title": "提案",
     "action": "变更操作",
     "status": "状态",
     "all": "全部状态",
@@ -181,7 +186,7 @@
     "count": "共 {{total}} 条"
   },
   "nav": {
-    "proposals": "待审批提案",
+    "proposals": "提案",
     "overview": "概览",
     "collectors": "采集来源",
     "runs": "运行",

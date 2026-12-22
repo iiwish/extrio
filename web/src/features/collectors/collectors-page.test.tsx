@@ -26,6 +26,7 @@ describe('CollectorsPage operational list', () => {
   beforeEach(() => {
     const collectors = seedCollectors.map((collector, index) => ({
       ...collector,
+      deliverySummary: { targets: 2, enabled: 1, failures: index === 0 ? 3 : 0 },
       collectionId: index === 0 ? 'collection_tender' : 'collection_procurement',
       collectionName: index === 0 ? '全国公共资源交易标讯' : '政府采购公告',
     }))
@@ -48,6 +49,7 @@ describe('CollectorsPage operational list', () => {
 
     const list = await screen.findByLabelText('采集来源列表')
     await within(list).findByRole('link', { name: /北京市公共资源交易标讯/ })
+    expect(await screen.findByText('交付失败 3 笔')).toBeVisible()
     const toolbar = screen.getByLabelText('采集来源工具栏')
     expect(within(toolbar).getByRole('link', { name: '新建采集来源' })).toHaveAttribute('href', '/collectors/new')
     expect(screen.queryByLabelText('采集来源概览')).not.toBeInTheDocument()

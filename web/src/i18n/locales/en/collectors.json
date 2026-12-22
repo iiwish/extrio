@@ -156,6 +156,7 @@
     }
   },
   "create": {
+    "relationship": "A requirement defines the data and shared fields. Create one or join an existing requirement, then configure where the source collects data, when it runs and how it delivers results.",
     "title": "New source",
     "subtitle": "Choose a requirement and add one or more entry URLs.",
     "creating": "Creating…",

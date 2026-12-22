@@ -18,9 +18,32 @@ def numbered(values, requested, limit, counts, **metadata):
             "total": len(values), "pagination": info, "counts": counts, **metadata}
 
 
+def with_delivery_summary(store, values, allowed_ids=()):
+    """Attach operational counts without returning destinations or attempt details."""
+    with store.connect() as conn:
+        rows = conn.execute("""
+            SELECT s.collector_id, COUNT(*) AS targets,
+                   SUM(CASE WHEN s.enabled THEN 1 ELSE 0 END) AS enabled,
+                   SUM(COALESCE(d.failures, 0)) AS failures
+            FROM sinks s LEFT JOIN (
+                SELECT sink_id, COUNT(*) AS failures FROM deliveries
+                WHERE status IN ('failed', 'dead_lettered') AND substr(item_event_id, 1, 5) <> 'test_'
+                GROUP BY sink_id
+            ) d ON d.sink_id = s.id
+            GROUP BY s.collector_id
+        """).fetchall()
+    summaries = {row["collector_id"]: {key: int(row[key]) for key in ("targets", "enabled", "failures")}
+                 for row in rows}
+    return [{**value, "deliverySummary": summaries[value["id"]]}
+            if value["id"] in summaries and not (allowed_ids and value.get("hasReassignmentHistory"))
+            else value for value in values]
+
+
 def needs_attention(collector, run):
     if collector.get("lifecycle", "active") == "archived":
         return False
+    if collector.get("deliverySummary", {}).get("failures"):
+        return True
     if collector.get("activeOperationId") or (run and run.get("status") in {"queued", "running", "finalizing"}):
         return False
     return bool(
@@ -50,6 +73,7 @@ def collection_page(store, requested, limit, status, q, sort, allowed_ids=()):
 def collector_page(store, requested, limit, lifecycle, view, q, collection_id, allowed_ids=()):
     values = [row for row in store.list_collectors() if (lifecycle == "all" or row["lifecycle"] == lifecycle)
               and (not allowed_ids or row["collectionId"] in allowed_ids)]
+    values = with_delivery_summary(store, values, allowed_ids)
     runs = store.get_runs_by_ids({row["latestRunId"] for row in values if row.get("latestRunId")})
     if allowed_ids:
         runs = {key: run for key, run in runs.items() if history_owner(run) in allowed_ids}

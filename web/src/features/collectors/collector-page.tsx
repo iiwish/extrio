@@ -353,6 +353,8 @@ function CollectorWorkspace() {
               key={`${collector.id}:${collector.collectionId}:${collector.sourceUrl}:${collector.intent}:${collector.name}:${collector.managementRevision ?? 0}:${candidate?.digest ?? 'none'}`}
               collector={collector}
               disabled={readOnly || archived || Boolean(collector.activeOperationId) || runPending}
+              binding={editCandidate.isPending || explore.isPending}
+              onBind={input => editCandidate.mutate(input)}
               definitionPending={updateDefinition.isPending}
               onSaveDefinition={(input, key) => updateDefinition.mutateAsync({ input, key })}
               onRegenerate={startExploration}
