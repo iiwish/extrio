@@ -1,4 +1,24 @@
 {
+  "request": {
+    "list": "Entry request",
+    "detail": "Detail request",
+    "method": "Method",
+    "type": "Content type",
+    "headers": "Headers (JSON)",
+    "body": "Body (JSON object, scalars only for forms)",
+    "queryParams": "Query parameters (JSON)",
+    "pagination": "Pagination overrides (JSON)",
+    "safe": "Only Accept, Accept-Language, X-Requested-With and Referer are allowed. No authorization or Cookie headers. Use AccessProfile for credentials.",
+    "variants": "Filter variants",
+    "overrides": "Override queryParams or POST body in order. IDs must be unique.",
+    "clicks": "Browser supports 1–5 CSS selectors in clickSelectors.",
+    "id": "ID",
+    "label": "Label",
+    "override": "Overrides (JSON)",
+    "add": "Add variant",
+    "remove": "Remove",
+    "invalid": "Check request and variant JSON, parameter types, headers and unique IDs."
+  },
   "execution": {
     "title": "Execution Log",
     "view": "View execution log",
@@ -283,7 +303,7 @@
     },
     "editor": {
       "editRule": "Edit rule",
-      "dialogDescription": "Modify selectors and pagination; saving produces a new candidate for review.",
+      "dialogDescription": "Edit selectors, requests, filters and pagination. Save to create a candidate for review.",
       "viewsAria": "Rule configuration views",
       "editTab": "Rule editor",
       "stageSingleTitle": "Page extraction",

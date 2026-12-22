@@ -173,3 +173,22 @@ it('retains the real requirement link after every source for an existing require
   expect(screen.getByRole('link',{name:'查看需求明细'})).toHaveAttribute('href','/collections/chosen')
   expect(screen.queryByText('未创建采集需求')).not.toBeInTheDocument()
 })
+
+it.each([true,false])('submits multiple URLs with autoExplore=%s and opens batch progress', async autoExplore => {
+  vi.spyOn(api,'collections').mockResolvedValue([requirement])
+  const create = vi.spyOn(api,'createIntakeBatch').mockResolvedValue({
+    id:'b', name:'Test', collectionId:'chosen', createdBy:'u', autoExplore, createdAt:'',updatedAt:'',items:[],
+    counts:{total:2,created:0,exploring:2,failed:0,readyForReview:0,invalid:0,duplicate:0},
+  })
+  const router = createMemoryRouter([{path:'/collectors/new',element:<NewCollectorPage />},{path:'/collectors',element:<h1>批次</h1>}],{initialEntries:['/collectors/new?collection=chosen']})
+  render(<QueryClientProvider client={new QueryClient()}><RouterProvider router={router} /></QueryClientProvider>)
+  const user = userEvent.setup()
+  await user.type(await screen.findByLabelText('手动添加，每行一个具体列表页'),'https://example.org/1{Enter}https://example.org/2')
+  const toggle = screen.getByLabelText('导入后自动后台探索')
+  expect(toggle).toBeChecked()
+  if (!autoExplore) await user.click(toggle)
+  await user.click(screen.getByRole('button',{name:'创建 2 个采集来源'}))
+  await screen.findByRole('heading',{name:'批次'})
+  expect(router.state.location.search).toBe('?batch=b')
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({autoExplore,collectionId:'chosen',sources:expect.any(Array)}),expect.stringMatching(/^.{16,128}$/))
+})

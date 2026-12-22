@@ -1,3 +1,4 @@
+import { IntakeBatches } from './intake-batches'
 import { useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
@@ -101,6 +102,7 @@ export function CollectorsPage() {
           <div className="toolbar-search source-list-search"><Search size={16} /><Input aria-label={t('list.search')} placeholder={t('list.search')} value={search} onChange={event => updateParams({q:event.target.value})} />{search && <Button variant="ghost" size="icon-sm" aria-label={t('common:action.clearSearch')} title={t('common:action.clearSearch')} onClick={() => updateParams({q:null})}><X /></Button>}</div>
           <CollectionCombobox value={collectionFilter} collections={collections} onValueChange={(value) => updateParams({ collection: value === 'all' ? null : value })} />
           <Button size="icon-sm" variant="outline" aria-label={t('common:action.refresh')} title={t('common:action.refresh')} disabled={query.isFetching} onClick={refresh}><RefreshCw /></Button>
+          {canCreateCollector && <IntakeBatches />}
           {canCreateCollector && <Button asChild size="sm"><Link to={createCollectorPath}><Plus />{t('list.create')}</Link></Button>}
         </div>
       </div>}>

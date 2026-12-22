@@ -55,7 +55,11 @@ export type RuntimeDiagnostics = Schemas['RuntimeDiagnostics']
 export type RunEvidenceStatus = Schemas['RunEvidence']
 export type OperationActivity = Schemas['OperationActivity']
 export type CandidateField = Schemas['CandidateField']
-export type GatherSpec = Omit<Schemas['gather-spec.schema'], '$defs'>
+export type GatherSpec = Omit<Schemas['gather-spec.schema'], '$defs' | 'collect'> & {
+  collect: Omit<Schemas['collect'], 'list'> & {
+    list: Omit<Schemas['listStage'], 'filterVariants'> & { filterVariants?: FilterVariant[] }
+  }
+}
 export type CandidateRule = Omit<Schemas['CandidateRule'], 'gatherSpec'> & { gatherSpec: GatherSpec }
 export type ItemLineage = Schemas['ItemLineage']
 export type HarvestItem = Schemas['HarvestResult']
@@ -85,7 +89,19 @@ export type CollectorLifecycleResult = CollectorDetail | { id: string; deleted: 
 export type CollectorReassignmentPlan = Schemas['CollectorReassignmentPlan']
 export type CollectorReassignmentInput = Schemas['CollectorReassignmentInput']
 export type CollectionAttribution = Schemas['CollectionAttribution']
-export type CandidateRuleEditInput = Schemas['CandidateRuleEditInput']
+export type IntakeBatchInput = Schemas['IntakeBatchInput']
+export type IntakeBatch = Schemas['IntakeBatch']
+export type IntakeBatchDetail = Schemas['IntakeBatchDetail']
+export type IntakeBatchList = Schemas['IntakeBatchList']
+// openapi-typescript widens anyOf(required) in filterVariants to unknown.
+export type FilterVariant = {
+  id: string
+  label: string
+  queryParams?: Schemas['queryParams']
+  body?: Schemas['requestBody']
+  clickSelectors?: string[]
+}
+export type CandidateRuleEditInput = Omit<Schemas['CandidateRuleEditInput'], 'filterVariants'> & { filterVariants?: FilterVariant[] | null }
 export type CreateCollectorsInput = Schemas['CreateCollectorsInput']
 export type RepairInput = Schemas['RepairInput']
 export type BatchCollectorImportItem = Omit<Schemas['BatchCollectorImportItem'], 'collector'> & { collector: CollectorDetail | null }

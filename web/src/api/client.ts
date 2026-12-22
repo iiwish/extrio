@@ -24,6 +24,7 @@ import type {
   CollectionMigrationPlan,
   CollectionMigrationInput,
   CancelCollectionMigrationInput,
+  IntakeBatchInput, IntakeBatchList, IntakeBatchDetail,
   BatchCollectorImportResult,
   AuthLoginInput,
   AuthSetupInput,
@@ -400,6 +401,11 @@ export const api = {
     command<CollectorDetail>('/collectors', { body: JSON.stringify(input) }),
   updateCollector: (id: string, input: UpdateCollectorInput, key?: string) =>
     command<CollectorDetail>(`/collectors/${id}`, { method: 'PATCH', body: JSON.stringify(input), ...(key ? { headers: { 'Idempotency-Key': key } } : {}) }),
+  createIntakeBatch: (input: IntakeBatchInput, key: string) =>
+    command<IntakeBatchDetail>('/intake-batches', { body: JSON.stringify(input), headers: { 'Idempotency-Key': key } }),
+  intakeBatches: (page: number) => request<IntakeBatchList>(`/intake-batches?page=${page}&limit=20`),
+  intakeBatch: (id: string) => request<IntakeBatchDetail>(`/intake-batches/${encodeURIComponent(id)}`),
+  retryFailedIntake: (id: string) => command<IntakeBatchDetail>(`/intake-batches/${encodeURIComponent(id)}/retry-failed`, { body: '{}' }),
   createCollectors: (input: CreateCollectorsInput, key?: string) =>
     command<BatchCollectorImportResult>('/collectors/batch', { body: JSON.stringify(input), ...(key ? { headers: { 'Idempotency-Key': key } } : {}) }),
   startExploration: (id: string, input: ExplorationInput = {}) =>

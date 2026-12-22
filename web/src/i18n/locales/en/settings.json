@@ -1,6 +1,8 @@
 {
   "network": {
     "NETWORK_CONFIG_INVALID": "Invalid network configuration. Check field formats and limits.",
+    "PROXY_UNAVAILABLE": "Proxy unavailable. Check its status or choose another proxy.",
+    "PROXY_NOT_FOUND": "Proxy not found. Refresh the proxy list.",
     "PROXY_ADDRESS_BLOCKED": "Proxy address could not be resolved or is not allowed.",
     "beforeBind": "Select direct access or a fixed static endpoint before binding.",
     "summary": "Concurrency {{concurrency}} · Requests/sec {{rps}}",

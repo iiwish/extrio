@@ -99,6 +99,7 @@ it('reports clipboard failure without claiming success', async () => {
 it('warns about URL changes and cancels without saving or generating rules', async () => {
   authUser.role = 'engineer'
   const save = vi.spyOn(api, 'updateCollector')
+  vi.spyOn(api, 'proxyPools').mockResolvedValue([])
   const generate = vi.spyOn(api, 'startExploration')
   const user = userEvent.setup()
   renderConfiguration(seedCollectors[0], true)
@@ -320,4 +321,26 @@ it('binds only an active profile version and digest to the candidate', async () 
   await user.click(screen.getByRole('button', { name: '绑定到候选规则' }))
   await waitFor(() => expect(save).toHaveBeenCalledWith(source.id, expect.objectContaining({ accessProfileRef })))
   expect(save.mock.calls[0][1]).not.toHaveProperty('secret')
+})
+
+it('saves controlled POST and a variant only after completing the required fields', async () => {
+  authUser.role = 'engineer'
+  const user = userEvent.setup()
+  const save = vi.spyOn(api,'updateCandidateRule').mockResolvedValue(seedCollectors[0])
+  renderConfiguration(seedCollectors[0],false,'rule')
+  await user.click(await screen.findByRole('button',{name:'编辑规则'}))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.click(dialog.getByText(/入口请求/))
+  await user.selectOptions(dialog.getAllByLabelText('请求方法')[0],'POST')
+  await user.click(dialog.getByText(/筛选变体 ·/))
+  await user.click(dialog.getByText('添加变体'))
+  const submit = dialog.getByRole('button',{name:'保存为新候选'})
+  expect(submit).toBeDisabled()
+  await user.type(dialog.getByLabelText('标识'),'west')
+  await user.type(dialog.getByLabelText('名称'),'West')
+  await user.click(submit)
+  await waitFor(() => expect(save).toHaveBeenCalledWith(seedCollectors[0].id,expect.objectContaining({
+    listRequest:expect.objectContaining({method:'POST',contentType:'application/json',body:{}}),
+    filterVariants:[{id:'west',label:'West',queryParams:{}}],
+  })))
 })

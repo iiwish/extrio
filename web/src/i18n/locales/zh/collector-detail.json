@@ -1,4 +1,24 @@
 {
+  "request": {
+    "list": "入口请求",
+    "detail": "详情请求",
+    "method": "请求方法",
+    "type": "内容类型",
+    "headers": "请求头（JSON）",
+    "body": "请求体（JSON 对象，表单仅限标量）",
+    "queryParams": "查询参数（JSON）",
+    "pagination": "分页覆盖（JSON）",
+    "safe": "仅允许 Accept、Accept-Language、X-Requested-With、Referer。禁止鉴权头和 Cookie，凭据请通过 AccessProfile 配置。",
+    "variants": "筛选变体",
+    "overrides": "按顺序覆盖 queryParams 或 POST body。标识须唯一。",
+    "clicks": "Browser 可用 clickSelectors 指定 1–5 个 CSS 选择器。",
+    "id": "标识",
+    "label": "名称",
+    "override": "覆盖参数（JSON）",
+    "add": "添加变体",
+    "remove": "删除",
+    "invalid": "请检查请求与变体的 JSON、参数类型、请求头及唯一标识。"
+  },
   "execution": {
     "title": "执行日志",
     "view": "查看执行日志",
@@ -283,7 +303,7 @@
     },
     "editor": {
       "editRule": "编辑规则",
-      "dialogDescription": "修改 selector 与分页，保存后生成新的待审核候选。",
+      "dialogDescription": "编辑选择器、请求、筛选变体和分页，保存后生成待审核候选。",
       "viewsAria": "规则配置视图",
       "editTab": "规则编辑",
       "stageSingleTitle": "页面提取",

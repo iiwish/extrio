@@ -113,6 +113,7 @@ export function NewCollectorPage() {
   const [sourceFilter, setSourceFilter] = useState<'all' | 'valid' | 'issues'>('all')
   const [intent, setIntent] = useState('')
   const [formErrors, setFormErrors] = useState<{ collection?: string; intent?: string; sources?: string }>({})
+  const [autoExplore, setAutoExplore] = useState(true)
   const [importResult, setImportResult] = useState<BatchCollectorImportResult | null>(null)
   const submittedRef = useRef(false)
   const submission = useRef<{ body: string; key: string } | null>(null)
@@ -136,6 +137,7 @@ export function NewCollectorPage() {
     ?? (selectedCollectionId ? undefined : collections[0])
   const activeCollectionMode = !requestedCollectionId && collectorsQuery.isSuccess && collections.length === 0 ? 'new' : collectionMode
   const useExistingCollection = activeCollectionMode === 'existing' && Boolean(selectedCollection)
+  const isBatch = importedSources.length > 0 || sources.length > 1
   const validSources = sources.filter((source) => source.status === 'valid')
   const validCount = validSources.length
   const issueCount = sources.length - validCount
@@ -144,16 +146,25 @@ export function NewCollectorPage() {
   const requirementReady = useExistingCollection || Boolean(collectionName.trim() && intent.trim())
 
   const mutation = useMutation({
-    mutationFn: (input: CreateCollectorsInput) => {
-      const body = JSON.stringify(input)
+    mutationFn: async (input: CreateCollectorsInput) => {
+      const payload = isBatch ? { ...input, autoExplore } : input
+      const body = JSON.stringify(payload)
       if (submission.current?.body !== body) submission.current = { body, key: crypto.randomUUID() }
-      return api.createCollectors(input, submission.current.key)
+      return 'autoExplore' in payload
+        ? api.createIntakeBatch(payload, submission.current.key)
+        : api.createCollectors(payload, submission.current.key)
     },
     onSuccess: (result) => {
       submittedRef.current = true
       queryClient.invalidateQueries({ queryKey: ['collectors'] })
       queryClient.invalidateQueries({ queryKey: ['collections'] })
       queryClient.invalidateQueries({ queryKey: ['collection'] })
+      if ('counts' in result) {
+        queryClient.setQueryData(['intake', result.id], result)
+        void queryClient.invalidateQueries({ queryKey: ['intake-list'] })
+        navigate('/collectors?batch=' + encodeURIComponent(result.id))
+        return
+      }
       if (result.total === 1 && result.createdCount === 1 && result.results[0].collector) {
         navigate(`/collectors/${result.results[0].collector.id}`)
         return
@@ -339,6 +350,7 @@ export function NewCollectorPage() {
         {mutation.error && <Alert variant="destructive"><AlertDescription>{mutation.error.message}</AlertDescription></Alert>}
 
         <div className="form-actions collector-create-actions">
+          {isBatch && <label className="flex shrink-0 items-center gap-2 text-sm"><input type="checkbox" className="accent-primary" checked={autoExplore} disabled={mutation.isPending} onChange={event => setAutoExplore(event.target.checked)} />{t('batch.auto')}</label>}
           <span className={canSubmit ? 'form-readiness ready' : 'form-readiness'}>{readiness}</span>
           <Button type="button" variant="ghost" disabled={mutation.isPending} onClick={() => navigate(creationContext.returnPath)}>{t('common:action.cancel')}</Button>
           <Button type="submit" size="lg" disabled={!canSubmit}>

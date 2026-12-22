@@ -1,6 +1,8 @@
 {
   "network": {
     "NETWORK_CONFIG_INVALID": "网络配置无效，请检查输入格式和数值范围。",
+    "PROXY_UNAVAILABLE": "代理不可用，请检查状态或选择其他代理。",
+    "PROXY_NOT_FOUND": "找不到代理，请刷新代理列表。",
     "PROXY_ADDRESS_BLOCKED": "代理地址无法解析或不在允许范围内。",
     "beforeBind": "绑定前请先改为直连或指定静态节点。",
     "summary": "并发 {{concurrency}} · 每秒请求数 {{rps}}",

@@ -1,3 +1,4 @@
+import { RequestEditor, requestChanges, requestDraft } from './request-editor'
 import type { TFunction } from 'i18next'
 import { ArrowRight, Braces, CircleAlert, Download, FileSearch, FileCheck2, ListTree, LoaderCircle, PanelRightOpen, Pencil, RefreshCw, Route, Rocket, Save, ShieldCheck, WandSparkles, Wrench } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -77,6 +78,10 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
 }) {
   const { t } = useTranslation('collectorDetail')
   const candidate = collector.candidate
+  const stages = candidate?.gatherSpec.collect
+  const showRequests = stages && (stages.list.filterVariants?.length || [stages.list.request, stages.detail?.request].some(
+    request => request && (request.method === 'POST' || request.queryParams || 'pagination' in request),
+  ))
   const ruleState = !candidate ? t('config.ruleState.none') : collector.status === 'published' ? t('config.ruleState.active') : t('config.ruleState.candidate')
   const pagination = candidate?.pagination.type === 'next_link'
     ? t('config.pagination.nextLink', { maxPages: candidate.pagination.maxPages })
@@ -92,6 +97,15 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
         {candidate ? <>
           <div className="rule-version-row"><span><small>{t('config.rule.statusLabel')}</small><strong>{collector.status === 'published' ? t('overview.facts.publishedFrozen') : t('config.rule.awaitingReview')}</strong></span><span><small>{t('config.rule.modeLabel')}</small><strong>{candidate.mode === 'single' ? t('config.rule.modeSingle') : t('config.rule.modeListDetail')}</strong></span><span><small>{t('config.rule.fieldsLabel')}</small><strong>{t('config.rule.fieldsCount', { total: candidate.fields.length })}</strong></span></div>
           <dl className="rule-facts"><div><dt>{t('config.rule.listSelector')}</dt><dd><code>{candidate.listSelector}</code></dd></div><div><dt>{t('config.rule.pagination')}</dt><dd>{pagination}</dd></div></dl>
+          {showRequests && <details className="min-w-0 text-sm">
+            <summary className="cursor-pointer">{t('request.list')} · {stages.list.request.method ?? 'GET'}
+              {stages.detail && <> · {t('request.detail')} · {stages.detail.request.method ?? 'GET'}</>}
+              {!!stages.list.filterVariants?.length && <> · {t('request.variants')} · {stages.list.filterVariants.length}</>}
+            </summary>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">{JSON.stringify({
+              listRequest: stages.list.request, detailRequest: stages.detail?.request, filterVariants: stages.list.filterVariants,
+            }, null, 2)}</pre>
+          </details>}
         </> : <div className="rule-empty"><WandSparkles /><div><strong>{t('config.rule.emptyTitle')}</strong><p>{t('config.rule.emptyDescription')}</p></div></div>}
         {collector.status === 'draft' && collector.activeRuleVersion && <p className="rule-rebuild-warning">{t('config.rule.rebuildWarning')}</p>}
         <div className="configuration-actions">
@@ -270,17 +284,21 @@ function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate:
   const { t } = useTranslation('collectorDetail')
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<RuleEditorDraft>(() => ruleEditorDraft(candidate, t))
-  const input = ruleEditInput(draft, candidate.mode)
+  const [requests, setRequests] = useState(() => requestDraft(candidate))
+  const page = draft.paginationType === 'page'
+  const changes = requestChanges(candidate, requests, page)
+  const input = { ...ruleEditInput(draft, candidate.mode), ...changes }
   const original = ruleEditInput(ruleEditorDraft(candidate, t), candidate.mode)
   const changed = JSON.stringify(input) !== JSON.stringify(original)
   const allSelectors = [...(input.listFields ?? []), ...input.fields]
   const paginationValid = input.pagination.type === 'none'
     || ('maxPages' in input.pagination && input.pagination.maxPages > 0 && (input.pagination.type !== 'next_link' || input.pagination.selector.length >= 5))
-  const valid = input.listSelector.length >= 5
+  const valid = changes !== null && input.listSelector.length >= 5
     && allSelectors.every((field) => field.selector.length >= 5)
     && paginationValid
     && (candidate.mode === 'single' || Boolean(input.detailLinkSelector))
   const changeCount = [
+    ...Object.keys(changes ?? {}),
     input.listSelector !== original.listSelector,
     JSON.stringify(input.pagination) !== JSON.stringify(original.pagination),
     ...(input.listFields ?? []).map((field, index) => field.selector !== original.listFields?.[index]?.selector),
@@ -294,6 +312,7 @@ function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate:
   }
 
   function setDialogOpen(next: boolean) {
+    if (next) setRequests(requestDraft(candidate))
     if (next) setDraft(ruleEditorDraft(candidate, t))
     setOpen(next)
   }
@@ -321,6 +340,7 @@ function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate:
             <div className="rule-stage-marker"><span>1</span></div>
             <div className="rule-stage-content">
               <header><h3>{candidate.mode === 'single' ? t('config.editor.stageSingleTitle') : t('config.editor.stageListTitle')}</h3></header>
+              <RequestEditor candidate={candidate} draft={requests} onChange={setRequests} page={page} />
               <label className="rule-primary-selector"><span>Item selector</span><Input aria-label={t('config.editor.listSelectorAria')} className="selector-input" value={draft.listSelector} onChange={(event) => setDraft((current) => ({ ...current, listSelector: event.target.value }))} /></label>
               {candidate.mode === 'list_detail' && <div className="rule-subsection"><div className="rule-subsection-heading"><h4>{t('config.editor.listFields')}</h4></div><div className="rule-field-editor-list">{draft.listFields.map((field, index) => systemManagedFieldKeys.has(field.key) ? null : <RuleFieldEditor key={field.key} field={field} onChange={(selector) => setField('listFields', index, selector)} />)}</div></div>}
               {candidate.mode === 'list_detail' && <div className="rule-subsection pagination-workbench"><div className="rule-subsection-heading"><h4>{t('config.rule.pagination')}</h4></div><div className="pagination-editor"><label><span>{t('config.editor.method')}</span><Select value={draft.paginationType} onValueChange={(value) => setDraft((current) => ({ ...current, paginationType: value as RuleEditorDraft['paginationType'] }))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="next_link">{t('config.editor.nextLink')}</SelectItem><SelectItem value="page">{t('config.editor.pageParam')}</SelectItem></SelectContent></Select></label>{draft.paginationType === 'next_link' ? <label className="pagination-selector"><span>{t('config.editor.nextLinkSelector')}</span><Input aria-label={t('config.editor.nextLinkSelector')} className="selector-input" value={draft.paginationSelector} onChange={(event) => setDraft((current) => ({ ...current, paginationSelector: event.target.value }))} /></label> : <><label><span>{t('config.editor.parameterName')}</span><Input value={draft.pageParameter} onChange={(event) => setDraft((current) => ({ ...current, pageParameter: event.target.value }))} /></label><label><span>{t('config.editor.pageStart')}</span><Input type="number" min={0} value={draft.pageStart} onChange={(event) => setDraft((current) => ({ ...current, pageStart: Number(event.target.value) }))} /></label><label><span>{t('config.editor.pageStep')}</span><Input type="number" min={1} value={draft.pageStep} onChange={(event) => setDraft((current) => ({ ...current, pageStep: Number(event.target.value) }))} /></label></>}<label><span>{t('config.editor.maxPages')}</span><Input type="number" min={1} max={100000} value={draft.maxPages} onChange={(event) => setDraft((current) => ({ ...current, maxPages: Number(event.target.value) }))} /></label>{draft.paginationType === 'page' && <label className="pagination-check"><Checkbox checked={draft.stopWhenNoItems} onCheckedChange={(checked) => setDraft((current) => ({ ...current, stopWhenNoItems: checked === true }))} /><span>{t('config.editor.stopWhenNoItems')}</span></label>}</div></div>}
@@ -333,12 +353,13 @@ function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate:
               <div className="rule-stage-marker"><span>2</span></div>
               <div className="rule-stage-content">
                 <header><h3>{t('flow.detailCollection')}</h3></header>
+                <RequestEditor detail candidate={candidate} draft={requests} onChange={setRequests} page={page} />
                 <div className="rule-subsection"><div className="rule-subsection-heading"><h4>{t('config.editor.outputFields')}</h4></div><div className="rule-field-editor-list">{draft.detailFields.map((field, index) => <RuleFieldEditor key={field.key} field={field} onChange={(selector) => setField('detailFields', index, selector)} />)}</div></div>
               </div>
             </section>
           </>}
       </div>
-      <div className="rule-editor-footer"><strong>{changed ? t('config.editor.changeCount', { total: changeCount }) : t('config.editor.noChanges')}</strong><DialogFooter><Button variant="ghost" onClick={() => setDialogOpen(false)} disabled={pending}>{t('common:action.cancel')}</Button><Button onClick={() => void submit()} disabled={!changed || !valid || pending}>{pending ? <LoaderCircle className="animate-spin" /> : <Save />}{pending ? t('config.editor.saving') : t('config.editor.saveAsCandidate')}</Button></DialogFooter></div>
+      <div className="rule-editor-footer"><strong>{!changes ? t('request.invalid') : changed ? t('config.editor.changeCount', { total: changeCount }) : t('config.editor.noChanges')}</strong><DialogFooter><Button variant="ghost" onClick={() => setDialogOpen(false)} disabled={pending}>{t('common:action.cancel')}</Button><Button onClick={() => void submit()} disabled={!changed || !valid || pending}>{pending ? <LoaderCircle className="animate-spin" /> : <Save />}{pending ? t('config.editor.saving') : t('config.editor.saveAsCandidate')}</Button></DialogFooter></div>
         </TabsContent>
         <TabsContent value="contract" className="rule-editor-contract-panel"><ScrollArea className="rule-editor-contract-scroll"><pre className="contract-preview">{JSON.stringify(candidate.gatherSpec, null, 2)}</pre></ScrollArea></TabsContent>
       </Tabs>
@@ -536,7 +557,7 @@ export function ReviewWorkspace({ candidate, collectionFields, previewItems, sel
 
 function CollectionFlow({ candidate, sourceUrl }: { candidate: CandidateRule; sourceUrl: string }) {
   const { t } = useTranslation('collectorDetail')
-  const entrypoint = candidate.gatherSpec.sourceContext.entrypoints[candidate.gatherSpec.collect.list.request.entrypointIndex] ?? sourceUrl
+  const entrypoint = candidate.gatherSpec.sourceContext.entrypoints[candidate.gatherSpec.collect.list.request.entrypointIndex ?? 0] ?? sourceUrl
   const pagination = candidate.pagination.type === 'page'
     ? t('flow.paginationPage', { parameter: candidate.pagination.parameter, start: candidate.pagination.start, maxPages: candidate.pagination.maxPages })
     : candidate.pagination.type === 'next_link'

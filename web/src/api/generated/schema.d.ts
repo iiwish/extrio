@@ -788,6 +788,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/intake-batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator or engineer session. Newest batches first. */
+        get: operations["listIntakeBatches"];
+        put?: never;
+        /** @description Administrator or engineer session. Queue initial exploration for each valid new source by default. Invalid entries are recorded individually. */
+        post: operations["createIntakeBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake-batches/{batch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator or engineer session. Items follow submission order. */
+        get: operations["getIntakeBatch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake-batches/{batch_id}/retry-failed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator or engineer session. Requeue eligible failed entries whose source and collection are unchanged. */
+        post: operations["retryFailedIntakeItems"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/collectors/batch": {
         parameters: {
             query?: never;
@@ -2139,7 +2191,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "ACCESS_PROFILE_NOT_FOUND" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "ACCESS_PROFILE_NOT_FOUND" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -2586,6 +2638,9 @@ export interface components {
         };
         CandidateRuleEditInput: {
             accessProfileRef?: components["schemas"]["ProfileBinding"];
+            listRequest?: components["schemas"]["listRequest"];
+            detailRequest?: components["schemas"]["detailRequest"];
+            filterVariants?: components["schemas"]["filterVariants"] | null;
             listSelector: string;
             detailLinkSelector: string | null;
             pagination: components["schemas"]["PaginationNone"] | components["schemas"]["PaginationPage"] | components["schemas"]["PaginationNextLink"];
@@ -2616,6 +2671,70 @@ export interface components {
             name?: string;
             /** @description Optional source-specific scope used during rule compilation. */
             scopeHint?: string;
+        };
+        IntakeBatchInput: {
+            /** @description Defaults to the collection name. */
+            name?: string;
+            /** @default true */
+            autoExplore: boolean;
+            /** @description Existing Collection identity to reuse. When present, the server uses its canonical name, intent, and version. */
+            collectionId?: string;
+            collectionName: string;
+            intent: string;
+            /** @description Each entry is validated independently. Invalid rows are returned as individual invalid outcomes. */
+            sources: components["schemas"]["CollectorSourceInput"][];
+        };
+        IntakeBatchCounts: {
+            total: number;
+            created: number;
+            exploring: number;
+            readyForReview: number;
+            failed: number;
+            duplicate: number;
+            invalid: number;
+        };
+        IntakeBatchItem: {
+            id: string;
+            /** @description Empty for unsafe invalid inputs. */
+            sourceUrl: string;
+            collectorId: string | null;
+            /** @enum {unknown} */
+            status: "created" | "duplicate" | "invalid" | "exploring" | "ready_for_review" | "failed";
+            aiRunId: string | null;
+            errorMessage: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        IntakeBatch: {
+            id: string;
+            name: string;
+            collectionId: string | null;
+            createdBy: string;
+            autoExplore: boolean;
+            counts: components["schemas"]["IntakeBatchCounts"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        IntakeBatchDetail: {
+            id: string;
+            name: string;
+            collectionId: string | null;
+            createdBy: string;
+            autoExplore: boolean;
+            counts: components["schemas"]["IntakeBatchCounts"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            items: components["schemas"]["IntakeBatchItem"][];
+        };
+        IntakeBatchList: {
+            items: components["schemas"]["IntakeBatch"][];
+            pagination: components["schemas"]["NumberedPagination"];
         };
         CreateCollectorsInput: {
             /** @description Existing Collection identity to reuse. When present, the server uses its canonical name, intent, and version. */
@@ -2724,6 +2843,7 @@ export interface components {
             windowStart: string;
             resumeUrl: string;
             pageIndex: number;
+            variantIndex?: number;
             anchorUrl: string | null;
             processedUrls: string[];
             pageComplete?: boolean;
@@ -3166,10 +3286,26 @@ export interface components {
             maxResponseBytes: number;
             maxRedirects: number;
         };
-        headers: {
-            [key: string]: string;
+        /** @description Public retrieval parameters only. Maximum 8192 encoded bytes after overrides. */
+        queryParams: {
+            [key: string]: string | number | boolean;
         };
-        query: {
+        /** @description Public search criteria only. Maximum 65536 serialized bytes. Forms use scalar values and up to 64 fields. JSON depth at most 8. */
+        requestBody: {
+            [key: string]: unknown;
+        };
+        requestMethod: unknown;
+        /** @description Requires list pagination type page. Overrides its parameter, start and step from page one. Defaults to body for POST, query for GET. */
+        requestPagination: {
+            /** @enum {unknown} */
+            location?: "query" | "body";
+            pageParam?: string;
+            pageSizeParam?: string;
+            pageSize?: number;
+            startPage?: number;
+            step?: number;
+        };
+        headers: {
             [key: string]: string;
         };
         /** @enum {unknown} */
@@ -3228,26 +3364,58 @@ export interface components {
             allowCrossHost: boolean;
         };
         listRequest: {
-            entrypointIndex: number;
-            /** @enum {unknown} */
+            entrypointIndex?: number;
+            query?: Record<string, never>;
+            pagination?: components["schemas"]["requestPagination"];
+            /**
+             * @deprecated
+             * @constant
+             */
+            bodyTemplate?: "";
+            /**
+             * @default GET
+             * @enum {unknown}
+             */
             method: "GET" | "POST";
-            headers: components["schemas"]["headers"];
-            query: components["schemas"]["query"];
-            bodyTemplate?: string;
-        };
+            headers?: components["schemas"]["headers"];
+            queryParams?: components["schemas"]["queryParams"];
+            /** @enum {unknown} */
+            contentType?: "application/json" | "application/x-www-form-urlencoded";
+            body?: components["schemas"]["requestBody"];
+        } & components["schemas"]["requestMethod"];
+        /** @description Ordered list_detail filters with unique IDs. Shallow overrides precede pagination. Browser clicks use CSS selectors and GET-only intercepted traffic. */
+        filterVariants: ({
+            id: string;
+            label: string;
+            queryParams?: components["schemas"]["queryParams"];
+            body?: components["schemas"]["requestBody"];
+            clickSelectors?: string[];
+        } | unknown | unknown | unknown)[];
         fields: {
             [key: string]: components["schemas"]["fieldRule"];
         };
         pagination: components["schemas"]["paginationNone"] | components["schemas"]["paginationPage"] | components["schemas"]["paginationNextLink"];
         detailRequest: {
-            urlTemplate: string;
-            /** @enum {unknown} */
+            urlTemplate?: string;
+            /**
+             * @deprecated
+             * @constant
+             */
+            bodyTemplate?: "";
+            /**
+             * @default GET
+             * @enum {unknown}
+             */
             method: "GET" | "POST";
-            headers: components["schemas"]["headers"];
-            bodyTemplate?: string;
-        };
+            headers?: components["schemas"]["headers"];
+            queryParams?: components["schemas"]["queryParams"];
+            /** @enum {unknown} */
+            contentType?: "application/json" | "application/x-www-form-urlencoded";
+            body?: components["schemas"]["requestBody"];
+        } & components["schemas"]["requestMethod"];
         listStage: {
             request: components["schemas"]["listRequest"];
+            filterVariants?: components["schemas"]["filterVariants"];
             /** @enum {unknown} */
             responseType: "html" | "json";
             itemsSelector: string;
@@ -3539,24 +3707,71 @@ export interface components {
                 headers: {
                     [key: string]: string;
                 };
-                query: {
-                    [key: string]: string;
+                /** @description Public retrieval parameters only. Maximum 8192 encoded bytes after overrides. */
+                queryParams: {
+                    [key: string]: string | number | boolean;
                 };
+                /** @description Public search criteria only. Maximum 65536 serialized bytes. Forms use scalar values and up to 64 fields. JSON depth at most 8. */
+                requestBody: {
+                    [key: string]: unknown;
+                };
+                /** @description Requires list pagination type page. Overrides its parameter, start and step from page one. Defaults to body for POST, query for GET. */
+                requestPagination: {
+                    /** @enum {unknown} */
+                    location?: "query" | "body";
+                    pageParam?: string;
+                    pageSizeParam?: string;
+                    pageSize?: number;
+                    startPage?: number;
+                    step?: number;
+                };
+                /** @description Ordered list_detail filters with unique IDs. Shallow overrides precede pagination. Browser clicks use CSS selectors and GET-only intercepted traffic. */
+                filterVariants: ({
+                    id: string;
+                    label: string;
+                    queryParams?: components["schemas"]["queryParams"];
+                    body?: components["schemas"]["requestBody"];
+                    clickSelectors?: string[];
+                } | unknown | unknown | unknown)[];
+                requestMethod: unknown;
                 listRequest: {
-                    entrypointIndex: number;
-                    /** @enum {unknown} */
+                    entrypointIndex?: number;
+                    query?: Record<string, never>;
+                    pagination?: components["schemas"]["requestPagination"];
+                    /**
+                     * @deprecated
+                     * @constant
+                     */
+                    bodyTemplate?: "";
+                    /**
+                     * @default GET
+                     * @enum {unknown}
+                     */
                     method: "GET" | "POST";
-                    headers: components["schemas"]["headers"];
-                    query: components["schemas"]["query"];
-                    bodyTemplate?: string;
-                };
+                    headers?: components["schemas"]["headers"];
+                    queryParams?: components["schemas"]["queryParams"];
+                    /** @enum {unknown} */
+                    contentType?: "application/json" | "application/x-www-form-urlencoded";
+                    body?: components["schemas"]["requestBody"];
+                } & components["schemas"]["requestMethod"];
                 detailRequest: {
-                    urlTemplate: string;
-                    /** @enum {unknown} */
+                    urlTemplate?: string;
+                    /**
+                     * @deprecated
+                     * @constant
+                     */
+                    bodyTemplate?: "";
+                    /**
+                     * @default GET
+                     * @enum {unknown}
+                     */
                     method: "GET" | "POST";
-                    headers: components["schemas"]["headers"];
-                    bodyTemplate?: string;
-                };
+                    headers?: components["schemas"]["headers"];
+                    queryParams?: components["schemas"]["queryParams"];
+                    /** @enum {unknown} */
+                    contentType?: "application/json" | "application/x-www-form-urlencoded";
+                    body?: components["schemas"]["requestBody"];
+                } & components["schemas"]["requestMethod"];
                 /** @enum {unknown} */
                 transform: "trim" | "collapse_whitespace" | "lowercase" | "uppercase" | "absolute_url" | "strip_html";
                 regexExtractTransform: {
@@ -3618,6 +3833,7 @@ export interface components {
                 pagination: components["schemas"]["paginationNone"] | components["schemas"]["paginationPage"] | components["schemas"]["paginationNextLink"];
                 listStage: {
                     request: components["schemas"]["listRequest"];
+                    filterVariants?: components["schemas"]["filterVariants"];
                     /** @enum {unknown} */
                     responseType: "html" | "json";
                     itemsSelector: string;
@@ -5406,6 +5622,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CollectorDetail"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    listIntakeBatches: {
+        parameters: {
+            query?: {
+                /** @description Opt into numbered pagination and full-dataset filtering. Out-of-range pages clamp to the last page; empty results use page 1 of 1. Counts describe the lifecycle or collector scope before search/status filtering. Omit page for legacy reads. */
+                page?: components["parameters"]["NumberedPage"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Intake results with current exploration counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeBatchList"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createIntakeBatch: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Stable UUID or equivalent token for one logical mutation. Retries reuse the same value. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntakeBatchInput"];
+            };
+        };
+        responses: {
+            /** @description Intake results with current exploration counts. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeBatchDetail"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getIntakeBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Intake results with current exploration counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeBatchDetail"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    retryFailedIntakeItems: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Stable UUID or equivalent token for one logical mutation. Retries reuse the same value. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Intake results with current exploration counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeBatchDetail"];
                 };
             };
             default: components["responses"]["PlatformError"];

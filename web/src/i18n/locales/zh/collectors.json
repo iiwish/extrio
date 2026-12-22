@@ -1,4 +1,23 @@
 {
+  "batch": {
+    "title": "批量探索",
+    "auto": "导入后自动后台探索",
+    "total": "总计",
+    "created": "已创建",
+    "exploring": "探索中",
+    "readyForReview": "待审核",
+    "failed": "失败",
+    "duplicate": "重复",
+    "invalid": "无效",
+    "retry": "重跑失败项",
+    "review": "审核来源",
+    "empty": "暂无导入批次",
+    "back": "全部批次",
+    "next": "下一页",
+    "prev": "上一页",
+    "loading": "正在读取批次…",
+    "hint": "仅自动刷新探索中的批次。重跑会跳过已变更或已完成的来源。"
+  },
   "management": {
     "menu": "管理采集来源：{{name}}",
     "edit": "编辑来源",

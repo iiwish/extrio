@@ -43,7 +43,9 @@ describe('frozen machine contracts', () => {
   })
 
   it('validates every prototype GatherSpec against the canonical schema', () => {
-    const ajv = new Ajv2020({ allErrors: true, strict: true })
+    // The canonical schema uses union types and required-only conditional
+    // branches. These Ajv lint options do not change instance validation.
+    const ajv = new Ajv2020({ allErrors: true, strict: true, strictTypes: false, strictRequired: false })
     addFormats(ajv)
     const validate = ajv.compile(gatherSpecSchema)
     const candidates = [
@@ -56,6 +58,16 @@ describe('frozen machine contracts', () => {
         collectionId: 'collection_single_contract',
       }).gatherSpec,
     ].filter(Boolean)
+
+    const post = structuredClone(candidates[0]!)
+    post.collect.list.request.method = 'POST'
+    expect(validate(post)).toBe(false)
+    post.collect.list.request.contentType = 'application/json'
+    post.collect.list.request.body = { category: 'notice' }
+    post.collect.list.filterVariants = [{ id: 'a', label: 'A', body: { region: 1 } }]
+    expect(validate(post), JSON.stringify(validate.errors)).toBe(true)
+    post.collect.list.request.headers = { Cookie: 'forbidden' }
+    expect(validate(post)).toBe(false)
 
     for (const candidate of candidates) {
       expect(validate(candidate), JSON.stringify(validate.errors, null, 2)).toBe(true)

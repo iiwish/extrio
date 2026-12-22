@@ -1,4 +1,23 @@
 {
+  "batch": {
+    "title": "Intake batches",
+    "auto": "Explore in the background after import",
+    "total": "Total",
+    "created": "Created",
+    "exploring": "Exploring",
+    "readyForReview": "Ready for review",
+    "failed": "Failed",
+    "duplicate": "Duplicate",
+    "invalid": "Invalid",
+    "retry": "Retry failed",
+    "review": "Review source",
+    "empty": "No intake batches yet",
+    "back": "All batches",
+    "next": "Next",
+    "prev": "Previous",
+    "loading": "Loading batches…",
+    "hint": "Active batches refresh automatically. Retry skips changed or completed sources."
+  },
   "management": {
     "menu": "Manage source: {{name}}",
     "edit": "Edit source",
