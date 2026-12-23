@@ -176,7 +176,8 @@ def update_collector_definition(
     if error := require_idempotency(request, idempotency_key):
         return error
     body, body_error = read_contract_body(
-        request, raw_body, required={"name", "intent", "sourceUrl", "managementRevision"}, optional=network.ROUTING_KEYS
+        request, raw_body, required={"name", "intent", "sourceUrl", "managementRevision"},
+        optional=network.ROUTING_KEYS | {"accessProfileRef"},
     )
     if body_error:
         return body_error

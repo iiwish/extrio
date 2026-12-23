@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Request
+from pydantic import ValidationError
 
 from extrio import access_profiles as profiles
 from extrio import profile_verify
@@ -36,7 +37,17 @@ def change_profile(request, raw_body, action, profile_id=None):
         )
     except profiles.ProfileError:
         raise
-    except ValueError:
+    except profiles.CookieSetError:
+        return platform_error(
+            request, "VALIDATION_FAILED", "请按声明的键各填写一个非空 Cookie 值，使用分号或换行分隔，总长度不超过 16 KiB",
+            422, pointer="/secret",
+        )
+    except ValueError as exc:
+        if isinstance(exc, ValidationError) and any(e["loc"][:1] == ("injectionSpec",) for e in exc.errors(include_input=False)):
+            return platform_error(
+                request, "VALIDATION_FAILED", "注入配置无效。name 和 cookieNames 必须二选一，Cookie 键名最多 30 个且不能重复",
+                422, pointer="/injectionSpec",
+            )
         return platform_error(request, "VALIDATION_FAILED", "访问档案或凭据格式无效", 422)
 
 

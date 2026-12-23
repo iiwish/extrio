@@ -130,7 +130,7 @@ def _profile_variants(store, cipher, collector, rules, runs):
                 (identity,),
             ).fetchone()
             if row:
-                key = store.dialect.decode_json(row["injection_spec_json"])["name"]
+                key = store.dialect.decode_json(row["injection_spec_json"]).get("name")
                 _, variants = profiles.credential_material(row["auth_type"], key, cipher.profile_secret(row))
                 yield from variants
 

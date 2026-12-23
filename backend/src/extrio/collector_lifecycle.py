@@ -6,8 +6,9 @@ from extrio import access_profiles as profiles
 from extrio.collection_fields import DEFAULT_COLLECTION_FIELDS, project_source_contract
 from extrio.collection_workflows import finish_command, lock_collector, receipt
 from extrio.config import get_settings
+from extrio.integrity import calculate_rule_digest, digest_value
 from extrio.security import normalize_source_url
-from extrio.store import DEFAULT_COLLECTION_POLICY, DEFAULT_COLLECTOR_SCHEDULE, payload_hash, utc_now
+from extrio.store import DEFAULT_COLLECTION_POLICY, DEFAULT_COLLECTOR_SCHEDULE, payload_hash, stable_id, utc_now
 
 
 class LifecycleError(ValueError):
@@ -204,6 +205,27 @@ def invalidate_execution(store, connection, source):
     connection.execute("DELETE FROM collector_checkpoints WHERE collector_id=?", (source["id"],))
 
 
+def _set_profile_binding(store, connection, source, ref):
+    candidate = source.get("candidate")
+    context = candidate["gatherSpec"]["sourceContext"] if candidate else None
+    changed = profiles.collector_ref(source) != ref or (context is not None and context.get("accessProfileRef") != ref)
+    for target in (source, context):
+        if target is not None:
+            if ref is None:
+                target.pop("accessProfileRef", None)
+            else:
+                target["accessProfileRef"] = ref
+    if not changed:
+        return
+    # A published rule is immutable. Never execute it with an obsolete binding.
+    disable_schedule(store, connection, source)
+    source.update(activeRuleVersion=None, reviewDecisions=None, status="ready_review" if candidate else "draft")
+    if candidate:
+        spec = candidate["gatherSpec"]
+        spec["integrity"]["ruleDigest"] = calculate_rule_digest(spec)
+        candidate.update(id=stable_id("candidate"), digest=digest_value(spec))
+
+
 def definition_command(store, collector_id, body, key, audit, normalized):
     from extrio import network_controls as network
 
@@ -220,22 +242,31 @@ def definition_command(store, collector_id, body, key, audit, normalized):
             raise LifecycleError(blockers[0])
         if source.get("pendingCollectionVersion"):
             raise LifecycleError("MIGRATION_ALREADY_ACTIVE")
-        if ref := profiles.collector_ref(source):
+        previous_ref = profiles.collector_ref(source)
+        ref = body.get("accessProfileRef", previous_ref)
+        if ref is not None:
             url, host = normalize_source_url(
                 body["sourceUrl"], allow_http_localhost=get_settings().allow_http_localhost, has_access_profile=True
             )
-            profiles.resolve(store, connection, ref, url)
+            _, ref = profiles.resolve(store, connection, ref, url, binding="accessProfileRef" in body)
             normalized = {**normalized, "sourceUrl": url, "sourceHost": host}
         lock_source_url(store, connection, normalized["sourceUrl"])
         if store.source_exists(normalized["sourceUrl"], connection, exclude_collector_id=collector_id):
             raise LifecycleError("SOURCE_ALREADY_EXISTS")
         if any(source[k] != normalized[k] for k in ("intent", "sourceUrl")):
             invalidate_execution(store, connection, source)
-        config = (
-            network.save_routing(store, connection, source, body)
-            if network.ROUTING_KEYS.intersection(body)
-            else network.routing(store, connection, collector_id)
-        )
+        if "accessProfileRef" in body:
+            _set_profile_binding(store, connection, source, ref)
+            audit = {**audit, "details": {"previousAccessProfileRef": previous_ref, "accessProfileRef": ref}}
+        elif ref:
+            # Preserve a legacy candidate-only binding when the candidate is invalidated.
+            source["accessProfileRef"] = ref
+        if network.ROUTING_KEYS.intersection(body):
+            config = network.save_routing(store, connection, source, body)
+        else:
+            config = network.routing(store, connection, collector_id)
+            if ref and "accessProfileRef" in body:
+                network.resolve_route(store, connection, config["egressPolicy"], authenticated=True, for_write=True)
         source.update(normalized, updatedAt=utc_now())
         store.save_collector(source, connection, management_write=True)
         return finish_command(

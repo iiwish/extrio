@@ -22,6 +22,8 @@ from jsonschema import ValidationError
 from test_agent_tokens import admin as admin
 from test_agent_tokens import create
 from test_collection_versions import client as client
+from test_collection_versions import command
+from test_collector_lifecycle import validate_schema
 
 from extrio import access_profiles as profiles
 from extrio import app
@@ -29,7 +31,7 @@ from extrio.collector_lifecycle import source_execution_digest
 from extrio.credentials import CredentialCipher, validate_stored_credentials
 from extrio.explorer import SourceExplorer
 from extrio.harvest import build_candidate
-from extrio.integrity import LocalEd25519Signer
+from extrio.integrity import LocalEd25519Signer, calculate_rule_digest, digest_value
 from extrio.model_gateway import ActiveModel, ModelRuleCompiler
 from extrio.runtime import CrawleeRuntime
 from extrio.source_network import SourceNetwork, SourceNetworkError
@@ -180,6 +182,106 @@ def echoes(value):
 
 
 CANARY = "CANARY_SECRET_" + secrets.token_hex(18) + "+/=&<>\"'"
+SECOND = "COOKIE_SECRET_" + secrets.token_hex(18) + "=="
+COOKIES = SHAPE | dict(authType="cookie_session", injectionSpec={"location": "cookie", "cookieNames": ["sid", "csrf"]})
+COOKIE_HEADER = f"sid={CANARY}; csrf={SECOND}"
+
+
+def test_cookie_set_validation_and_legacy_name(admin, cipher):
+    injection = COOKIES["injectionSpec"]
+    for spec in (
+        {"location": "cookie"}, injection | {"name": "sid"}, injection | {"name": None}, injection | {"location": "header"},
+        *(injection | {"cookieNames": names} for names in (
+            None, [], ["sid", "sid"], ["x"] * 31, [f"key{i}" for i in range(31)], ["x" * 101], [""], ["a b"], ["a\n"], [1],
+        )),
+    ):
+        invalid = COOKIES | {"injectionSpec": spec}
+        response = admin.post(ROOT, json=invalid)
+        assert response.status_code == 422 and response.json()["pointer"] == "/injectionSpec"
+        with pytest.raises(ValidationError):
+            validate_schema("AccessProfileInput", invalid)
+    wrong_type = SHAPE | {"injectionSpec": injection}
+    assert admin.post(ROOT, json=wrong_type).status_code == 422
+    with pytest.raises(ValidationError):
+        validate_schema("AccessProfileInput", wrong_type)
+    with pytest.raises(ValidationError):
+        validate_schema("AccessProfileInput", COOKIES | {"secret": {"cookies": []}})
+    for secret in (
+        "sid=x", "sid=x; csrf=", "sid=x; csrf=y; sid=z", "sid=x; csrf=y; extra=z", "sid=x; csrf=y;",
+        "sid=x; csrf=y;tail", "sid=x\r\ncsrf=y", "sid=x\r; csrf=y", "sid=x; csrf=y\n", "sid=x\nInjected: y",
+        "sid=x; csrf=y\nX-Test: z", "sid=x\x00; csrf=y", "sid=x\t; csrf=y", "sid=x; csrf=é", {"cookies": []},
+    ):
+        response = admin.post(ROOT, json=COOKIES | {"secret": secret})
+        assert response.status_code == 422 and response.json()["code"] == "VALIDATION_FAILED" and response.json()["pointer"] == "/secret"
+    assert admin.get(ROOT).json()["items"] == []
+    shape = profiles.Shape(**COOKIES)
+    prefix = "sid=first; csrf="
+    limit = prefix + "x" * (16384 - len(prefix))
+    assert profiles.cookie_header(profiles.prepare_secret(shape, limit)) == limit
+    with pytest.raises(ValueError):
+        profiles.prepare_secret(shape, limit + "x")
+    names = [f"k{i}" for i in range(30)]
+    shape = profiles.Shape(**(COOKIES | {"injectionSpec": injection | {"cookieNames": names}}))
+    assert list(profiles.prepare_secret(shape, "\n".join(f"{key}=v" for key in names))) == names
+
+    legacy = COOKIES | {"injectionSpec": {"location": "cookie", "name": "sid"}}
+    for control in ("\r", "\n", "\x00"):
+        assert admin.post(ROOT, json=legacy | {"secret": f"sid=ok{control}; other=ignored"}).status_code == 422
+    data = admin.post(ROOT, json=legacy | {"secret": "Cookie: " + COOKIE_HEADER}).json()
+    assert data["injectionSpec"] == legacy["injectionSpec"]
+    assert data["shapeDigest"] == digest_value(legacy | {"authProbe": {"loginPaths": [], "ssoOrigins": []}, "modelExposure": "deny"})
+    url = "https://example.org/private"
+    ref = dict(profileId=data["id"], version=1, shapeDigest=data["shapeDigest"])
+    assert profiles.provider(app.store, cipher, ref, url).headers(url) == {"Cookie": f"sid={CANARY}"}
+    updated = admin.put(f"{ROOT}/{data['id']}", json=COOKIES | {"secret": COOKIE_HEADER}).json()
+    assert updated["version"] == 2 and updated["injectionSpec"] == injection and updated["credentialConfigured"]
+
+
+async def test_cookie_set_rotation_redirect_and_export_guard(admin, cipher, https_source, caplog):
+    origins, hits, state = https_source
+    caplog.set_level(logging.DEBUG)
+    body = COOKIES | dict(allowedOrigins=origins, secret="Cookie: csrf=initial-other; sid=initial-key")
+    validate_schema("AccessProfileInput", body)
+    profile = admin.post(ROOT, json=body).json()
+    validate_schema("AccessProfile", profile)
+    url = origins[0] + "/private/detail"
+    source = make_source(admin, url, profile)
+    ref = source["accessProfileRef"]
+    old = profiles.provider(app.store, cipher, ref, url)
+    assert old.headers(url) == {"Cookie": "sid=initial-key; csrf=initial-other"}
+    path = f"{ROOT}/{profile['id']}/rotate-secret"
+    rejected = admin.post(path, json={"secret": f"sid={CANARY}; csrf={SECOND}\r\nX-Bad: true"})
+    assert rejected.status_code == 422
+    await old.check_hop()
+    rotated = admin.post(path, json={"secret": f"Cookie: csrf={SECOND}\nsid={CANARY}"})
+    assert rotated.json()["generation"] == 2 and rotated.json()["shapeDigest"] == ref["shapeDigest"]
+    with pytest.raises(profiles.ProfileError):
+        await old.check_hop()
+    cipher.rotate()
+    validate_stored_credentials(app.store, cipher)
+    provider = profiles.provider(app.store, cipher, ref, url)
+    assert provider.headers(url) == {"Cookie": COOKIE_HEADER}
+    assert provider.headers(origins[0] + "/public") == {}
+    async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, credentials=provider) as network:
+        response = await network.fetch(url)
+        assert response.headers["x-echo"] == "[redacted]" and b"[redacted]" in response.body
+        assert "set-cookie" not in response.headers
+        state["mode"] = origins[1] + "/private/cross"
+        await network.fetch(url)
+        assert hits[-2:] == [("/private/detail", None, COOKIE_HEADER), ("/private/cross", None, None)]
+    with app.store.connect() as conn:
+        stored = dict(conn.execute("SELECT * FROM access_profile_secrets").fetchone())
+    exported = [profile, rejected.text, rotated.text, admin.get(ROOT).text, stored, app.store.list_audit_events(),
+                response.headers, response.body.decode(), caplog.text]
+    assert "initial-key" not in str(exported) and "initial-other" not in str(exported)
+    bundle = f"/api/v1/collectors/{source['id']}/evidence-bundle"
+    assert admin.get(bundle).status_code == 200
+    for value in (CANARY, SECOND, COOKIE_HEADER):
+        for echo in echoes(value):
+            assert echo not in str(exported)
+            assert provider.scrub(echo.encode()) == b"[redacted]"
+        blocked = admin.get(bundle, params={"since": quote(value)})
+        assert blocked.status_code == 400 and "access profile credential" in blocked.text and value not in blocked.text
 
 
 def test_scrub_encoded_and_mixed_echoes():
@@ -268,7 +370,8 @@ def https_source(tmp_path, monkeypatch):
 
         def do_GET(self):
             auth = self.headers.get("Authorization")
-            hits.append((self.path, auth, self.headers.get("Cookie")))
+            cookie = self.headers.get("Cookie")
+            hits.append((self.path, auth, cookie))
             state["headers"].append((self.path, self.headers.get("Accept"), self.headers.get("Accept-Language")))
             body = b""
             if self.path == "/robots.txt":
@@ -290,15 +393,16 @@ def https_source(tmp_path, monkeypatch):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/javascript")
                 body = b'document.title = "loaded";'
-            elif self.path == "/private/detail" and not auth:
+            elif self.path == "/private/detail" and not (auth or cookie):
                 self.send_response(401)
             else:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
-                value = (auth or "Bearer public").split(" ")[1]
+                value = cookie or (auth or "Bearer public").split(" ")[1]
                 self.send_header("Set-Cookie", "reflected=" + value)
                 self.send_header("X-Echo", value)
-                body = (DETAIL + "<div>" + " ".join(echoes(value)) + "</div>").encode()
+                values = [value, *(p.partition("=")[2] for p in cookie.split("; "))] if cookie else [value]
+                body = (DETAIL + "<div>" + " ".join(echo for v in values for echo in echoes(v)) + "</div>").encode()
             self.end_headers()
             self.wfile.write(body)
 
@@ -418,10 +522,20 @@ async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
             assert all(echo.encode() not in content for echo in echoes(canary)), path
 
 
-async def test_redacted_samples_outbound_prompt(admin, cipher, https_source, tmp_path, monkeypatch):
+@pytest.mark.parametrize("draft_binding", [False, True])
+async def test_redacted_samples_outbound_prompt(admin, cipher, https_source, tmp_path, monkeypatch, draft_binding):
     origins, hits, _ = https_source
-    data = admin.post(ROOT, json=SHAPE | dict(allowedOrigins=origins, secret=CANARY, modelExposure="redacted_samples")).json()
-    source = make_source(admin, origins[0] + "/private/detail", data)
+    url = origins[0] + "/private/detail"
+    if draft_binding:
+        from test_network_controls import config
+
+        data = admin.post(ROOT, json=COOKIES | dict(allowedOrigins=origins, secret=COOKIE_HEADER, modelExposure="redacted_samples")).json()
+        draft = app.store.create_collector("Draft", "Collect", url, "127.0.0.1")
+        source = config(draft, admin, accessProfileRef={"profileId": data["id"], "version": 1}).json()
+        assert source.get("candidate") is None and source["accessProfileRef"]["shapeDigest"] == data["shapeDigest"]
+    else:
+        data = admin.post(ROOT, json=SHAPE | dict(allowedOrigins=origins, secret=CANARY, modelExposure="redacted_samples")).json()
+        source = make_source(admin, url, data)
     result = admin.post("/api/v1/collectors/" + source["id"] + "/explorations", headers={"Idempotency-Key": secrets.token_hex(16)})
     assert result.status_code == 202, result.text
     worker = Worker.__new__(Worker)
@@ -438,11 +552,140 @@ async def test_redacted_samples_outbound_prompt(admin, cipher, https_source, tmp
 
     monkeypatch.setattr(httpx.AsyncClient, "post", capture)
     await worker._run_claimed(app.store.claim_job(60))
-    assert hits[-1][1] == "Bearer " + CANARY
+    assert hits[-1][1:] == ((None, COOKIE_HEADER) if draft_binding else ("Bearer " + CANARY, None))
     assert payloads and "Notice A" in payloads[0]["messages"][1]["content"]
-    for payload in payloads:
-        assert "CANARY_SECRET_" not in str(payload)
-        assert all(echo not in json.dumps(payload) for echo in echoes(CANARY))
+    for payload in [*payloads, app.store.list_ai_runs(), app.store.list_operations()]:
+        for value in (CANARY, SECOND, COOKIE_HEADER):
+            assert all(echo not in json.dumps(payload) for echo in echoes(value))
+        assert "CANARY_SECRET_" not in str(payload) and "COOKIE_SECRET_" not in str(payload)
+
+
+def test_draft_profile_rbac_audit_unbind_and_exposure(admin, cipher):
+    from test_network_controls import config
+    from test_users import PASSWORDS, login_client, make_user
+
+    draft = app.store.create_collector("Draft", "Collect", "https://example.org/private", "example.org")
+    path = f"/api/v1/collectors/{draft['id']}"
+    profile = admin.post(ROOT, json=COOKIES).json()
+    ref = dict(profileId=profile["id"], version=1)
+    assert config(draft, admin, accessProfileRef=ref).json()["code"] == "ACCESS_PROFILE_UNAVAILABLE"
+    assert config(draft, admin, accessProfileRef=ref | {"profileId": "missing"}).status_code == 404
+    assert config(draft, admin, accessProfileRef={}).status_code == 409
+    assert admin.post(f"{ROOT}/{profile['id']}/rotate-secret", json={"secret": COOKIE_HEADER}).status_code == 200
+    assert config(draft, admin, accessProfileRef=ref | {"shapeDigest": "stale"}).status_code == 409
+    assert config(draft, admin, accessProfileRef=ref, sourceUrl="https://example.org/public").status_code == 409
+    assert config(draft, admin, accessProfileRef=ref, sourceUrl="http://example.org/private").status_code == 422
+    for role in ("viewer", "reviewer"):
+        make_user(app.store, role, role)
+        assert config(draft, login_client(role, PASSWORDS[role]), accessProfileRef=ref).status_code == 403
+    make_user(app.store, "engineer", "engineer")
+    engineer = login_client("engineer", PASSWORDS["engineer"])
+    body = dict(name=draft["name"], intent=draft["intent"], sourceUrl=draft["sourceUrl"], managementRevision=0, accessProfileRef=ref)
+    validate_schema("UpdateCollectorInput", body)
+    result = command(engineer, "PATCH", path, body)
+    assert result.status_code == 200, result.text
+    bound = result.json()
+    assert bound["status"] == "draft" and not bound.get("candidate") and bound["managementRevision"] == 1
+    assert bound["accessProfileRef"] == ref | {"shapeDigest": profile["shapeDigest"]}
+    assert command(engineer, "PATCH", path, body).headers["Idempotency-Replayed"] == "true"
+    assert config(draft, admin, accessProfileRef=None).json()["code"] == "COLLECTOR_CONFLICT"
+    for action in ("explorations", "repairs"):
+        assert command(admin, "POST", f"{path}/{action}").json()["code"] == "MODEL_EXPOSURE_DENIED"
+    assert not app.store.list_operations()
+    assert admin.post(f"{ROOT}/{profile['id']}/disable").status_code == 200
+    assert config(bound, admin, accessProfileRef=ref).status_code == 409
+    validate_schema("UpdateCollectorInput", body | {"accessProfileRef": None, "managementRevision": 1})
+    cleared = config(bound, admin, accessProfileRef=None)
+    assert cleared.status_code == 200 and "accessProfileRef" not in admin.get(path).json()
+    events = [e for e in app.store.list_audit_events() if e["targetId"] == draft["id"] and e["action"] == "collector.definition_updated"]
+    assert len(events) == 2 and {e["details"]["accessProfileRef"] is None for e in events} == {True, False}
+    assert app.store.verify_audit_chain(app.settings.tenant_id)
+
+
+def test_candidate_binding_sync_and_republication(admin, cipher):
+    from test_network_controls import config
+
+    source = app.store.create_collector("Source", "Collect", "https://example.org/private", "example.org")
+    source.update(status="ready_review", candidate=build_candidate(source, app.contracts, DETAIL, []))
+    app.store.save_collector(source)
+    profile = admin.post(ROOT, json=COOKIES | {"secret": COOKIE_HEADER, "modelExposure": "redacted_samples"}).json()
+    ref = dict(profileId=profile["id"], version=1, shapeDigest=profile["shapeDigest"])
+    path = f"/api/v1/collectors/{source['id']}"
+    bound = config(source, admin, accessProfileRef=ref).json()
+    candidate = bound["candidate"]
+    assert candidate["id"] != source["candidate"]["id"]
+    assert candidate["gatherSpec"]["sourceContext"]["accessProfileRef"] == bound["accessProfileRef"] == ref
+    decisions = {f["key"]: "risk_accepted" if f["warning"] else "approved" for f in candidate["fields"]}
+    published = command(admin, "POST", path + "/publish", {"reviewDecisions": decisions})
+    assert published.status_code == 200, published.text
+    current = app.store.get_collector(source["id"])
+    app.store.save_schedule(source["id"], DEFAULT_COLLECTOR_SCHEDULE | {"enabled": True})
+    detached = config(current, admin, accessProfileRef=None).json()
+    assert detached["status"] == "ready_review" and not detached["reviewDecisions"] and not detached["schedule"]["enabled"]
+    assert not detached["activeRuleVersion"] and "accessProfileRef" not in detached
+    assert "accessProfileRef" not in detached["candidate"]["gatherSpec"]["sourceContext"]
+    for item in (candidate, detached["candidate"]):
+        spec = item["gatherSpec"]
+        assert item["digest"] == digest_value(spec) and spec["integrity"]["ruleDigest"] == calculate_rule_digest(spec)
+        app.contracts.validate_gather_spec(spec)
+    frozen = app.store.get_rule_version(current["activeRuleVersion"])
+    assert frozen["gatherSpec"]["sourceContext"]["accessProfileRef"] == ref
+    assert command(admin, "POST", path + "/runs").json()["code"] == "RULE_NOT_PUBLISHED"
+    assert command(admin, "POST", path + "/publish", {"reviewDecisions": decisions}, "republish-unbound-key").status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["pool", "tunnel"])
+def test_draft_binding_rejects_rotating_egress(admin, cipher, mode):
+    from test_network_controls import add, config, create_pool
+
+    draft = app.store.create_collector("Draft", "Collect", "https://example.org/private", "example.org")
+    profile = admin.post(ROOT, json=COOKIES | {"secret": COOKIE_HEADER, "modelExposure": "redacted_samples"}).json()
+    ref = dict(profileId=profile["id"], version=1)
+    pool = create_pool(admin, "static_pool" if mode == "pool" else "tunnel")
+    endpoint = add(admin, pool)
+    policy = {"mode": "pool", "poolId": pool} if mode == "pool" else {"mode": "endpoint", "endpointId": endpoint}
+    routed = config(draft, admin, egressPolicy=policy).json()
+    refused = config(routed, admin, accessProfileRef=ref)
+    assert refused.status_code == 422 and refused.json()["code"] == "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT"
+    assert not app.store.get_collector(draft["id"]).get("accessProfileRef")
+    bound = config(routed, admin, egressPolicy={"mode": "direct"}, accessProfileRef=ref).json()
+    assert bound["accessProfileRef"]["profileId"] == profile["id"]
+    assert config(bound, admin, egressPolicy=policy).status_code == 422
+    assert config(bound, admin, egressPolicy=policy, accessProfileRef=ref).status_code == 422
+    with app.store.transaction() as conn:
+        conn.execute("UPDATE collectors SET egress_policy_json=? WHERE id=?", (app.store.dialect.json_param(policy), draft["id"]))
+    blocked = command(admin, "POST", f"/api/v1/collectors/{draft['id']}/explorations")
+    assert blocked.json()["code"] == "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT" and not app.store.list_operations()
+
+
+@pytest.mark.parametrize("change", ["disable", "pool"])
+async def test_draft_worker_rechecks_binding_before_exploration(admin, cipher, tmp_path, change):
+    from test_network_controls import config
+
+    draft = app.store.create_collector("Draft", "Collect", "https://example.org/private", "example.org")
+    profile = admin.post(ROOT, json=COOKIES | {"secret": COOKIE_HEADER, "modelExposure": "redacted_samples"}).json()
+    bound = config(draft, admin, accessProfileRef=dict(profileId=profile["id"], version=1)).json()
+    queued = command(admin, "POST", f"/api/v1/collectors/{draft['id']}/explorations")
+    assert queued.status_code == 202
+    assert config(bound, admin, accessProfileRef=None).status_code == 409
+    if change == "disable":
+        assert admin.post(f"{ROOT}/{profile['id']}/disable").status_code == 200
+        expected = "ACCESS_PROFILE_UNAVAILABLE"
+    else:
+        policy = app.store.dialect.json_param({"mode": "pool", "poolId": "stale-pool"})
+        with app.store.transaction() as conn:
+            conn.execute("UPDATE collectors SET egress_policy_json=? WHERE id=?", (policy, draft["id"]))
+        expected = "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT"
+    worker = Worker.__new__(Worker)
+    worker.store, worker.contracts, worker.cipher = app.store, app.contracts, cipher
+    worker.explorer = SourceExplorer(app.contracts, tmp_path)
+    worker.explorer.explore = AsyncMock()
+    job = app.store.claim_job(60)
+    await worker._run_claimed(job)
+    worker.explorer.explore.assert_not_awaited()
+    operation = app.store.get_operation(job["operationId"])
+    assert operation["status"] == "failed" and operation["error"]["code"] == expected
+    assert all(value not in str([job, operation, app.store.list_ai_runs()]) for value in (CANARY, SECOND))
 
 
 async def test_provider_revocation_and_header_types(admin, cipher):
@@ -504,8 +747,6 @@ async def test_browser_credentials_stay_outside_chromium(https_source, monkeypat
 
 
 def test_verify_single_get_and_audit(admin, cipher, monkeypatch, caplog):
-    from test_collector_lifecycle import validate_schema
-
     caplog.set_level(logging.DEBUG)
     data = admin.post(ROOT, json=SHAPE | {"secret": "verify-canary"}).json()
     path = f"{ROOT}/{data['id']}/verify"

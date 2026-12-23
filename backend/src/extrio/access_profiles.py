@@ -6,7 +6,7 @@ import html
 import json
 import re
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -22,6 +22,10 @@ class ProfileError(ValueError):
     def __init__(self, code="ACCESS_PROFILE_UNAVAILABLE"):
         super().__init__(code)
         self.code = code
+
+
+class CookieSetError(ValueError):
+    pass
 
 
 class AuthExpired(Exception):
@@ -48,12 +52,25 @@ def within(path, prefix):
 
 
 class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+InjectionName = Annotated[str, Field(pattern="^[a-zA-Z0-9_-]{1,100}$")]
 
 
 class Injection(Strict):
     location: Literal["header", "cookie"]
-    name: str = Field(pattern="^[a-zA-Z0-9_-]{1,100}$")
+    name: InjectionName | None = None
+    cookieNames: list[InjectionName] | None = Field(default=None, min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def check(self):
+        if self.name is not None and "cookieNames" not in self.model_fields_set:
+            return self
+        names = self.cookieNames
+        if self.location != "cookie" or "name" in self.model_fields_set or not names or len(names) != len(set(names)):
+            raise ValueError("expected name or unique cookieNames")
+        return self
 
 
 class Probe(Strict):
@@ -82,7 +99,7 @@ class Shape(Strict):
         if not self.name.strip() or any(not safe_path(path) for path in self.allowedPathPrefixes + self.authProbe.loginPaths):
             raise ValueError("invalid scope")
         cookie = self.authType == "cookie_session"
-        key = self.injectionSpec.name.lower().replace("_", "-")
+        key = (self.injectionSpec.name or "").lower().replace("_", "-")
         if cookie != (self.injectionSpec.location == "cookie"):
             raise ValueError("invalid injection location")
         if self.authType in ("basic", "bearer") and key != "authorization":
@@ -133,12 +150,36 @@ def printable(value):
     return isinstance(value, str) and 0 < len(value) <= 8192 and value.isascii() and value.isprintable() and value == value.strip()
 
 
+def cookie_header(cookies):
+    return "; ".join(f"{key}={value}" for key, value in cookies.items())
+
+
+def prepare_cookie_set(names, raw):
+    if not isinstance(raw, str) or not raw.isascii() or "\r" in raw:
+        raise CookieSetError("invalid cookie list")
+    text = re.sub(r"^Cookie:", "", raw, count=1, flags=re.IGNORECASE)
+    values = {}
+    # LF is accepted only between complete pairs in a line-oriented list.
+    for pair in text.split("\n" if "\n" in text else ";"):
+        key, sep, value = pair.strip(" ").partition("=")
+        if not sep or key not in names or key in values or not value or not value.isprintable() or ";" in value:
+            raise CookieSetError("invalid cookie pair")
+        values[key] = value
+    if len(values) != len(names) or len(cookie_header(values)) > 16 * 1024:
+        raise CookieSetError("invalid cookie set")
+    return {name: values[name] for name in names}
+
+
 def prepare_secret(shape, raw):
     if shape.authType == "cookie_session":
+        if names := shape.injectionSpec.cookieNames:
+            return prepare_cookie_set(names, raw)
         name = shape.injectionSpec.name
         hosts = {urlsplit(url).hostname for url in shape.allowedOrigins}
         cookies = []
         if isinstance(raw, str):
+            if any(ch in raw for ch in "\r\n\x00"):
+                raise ValueError("invalid cookie header")
             for pair in raw.removeprefix("Cookie:").split(";"):
                 key, sep, value = pair.strip().partition("=")
                 if sep and key == name:
@@ -263,7 +304,7 @@ def change(store, cipher, audit, action, body, identity=None, *, allow_localhost
                     shape.authType,
                     encode(shape.allowedOrigins),
                     encode(shape.allowedPathPrefixes),
-                    encode(shape.injectionSpec.model_dump()),
+                    encode(shape.injectionSpec.model_dump(exclude_none=True)),
                     encode(shape.authProbe.model_dump()),
                     shape.modelExposure,
                 ),
@@ -409,7 +450,10 @@ def expire(store, conn, exc, collector_id):
 
 def credential_material(auth_type, key, secret):
     """Return the injected header value and the exact patterns used by all export guards."""
-    if auth_type == "cookie_session":
+    if auth_type == "cookie_session" and key is None:
+        header = cookie_header(secret)
+        values = [header, *secret.values(), *(f"{k}={v}" for k, v in secret.items())]
+    elif auth_type == "cookie_session":
         header = None
         values = [c["value"] for c in secret]
         values += [key + "=" + v for v in values]
@@ -459,7 +503,7 @@ class CredentialProvider:
     def __init__(self, shape, identity, generation, secret, *, store=None):
         self.store = store
         self.shape, self.identity, self.generation = shape, identity, generation
-        self.cookies = secret if shape.authType == "cookie_session" else []
+        self.cookies = secret if shape.authType == "cookie_session" and shape.injectionSpec.name else []
         self.expired = False
         self.redacted = False
         self.key = shape.injectionSpec.name
@@ -500,6 +544,8 @@ class CredentialProvider:
         self.check()
         if not self.shape.matches(url):
             return {}
+        if self.shape.injectionSpec.cookieNames:
+            return {"Cookie": self.value}
         if self.cookies:
             parts = urlsplit(url)
             for c in sorted(self.cookies, key=lambda c: -len(c["path"])):

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.27.0
+  version: 1.28.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -403,6 +403,8 @@ paths:
               type: object
               required: [id, name, authType, allowedOrigins, allowedPathPrefixes, injectionSpec]
               additionalProperties: false
+              allOf:
+                - $ref: '#/components/schemas/AccessProfileInjectionConstraints'
               properties:
                 id: {type: string}
                 secret: {$ref: '#/components/schemas/AccessSecret'}
@@ -1560,7 +1562,11 @@ paths:
           $ref: '#/components/responses/PlatformError'
     patch:
       operationId: updateCollectorDefinition
-      description: Updates the editable Collector definition. Changing intent or sourceUrl invalidates the current candidate and requires exploration and publication before another Run.
+      description: >-
+        Administrators and engineers can update the Collector definition, including the access profile of a draft.
+        Changing intent or sourceUrl invalidates the candidate and requires exploration and publication before another Run.
+        Changing only the binding updates the candidate, pauses scheduling and requires review and publication before another Run.
+        Published rule versions remain immutable.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -3188,7 +3194,13 @@ components:
         shapeDigest: {type: string, description: Server-resolved digest included in the signed GatherSpec and Run.}
     AccessSecret:
       writeOnly: true
-      description: Bearer token, API key, Cookie header, Basic credentials or Playwright storageState. Only the declared cookie name and exact allowed hosts survive import.
+      description: >-
+        Bearer token, API key, Basic credentials or cookie_session secret. For a single cookie name, pass a Cookie
+        header or Playwright storageState. Only the declared name and exact allowed hosts survive import.
+        For cookieNames, pass a string with an optional Cookie: prefix and one name=value pair per declared key,
+        separated by semicolons or by LF between complete lines. Extra, duplicate or missing keys are rejected.
+        Values must be nonempty printable ASCII without semicolons, CR, LF or NUL. The Cookie header value is
+        serialized in declaration order with a semicolon and space between pairs, up to 16384 bytes.
       oneOf:
         - {type: string, minLength: 1}
         - type: object
@@ -3317,10 +3329,32 @@ components:
               failureCount: {type: integer}
               affectedSourceCount: {type: integer}
               latestFailedAt: {type: string, format: date-time}
+    AccessProfileInjectionConstraints:
+      if:
+        properties:
+          authType: {const: cookie_session}
+      then:
+        properties:
+          injectionSpec:
+            properties:
+              location: {const: cookie}
+        if:
+          properties:
+            injectionSpec: {required: [cookieNames]}
+        then:
+          properties:
+            secret: {type: string}
+      else:
+        properties:
+          injectionSpec:
+            properties:
+              location: {const: header}
     AccessProfileInput:
       type: object
       additionalProperties: false
       required: [name, authType, allowedOrigins, allowedPathPrefixes, injectionSpec]
+      allOf:
+        - $ref: '#/components/schemas/AccessProfileInjectionConstraints'
       properties:
         secret: {$ref: '#/components/schemas/AccessSecret'}
         name: {type: string, minLength: 1, maxLength: 100}
@@ -3328,12 +3362,28 @@ components:
         allowedOrigins: {type: array, minItems: 1, maxItems: 32, items: {type: string, pattern: '^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$'}}
         allowedPathPrefixes: {type: array, minItems: 1, maxItems: 64, items: {type: string, pattern: '^/'}}
         injectionSpec:
-          type: object
-          additionalProperties: false
-          required: [location, name]
-          properties:
-            location: {enum: [header, cookie]}
-            name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$', description: Authorization for bearer and basic. Cookie name for cookie_session.}
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [location, name]
+              properties:
+                location: {enum: [header, cookie]}
+                name: {type: string, pattern: '^[a-zA-Z0-9_-]{1,100}$', description: Authorization for bearer and basic. Cookie name for cookie_session.}
+            - type: object
+              additionalProperties: false
+              required: [location, cookieNames]
+              properties:
+                location: {const: cookie}
+                cookieNames:
+                  description: Ordered case-sensitive names for cookie_session. Mutually exclusive with name.
+                  type: array
+                  minItems: 1
+                  maxItems: 30
+                  uniqueItems: true
+                  items:
+                    type: string
+                    pattern: '^[a-zA-Z0-9_-]{1,100}$'
+                    not: {pattern: '[\r\n]'}
         authProbe:
           type: object
           additionalProperties: false
@@ -3350,6 +3400,8 @@ components:
     AccessProfile:
       type: object
       additionalProperties: false
+      allOf:
+        - $ref: '#/components/schemas/AccessProfileInjectionConstraints'
       required: [id, version, shapeDigest, name, authType, allowedOrigins, allowedPathPrefixes, injectionSpec, authProbe, modelExposure, credentialConfigured, secretState, generation, disabledAt, updatedAt]
       properties:
         id: {type: string}
@@ -5630,6 +5682,14 @@ components:
       additionalProperties: false
       required: [name, sourceUrl, intent, managementRevision]
       properties:
+        accessProfileRef:
+          description: >-
+            Omit to keep the binding, send null to unbind, or supply a configured profile valid for this HTTPS URL.
+            A candidate is optional. Authenticated sources require direct egress or a fixed static endpoint.
+            The Collector and any retained candidate receive the resolved binding including shapeDigest.
+          anyOf:
+            - $ref: '#/components/schemas/ProfileBinding'
+            - type: 'null'
         egressPolicy: {$ref: '#/components/schemas/EgressPolicy'}
         rateLimitOverride: {$ref: '#/components/schemas/RateLimitOverride'}
         managementRevision:
