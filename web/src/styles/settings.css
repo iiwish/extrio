@@ -656,7 +656,7 @@
 
 /* Collector detail information architecture */
 .collector-workbench {
-  min-height: calc(100vh - var(--topbar-height));
+  min-height: 100%;
   background: var(--background);
 }
 

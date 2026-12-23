@@ -587,8 +587,8 @@
 .operations :is(a.partial, .partial.tag, .paused.tag) { color: var(--warning); }
 .operations :is(.degraded,.auth_expired,.tag.failed,a.failed,.incident) { color: var(--destructive); }
 .operations :is(.running.tag,header a) { color: var(--primary); }
-.board-grid { grid-template-columns: minmax(0, 2fr) minmax(264px, 1fr); grid-template-rows: clamp(240px,calc(42vh - 76px),340px) minmax(0,1fr); height: clamp(532px,calc(100dvh - 258px),770px); }
-.monitor { display: flex; flex-direction: column; overflow: hidden; }
+.board-grid { grid-template-columns: minmax(0, 2fr) minmax(264px, 1fr); grid-template-rows: clamp(240px,calc(42vh - 76px),340px) auto; }
+.monitor { display: flex; flex-direction: column; }
 .monitor header { min-height: 46px; padding: 0 16px; }
 .monitor header > svg { width: 17px; }
 .monitor header a svg, .incident svg { width: 14px; height: 14px; }
@@ -612,7 +612,7 @@
 .sample i { position: absolute; left: 50%; width: 7px; height: 7px; background: currentColor; border: 1px solid var(--card); border-radius: 50%; transform: translate(-50%,50%); }
 .sample:has([role=tooltip]) { z-index: 3; }
 .sample [role=tooltip] { position: absolute; pointer-events: none; top: 6px; left: 50%; padding: 8px 12px; white-space: pre; border: 1px solid var(--border); border-radius: 6px; color: var(--foreground); line-height: 1.75; background: var(--card); box-shadow: 0 5px 18px #0002; }
-.health-scroll { overflow: auto; margin: 0 12px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.health-scroll { margin: 0 12px 12px; border: 1px solid var(--border); border-radius: 6px; }
 .health table { table-layout: fixed; width: 100%; text-align: left; white-space: nowrap; border-collapse: collapse; }
 .health th { position: sticky; top: 0; z-index: 2; height: 30px; color: var(--muted-foreground); font-weight: 550; background: var(--muted); }
 .health :is(th,td) { padding: 0 6px; }
@@ -638,7 +638,7 @@
 .schedule header { border-bottom: 1px solid var(--border); }
 .operations .incident { margin: 10px 12px 0; padding: 7px; border-radius: 5px; background: var(--destructive-soft); }
 .incident svg:last-child { margin-left: auto; }
-.events { overflow: auto; padding: 4px 0; }
+.events { padding: 4px 0; }
 .operations .event { color: var(--foreground); display: grid; grid-template-columns: 18px 42px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 0 16px; min-height: clamp(48px,calc(9.7vh - 29px),68px); }
 .event i { position: relative; display: grid; place-items: center; height: 100%; }
 .event i::before, .event i::after { position: absolute; content: ''; left: 50%; height: calc(50% - 8px); border-left: 1px dashed var(--input); }
@@ -657,7 +657,6 @@
 .event small { font-size: 11px; margin-top: 2px; }
 @media (max-width: 1210px) {
   .operations, .kpis, .board-grid { gap: 8px; }
-  .board-grid { height: clamp(532px,calc(100dvh - 249px),781px); }
   .kpis > * { padding-inline: 10px; }
   .kpis strong { font-size: 22px; }
   .kpis em { font-size: 12px; }

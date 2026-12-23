@@ -72,7 +72,7 @@ export function SiteScheduleDialog({ site, close }: { site: Site; close: () => v
           <label className="flex items-center gap-2"><input type="checkbox" checked={!!ids.length && ids.length === rows.length}
             disabled={!rows.length || rows.length > 500} onChange={e => setIds(e.target.checked ? rows.map(row => row.id) : [])} />
             {t('sites.selected', { n: ids.length, total: rows.length })}</label>
-          <div className="max-h-48 overflow-y-auto rounded-md border">
+          <div className="rounded-md border">
             {rows.map(({ id, name, location, summary }) => <label key={id} className="flex items-center gap-2 border-b px-2 py-1.5 last:border-0">
               <input type="checkbox" checked={ids.includes(id)} disabled={ids.length >= 500 && !ids.includes(id)}
                 onChange={e => setIds(e.target.checked ? [...ids, id] : ids.filter(item => item !== id))} />

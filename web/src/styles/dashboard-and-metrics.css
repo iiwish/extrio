@@ -1137,7 +1137,7 @@
 }
 
 .empty-state {
-  min-height: calc(100vh - var(--topbar-height));
+  min-height: 100%;
   display: grid;
   place-content: center;
   justify-items: center;
@@ -1253,10 +1253,6 @@
     flex: 1;
     justify-content: center;
     min-width: 86px;
-  }
-
-  .app-main {
-    min-height: calc(100vh - 97px);
   }
 
   .page-frame,

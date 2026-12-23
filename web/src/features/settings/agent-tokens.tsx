@@ -181,7 +181,7 @@ export function AgentTokens() {
                 <p className="mb-2 text-xs text-muted-foreground">{t('tokens.hint')}</p>
                 {collections.isError ? <p role="alert">{t('tokens.failure')}</p> : collections.isPending
                   ? <p>{t('tokens.loadingCollections')}</p> :
-                  <div className="grid max-h-24 grid-cols-2 gap-2 overflow-auto">
+                  <div className="grid grid-cols-2 gap-2">
                     {collections.data.map(row => <label key={row.id} className="settings-checkbox min-w-0 max-w-full">
                       <input type="checkbox" name="collection" value={row.id} className="shrink-0" />
                       <span className="truncate" title={row.id}>{row.name}</span>

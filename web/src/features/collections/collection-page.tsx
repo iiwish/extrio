@@ -62,7 +62,7 @@ function CollectionContent({ requirement, reload, readError }: { requirement: Co
     next.set('tab', value)
     if (alignmentFilter) next.set('alignment', alignmentFilter)
     else next.delete('alignment')
-    setParams(next)
+    setParams(next, { replace: true })
   }
   const [goalExpanded, setGoalExpanded] = useState(false)
   const [addingSource, setAddingSource] = useState(false)

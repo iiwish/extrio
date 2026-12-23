@@ -8,12 +8,15 @@
  * changes which equal-specificity rule wins.
  */
 
-#root {
-  min-height: 100vh;
+/* Keep sign-in and standalone routes in normal document flow. */
+html:has(.app-shell), body:has(.app-shell), #root:has(.app-shell), .app-shell {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .app-shell {
-  min-height: 100vh;
+  grid-template-rows: minmax(0, 1fr);
   display: grid;
   --sidebar-width: 176px;
   --topbar-height: 46px;
@@ -66,7 +69,11 @@
   font-weight: 700;
 }
 
+.sidebar > :is(.brand, .sidebar-bottom) { flex-shrink: 0; }
+
 .side-nav {
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -126,13 +133,18 @@
 }
 
 .app-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
   grid-column: 2;
   min-width: 0;
 }
 
 .topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
+  flex-shrink: 0;
   z-index: 15;
   height: var(--topbar-height);
   display: flex;
@@ -273,7 +285,14 @@
 }
 
 .app-main {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
   min-width: 0;
+}
+
+body:has([data-slot="dialog-overlay"]) :is(.app-main, .workspace-split > *) {
+  overflow-y: hidden;
 }
 
 .auth-screen {

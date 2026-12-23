@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { APP_LANGUAGES, getAppLanguage, setAppLanguage, type AppLanguage } from '@/i18n/language'
 import { ThemeSwitch } from './theme-switch'
 import { ArrowLeft, ChevronRight, ClipboardCheck, Database, FileText, Layers3, LayoutDashboard, PlayCircle, Settings2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { cn } from '@/lib/utils'
@@ -71,6 +71,10 @@ function MainNav() {
 export function AppShell() {
   const { t, i18n } = useTranslation(['common', 'app'])
   const location = useLocation()
+  const main = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (main.current) main.current.scrollTop = 0
+  }, [location.pathname])
   useEffect(() => {
     document.title = t('title', { ns: 'app' })
     document.documentElement.lang = i18n.language === 'en' ? 'en' : 'zh-CN'
@@ -153,7 +157,7 @@ export function AppShell() {
           </div>
           <AccountBar />
         </header>
-        <main className="app-main">
+        <main ref={main} className="app-main">
           <Outlet context={{ setTopbarBackTarget }} />
         </main>
       </div>

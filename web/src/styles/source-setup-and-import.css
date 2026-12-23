@@ -302,10 +302,7 @@
 }
 
 .source-batch-input textarea {
-  height: 138px;
-  min-height: 112px;
-  max-height: 240px;
-  overflow: auto;
+  min-height: 138px;
   resize: vertical;
   width: 100%;
   padding-left: 36px;
@@ -374,15 +371,13 @@
 }
 
 .source-import-preview {
-  max-height: 340px;
-  overflow: auto;
   background: var(--card);
 }
 
 .source-preview-header,
 .source-preview-row {
   display: grid;
-  grid-template-columns: 58px minmax(260px, 1.7fr) minmax(150px, 0.8fr) 76px minmax(160px, 0.8fr) 36px;
+  grid-template-columns: 58px minmax(170px, 1.7fr) minmax(120px, 0.8fr) 76px minmax(120px, 0.8fr) 36px;
   align-items: center;
   gap: 12px;
   padding: 0 12px;
@@ -671,7 +666,7 @@
 .result-label.danger { color: var(--destructive); }
 
 .workbench-layout {
-  min-height: calc(100vh - var(--topbar-height));
+  min-height: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
 }

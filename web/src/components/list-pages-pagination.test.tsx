@@ -28,18 +28,19 @@ it.each(['collections', 'collectors', 'runs', 'ai-runs'])('%s uses the shared bo
   }))
   const View = kind === 'collections' ? CollectionsPage : kind === 'collectors' ? CollectorsPage : RunsPage
   const route = kind === 'ai-runs' ? '/runs?view=ai&page=2&pageSize=20' : `/${kind}?page=2&pageSize=20`
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[route]}><View /><LocationProbe /></MemoryRouter></QueryClientProvider>)
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={[route]}><main className="app-main"><View /></main><LocationProbe /></MemoryRouter></QueryClientProvider>)
   await screen.findByText('第 21–40 行，共 51 行')
   const scroll = document.querySelector('.list-workspace-scroll')!
   expect(scroll.querySelectorAll('a')).toHaveLength(20)
   expect(scroll).not.toContainElement(screen.getByRole('navigation', { name: '列表分页' }))
   const firstPageLinks = [...scroll.querySelectorAll('a')].map(row => row.getAttribute('href')!.split('?')[0])
-  scroll.scrollTop = 400
+  const main = screen.getByRole('main')
+  main.scrollTop = 400
   await user.click(screen.getByRole('button', { name: '下一页' }))
   await screen.findByText('第 41–51 行，共 51 行')
   expect(scroll.querySelectorAll('a')).toHaveLength(11)
   expect([...scroll.querySelectorAll('a')].every(row => !firstPageLinks.includes(row.getAttribute('href')!.split('?')[0]))).toBe(true)
-  expect(scroll.scrollTop).toBe(0)
+  expect(main.scrollTop).toBe(0)
   expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
   expect(screen.getByTestId('location')).toHaveTextContent('page=3')
   await user.selectOptions(screen.getByRole('combobox', { name: '每页行数' }), '50')

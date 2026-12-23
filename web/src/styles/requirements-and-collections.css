@@ -280,7 +280,6 @@
 .requirement-detail-tabs > [data-slot="tabs-list"] > button { flex: 0 0 auto; padding: 0 4px; font-size: 13px; }
 .requirement-detail-tabs > [data-slot="tabs-content"][data-state="inactive"] { display: none; }
 .collection-goals summary { font-size: 13px; font-weight: 600; cursor: pointer; }
-.collection-goals p { max-height: 112px; overflow-y: auto; }
 .requirement-fields { display: grid; gap: 16px; padding-top: 12px; min-width: 0; }
 .requirement-fields-toolbar, .requirement-fields-heading, .requirement-field-actions, .requirement-execution-meta, .requirement-fields-savebar { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .requirement-fields-toolbar, .requirement-execution-meta, .requirement-fields-savebar { justify-content: space-between; }
@@ -476,7 +475,6 @@
 .settings-users-toolbar p, .settings-collection-policy-header p, .settings-users-head, .settings-users-updated, .settings-users-identity small { font-size: 12px; line-height: 1.6; }
 .settings-users-head, .settings-users-row { grid-template-columns: minmax(120px, 1fr) 100px 70px 100px 220px; }
 .settings-users-actions { flex-wrap: wrap; }
-.source-preview-header, .source-preview-row { min-width: 812px; }
 .source-row-action, .source-preview-header > span:last-child { position: sticky; right: 0; z-index: 1; min-width: 36px; min-height: 40px; align-items: center; background: var(--card); border-left: 1px solid var(--border); }
 .source-preview-header > span:last-child { min-height: 34px; background: var(--background); }
 .collector-workspace-panel .content-section { border: 0; border-block: 1px solid var(--border); border-radius: 0; box-shadow: none; }
@@ -487,7 +485,7 @@
 .g2-workflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .g2-select-label { display: grid; gap: 6px; font-size: 13px; min-width: 0; flex: 1; }
 .g2-select-label select { min-width: 0; width: 100%; height: 34px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--foreground); }
-.g2-diff-scroll { max-height: 42vh; overflow: auto; border-block: 1px solid var(--border); }
+.g2-diff-scroll { overflow-x: auto; border-block: 1px solid var(--border); }
 .g2-diff-table { width: 100%; table-layout: fixed; text-align: left; border-collapse: collapse; font-size: 13px; }
 .g2-diff-table th { position: sticky; top: 0; background: var(--background); color: var(--muted-foreground); z-index: 1; }
 .g2-diff-table th, .g2-diff-table td { padding: 10px 12px; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }

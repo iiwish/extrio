@@ -27,7 +27,11 @@ export function ListWorkspace({ label, toolbar, children, preview, className, co
   const { t } = useTranslation('common')
   const scrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = 0
+    const rows = scrollRef.current
+    if (!rows) return
+    rows.scrollTop = 0
+    const main = rows.closest('.app-main')
+    if (main) main.scrollTop = 0
   }, [resetKey])
   const countLabel = count === undefined
     ? t(loading ? 'state.loading' : 'listWorkspace.unavailable')
@@ -38,7 +42,7 @@ export function ListWorkspace({ label, toolbar, children, preview, className, co
   const scroll = <div className="list-workspace-scroll" ref={scrollRef} role="region" aria-label={label} tabIndex={0}>
     {children}
   </div>
-  return <div className={cn('list-workspace', className)}>
+  return <div className={cn('list-workspace', preview !== undefined && 'list-workspace-split', className)}>
     <div className="list-workspace-toolbar">{toolbar}</div>
     {showSummary && <div className="list-workspace-summary" role="status" aria-live="polite" aria-atomic="true">
       <span>{countLabel}</span>

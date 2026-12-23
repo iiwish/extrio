@@ -1,4 +1,4 @@
-.agent-tokens { margin-top: 8px; padding: 0 18px 14px; overflow: auto; }
+.agent-tokens { margin-top: 8px; padding: 0 18px 14px; overflow-x: auto; }
 .agent-tokens .settings-users-toolbar { padding: 10px 0; background: transparent; }
 .agent-tokens .settings-users-toolbar h2 { font-size: 14px; }
 .agent-tokens .settings-users-toolbar p, .agent-tokens table { font-size: 12px; }
