@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import { useWorkspaceLink } from '@/lib/workspace-navigation'
-import { scheduleLabel } from './collector-config-panel'
+import { scheduleLabel } from './frequency'
 
 function WorkspaceEmpty({ icon: Icon, title, description }: { icon: typeof ClipboardCheck; title: string; description: string }) {
   return <section className="collector-workspace-empty"><span><Icon /></span><div><h2>{title}</h2><p>{description}</p></div></section>

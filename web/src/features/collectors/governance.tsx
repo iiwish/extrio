@@ -11,7 +11,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useListQuery } from '@/lib/use-list-query'
-import { NetworkFields, validRates } from './source-network'
+import { SiteScheduleDialog } from './site-schedule'
+import { scheduleLabel } from './frequency'
+import { EffectiveRate, NetworkFields, validRates } from './source-network'
 
 export function SourceTabs({ active }: { active: 'sources' | 'sites' | 'clusters' }) {
   const { t } = useTranslation('collectors')
@@ -32,6 +34,8 @@ async function execute(action: Action) {
 
 export function Governance({ clusters }: { clusters: boolean }) {
   const { t, i18n } = useTranslation('collectors')
+  const { t: detail } = useTranslation('collectorDetail')
+  const [scheduleSite, setScheduleSite] = useState<Site>()
   const client = useQueryClient()
   const [windowHours, setHours] = useState(24)
   const [host, setHost] = useState('')
@@ -54,7 +58,7 @@ export function Governance({ clusters }: { clusters: boolean }) {
     mutationFn: execute,
     onSuccess: () => {
       setSite(undefined)
-      for (const key of ['sites', 'collectors', 'collector']) void client.invalidateQueries({ queryKey: [key] })
+      for (const key of ['sites', 'collectors', 'collector', 'overview']) void client.invalidateQueries({ queryKey: [key] })
     },
   })
   const code = action.error instanceof ApiRequestError ? action.error.code : undefined
@@ -92,16 +96,23 @@ export function Governance({ clusters }: { clusters: boolean }) {
     </>}>
     <table className="w-full table-fixed text-left text-[13px] tabular-nums [&_td]:px-2 [&_td]:py-1.5 [&_td]:wrap-anywhere [&_small]:block [&_small]:text-xs [&_small]:text-muted-foreground">
       <thead className="sticky top-0 bg-muted text-xs text-muted-foreground"><tr>{columns.map(key =>
-        <th className="px-2 py-2 font-medium" key={key} style={{ width: key === 'actions' ? (clusters ? 154 : i18n.language === 'en' ? 260 : 208) : key === 'host' ? '21%' : undefined }}>{t('sites.' + key)}</th>)}</tr></thead>
+        <th className="px-2 py-2 font-medium" key={key} style={{ width: key === 'actions' ? (clusters ? 154 : i18n.language === 'en' ? 242 : 174) : key === 'host' || key === 'schedules' ? '19%' : key === 'count' || key === 'runs' ? '9%' : undefined }}>{t('sites.' + key)}</th>)}</tr></thead>
       <tbody>
         {!clusters && list.query.data?.items.map(row => <tr className="border-b hover:bg-muted/40" key={row.host}>
           <td><strong>{row.host}</strong><small>{t('sites.' + row.health)}</small></td>
           <td>{row.collectorCount}<small>{t('sites.auth', { n: row.authenticatedCollectorCount })}</small></td>
-          <td>{row.activeScheduleCount} / {row.pausedScheduleCount}</td>
+          <td>{row.activeScheduleCount} / {row.pausedScheduleCount}
+            {row.scheduleSummary && <>
+              <span className={row.scheduleSummary.overdueCount ? 'ml-2 text-destructive' : 'ml-2'}>{t('sites.overdue', { n: row.scheduleSummary.overdueCount })}</span>
+              <small>{row.scheduleSummary.cronExpression === 'mixed' ? t('sites.mixed') : row.scheduleSummary.cronExpression ? scheduleLabel(row.scheduleSummary.cronExpression, detail) : '—'}</small>
+              <small>{t('sites.next', { time: row.scheduleSummary.nextRunAt ? new Date(row.scheduleSummary.nextRunAt).toLocaleString(i18n.language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' }) : '—' })}</small>
+            </>}
+          </td>
           <td>{row.recentRuns}<small>{row.successRate === null ? '—' : row.successRate.toLocaleString(i18n.language, { style: 'percent', maximumFractionDigits: 1 })}</small></td>
-          <td>{['direct','mixed'].includes(row.egressSummary) ? t('sites.' + row.egressSummary) : row.egressSummary}<small>{t('sites.limited', { n: row.rateLimitOverrideCount })}</small></td>
-          <td><div className="flex flex-wrap gap-1">{pause(row.host, !row.activeScheduleCount)}
+          <td>{['direct','mixed'].includes(row.egressSummary) ? t('sites.' + row.egressSummary) : row.egressSummary}<small>{t('sites.limited', { n: row.rateLimitOverrideCount })}</small><EffectiveRate limit={row.effectiveRateLimit} /></td>
+          <td><div className="grid grid-cols-2 gap-1">{pause(row.host, !row.activeScheduleCount)}
             <Button size="xs" variant="outline" disabled={action.isPending || !row.pausedScheduleCount} onClick={() => action.mutate({ host: row.host, kind: 'resume' })}>{t('sites.resume')}</Button>
+            <Button size="xs" variant="outline" disabled={action.isPending} onClick={() => { action.reset(); setScheduleSite(row) }}>{t('sites.frequency')}</Button>
             <Button size="xs" variant="ghost" disabled={action.isPending} onClick={() => { action.reset(); setDraft({}); setSite(row) }}>{t('sites.network')}</Button>
           </div></td>
         </tr>)}
@@ -115,10 +126,11 @@ export function Governance({ clusters }: { clusters: boolean }) {
       </tbody>
     </table>
     {query.data?.items.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">{t('sites.empty')}</p>}
+    {scheduleSite && <SiteScheduleDialog site={scheduleSite} close={() => setScheduleSite(undefined)} />}
     {site && <Dialog open onOpenChange={open => { if (!open && !action.isPending) { action.reset(); setSite(undefined) } }}>
       <DialogContent>
         <DialogHeader><DialogTitle>{t('sites.network')}</DialogTitle><DialogDescription className="wrap-anywhere">{t('sites.scope', site)}</DialogDescription></DialogHeader>
-        <NetworkFields key={rateReset} bound={site.authenticatedCollectorCount > 0} keep={t('sites.keep')} disabled={action.isPending}
+        <NetworkFields effective={site.effectiveRateLimit} key={rateReset} bound={site.authenticatedCollectorCount > 0} keep={t('sites.keep')} disabled={action.isPending}
           policy={draft.egressPolicy} rates={draft.rateLimitOverride} change={patch => setDraft({ ...draft, ...patch, ...(
             patch.rateLimitOverride === null ? { rateLimitOverride: undefined } : {}
           ) })} />

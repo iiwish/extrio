@@ -121,7 +121,11 @@ it('saves an edited URL with its revision without implicitly generating rules', 
   authUser.role = 'engineer'
   const source = { ...seedCollectors[0], managementRevision: 4 }
   const sourceUrl = 'https://example.com/notices?region=beijing'
-  const save = vi.spyOn(api, 'updateCollector').mockResolvedValue({ ...source, sourceUrl, managementRevision: 5 })
+  const saved = { ...source, sourceUrl, managementRevision: 5 }
+  const save = vi.spyOn(api, 'updateCollector').mockImplementation(async () => {
+    vi.mocked(api.collector).mockResolvedValue(saved)
+    return saved
+  })
   const generate = vi.spyOn(api, 'startExploration')
   const user = userEvent.setup()
   renderConfiguration(source, true)
@@ -343,4 +347,25 @@ it('saves controlled POST and a variant only after completing the required field
     listRequest:expect.objectContaining({method:'POST',contentType:'application/json',body:{}}),
     filterVariants:[{id:'west',label:'West',queryParams:{}}],
   })))
+})
+
+it('saves source presets independently of the current host cap and reloads that cap', async () => {
+  authUser.role = 'engineer'
+  const source = { ...seedCollectors[0], managementRevision: 4, effectiveRateLimit: { maxConcurrency: 1, requestsPerSecond: 0.5 } }
+  const rateLimitOverride = { maxConcurrency: 4, requestsPerSecond: 3 }
+  vi.spyOn(api, 'proxyPools').mockResolvedValue([])
+  const save = vi.spyOn(api, 'updateCollector').mockImplementation(async () => {
+    const updated = { ...source, rateLimitOverride, managementRevision: 5 }
+    vi.mocked(api.collector).mockResolvedValue(updated)
+    return { ...updated, effectiveRateLimit: undefined }
+  })
+  const user = userEvent.setup()
+  renderConfiguration(source, true)
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByText('高速'))
+  expect(dialog.getByText(/Host 生效上限 · 并发 1 · 0.5 req/)).toBeVisible()
+  await user.click(dialog.getByRole('button', { name: '保存信息' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(save).toHaveBeenCalledWith(source.id, expect.objectContaining({ rateLimitOverride }), expect.any(String))
+  expect(await screen.findByText(/Host 生效上限 · 并发 1 · 0.5 req/)).toBeVisible()
 })

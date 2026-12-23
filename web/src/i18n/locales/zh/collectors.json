@@ -42,9 +42,20 @@
     "apply": "批量应用",
     "applyClear": "应用并清除限流覆盖",
     "paused": "{{host}} 已暂停 {{pausedCount}} 个调度",
-    "resumed": "{{host}} 已恢复 {{resumedCount}} 个调度，跳过登录过期 {{skippedAuthExpiredCount}} 个",
+    "resumed": "{{host}} 已恢复 {{resumedCount}} 个调度，跳过登录过期 {{skippedAuthExpiredCount}} 个，跳过连败熔断 {{skippedFailurePausedCount}} 个",
     "updated": "{{host}} 已更新 {{updatedCount}} 个来源",
-    "empty": "无匹配记录"
+    "empty": "无匹配记录",
+    "next": "下次 {{time}}",
+    "late": "逾期",
+    "overdue": "逾期 {{n}}",
+    "skipped": "最近跳过 · {{reason}}",
+    "frequency": "设置频率",
+    "preserve": "保留各来源的启停状态，按勾选顺序错峰。",
+    "stagger": "错峰范围（分钟）",
+    "staggerHint": "0 表示同时调度，1–59 分钟内均匀错峰。",
+    "invalidStagger": "错峰需固定分钟，范围为 0–59 的整数，且不能跨小时。",
+    "selected": "已选 {{n}} / {{total}} 个来源（最多 500 个）",
+    "conflict": "以下来源版本冲突或不可用，未写入。请重新打开并核对后重试。"
   },
   "batch": {
     "title": "批量探索",
@@ -150,7 +161,10 @@
       "HAS_SCHEDULE_HISTORY": "存在调度变更历史"
     }
   },
-  "leave": {"title":"放弃未保存的来源？","description":"离开会丢失本次录入和导入预览，已保存的需求和来源不受影响。"},
+  "leave": {
+    "title": "放弃未保存的来源？",
+    "description": "离开会丢失本次录入和导入预览，已保存的需求和来源不受影响。"
+  },
   "action": {
     "backToCollectors": "返回采集来源"
   },
@@ -416,5 +430,16 @@
     "redeliver": "重新投递",
     "redelivering": "补推中…",
     "redeliverAria": "重新投递 {{id}}"
+  },
+  "pause": {
+    "manual": "手动暂停",
+    "consecutive_failures": "连败熔断",
+    "auth_expired": "鉴权失效"
+  },
+  "skip": {
+    "RUN_ALREADY_ACTIVE": "运行中",
+    "SOURCE_RECOVERY_ACTIVE": "恢复中",
+    "PROXY_UNAVAILABLE": "代理不可用",
+    "RULE_NOT_PUBLISHED": "规则未发布"
   }
 }

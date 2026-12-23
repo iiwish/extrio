@@ -42,9 +42,20 @@
     "apply": "Apply to all",
     "applyClear": "Apply and clear rate overrides",
     "paused": "{{host}} · Schedules paused: {{pausedCount}}",
-    "resumed": "{{host}} · Resumed: {{resumedCount}} · Skipped due to expired authentication: {{skippedAuthExpiredCount}}",
+    "resumed": "{{host}} · Resumed: {{resumedCount}} · Skipped due to expired authentication: {{skippedAuthExpiredCount}} · Skipped after repeated failures {{skippedFailurePausedCount}}",
     "updated": "{{host}} · Sources updated: {{updatedCount}}",
-    "empty": "No matching records"
+    "empty": "No matching records",
+    "next": "Next {{time}}",
+    "late": "Overdue",
+    "overdue": "{{n}} overdue",
+    "skipped": "Last skip · {{reason}}",
+    "frequency": "Set frequency",
+    "preserve": "Keep each schedule enabled or disabled and stagger in selection order.",
+    "stagger": "Stagger window (minutes)",
+    "staggerHint": "Use 0 for simultaneous dispatch or spread over 1–59 minutes.",
+    "invalidStagger": "Use a fixed minute and a whole window of 0–59 minutes within the hour.",
+    "selected": "{{n}} of {{total}} sources selected (500 max)",
+    "conflict": "These sources changed or became unavailable and were skipped. Reopen and review before retrying."
   },
   "batch": {
     "title": "Intake batches",
@@ -150,7 +161,10 @@
       "HAS_SCHEDULE_HISTORY": "Schedule change history exists"
     }
   },
-  "leave": {"title":"Discard unsaved sources?","description":"Your entries and import preview will be lost. Saved requirements and sources are not affected."},
+  "leave": {
+    "title": "Discard unsaved sources?",
+    "description": "Your entries and import preview will be lost. Saved requirements and sources are not affected."
+  },
   "action": {
     "backToCollectors": "Back to sources"
   },
@@ -416,5 +430,16 @@
     "redeliver": "Redeliver",
     "redelivering": "Redelivering…",
     "redeliverAria": "Redeliver {{id}}"
+  },
+  "pause": {
+    "manual": "Manual pause",
+    "consecutive_failures": "Repeated failures",
+    "auth_expired": "Auth expired"
+  },
+  "skip": {
+    "RUN_ALREADY_ACTIVE": "Run active",
+    "SOURCE_RECOVERY_ACTIVE": "Recovery active",
+    "PROXY_UNAVAILABLE": "Proxy unavailable",
+    "RULE_NOT_PUBLISHED": "Unpublished rule"
   }
 }

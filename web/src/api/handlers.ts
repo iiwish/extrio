@@ -606,6 +606,7 @@ export const handlers = [
   http.get('*/api/v1/analytics/status', () => successResponse({ items: [] })),
   http.post('*/api/v1/analytics/query', requiresBackend),
   http.post('*/api/v1/analytics/rebuild', requiresBackend),
+  http.get('*/api/v1/overview/summary', () => errorResponse('INTERNAL_ERROR', '全量概览仅在真实 API 模式下可用。', 503)),
   http.get('*/api/v1/overview', () => errorResponse('INTERNAL_ERROR', '全量概览仅在真实 API 模式下可用。', 503)),
   http.get('*/api/v1/collections', ({ request }) => {
     const params = new URL(request.url).searchParams

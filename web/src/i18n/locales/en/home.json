@@ -1,14 +1,8 @@
 {
   "snapshot": "{{timezone}} · Updated {{time}}",
-  "granularity": {
-    "day": "Daily",
-    "week": "Weekly",
-    "month": "Monthly"
-  },
   "range": {
-    "day": "Last 14 days",
-    "week": "Last 12 weeks",
-    "month": "Last 12 months"
+    "runs24h": "Last 24 hours",
+    "runs7d": "Last 7 days"
   },
   "action": {
     "newCollector": "New collection"
@@ -18,29 +12,25 @@
   },
   "kpi": {
     "ariaLabel": "Core operational metrics",
-    "monthBasis": "Latest entity records persisted during the calendar month in the current timezone.",
-    "noCollectors": "No sources yet",
-    "todayCollect": "Collected today",
-    "todayCollectDetail": "{{runs}} runs · {{rejected}} rejected",
-    "weekSuccessRate": "Run success rate this week",
-    "weekSuccessRateDetail": "{{success}} succeeded · {{abnormal}} abnormal",
-    "monthValidItems": "Valid data this month",
-    "monthValidDetail": "{{entities}} entities · {{rejected}} rejected",
-    "ruleCoverage": "Rule coverage",
-    "ruleCoverageUnpublished": "{{count}} not yet published",
-    "ruleCoverageAll": "All sources published"
+    "day": "Runs in 24 hours",
+    "results": "{{successful}} succeeded · {{partial}} partial · {{failed}} failed",
+    "weekSuccessRate": "7-day success rate",
+    "active": "Active / all sources",
+    "schedules": "Schedules on {{activeScheduleCount}} · Paused {{pausedScheduleCount}}",
+    "breakers": "Overdue {{overdueScheduleCount}} · Tripped {{trippedScheduleCount}}"
   },
   "trend": {
-    "title": "Collection output trend",
-    "subtitle": "{{range}} · accepted vs rejected data",
+    "title": "Run trend",
+    "subtitle": "{{range}} · UTC",
     "periodAria": "Trend aggregation interval",
     "viewRuns": "View runs",
-    "chartAria": "{{range}}: {{runs}} runs, {{accepted}} accepted, {{rejected}} rejected",
-    "pointTitle": "{{title}}: {{runs}} runs, {{accepted}} accepted, {{rejected}} rejected",
-    "legendAccepted": "Accepted {{count}}",
-    "legendRejected": "Rejected {{count}}",
+    "chartAria": "{{range}} · {{runs}} runs",
+    "pointTitle": "{{title}} · {{total}} runs, {{successful}} succeeded, {{partial}} partial, {{failed}} failed",
     "emptyTitle": "No runs in {{range}}",
-    "emptyDetail": "Switch the aggregation interval to view other time ranges."
+    "emptyDetail": "Switch the aggregation interval to view other time ranges.",
+    "success": "Succeeded {{count}}",
+    "abnormal": "Partial and failed {{count}}",
+    "total": "Total runs"
   },
   "quality": {
     "title": "Run quality",
@@ -48,8 +38,7 @@
     "barAria": "{{success}} succeeded, {{partial}} partially succeeded, {{failed}} failed",
     "success": "Succeeded",
     "partial": "Partial",
-    "failed": "Failed",
-    "dataPassRate": "Data pass rate"
+    "failed": "Failed"
   },
   "attention": {
     "deliveryFailed": "Failed deliveries · {{failures}}",
@@ -83,11 +72,12 @@
     "checkRejectedDetail_one": "{{count}} item failed the quality gate",
     "checkRejectedDetail_other": "{{count}} items failed the quality gate"
   },
-  "bucket": {
-    "monthLabel": "{{month}}",
-    "dayLabel": "{{month}}/{{day}}",
-    "dayTitle": "{{month}}/{{day}}",
-    "weekTitle": "Week of {{month}}/{{day}}",
-    "monthTitle": "{{month}}/{{year}}"
+  "reasons": {
+    "auth_expired": "Auth expired",
+    "consecutive_failures": "Repeated failures",
+    "overdue": "Schedule overdue",
+    "run_failed": "Run failed",
+    "partial": "Partial success",
+    "needs_review": "Review required"
   }
 }

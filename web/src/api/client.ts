@@ -62,7 +62,7 @@ import type {
   Operation,
   RuntimeDiagnostics,
   RunEvidenceStatus,
-  PlatformError, SiteList, SitePauseResult, SiteResumeResult, SiteNetworkInput, SiteNetworkResult, FailureClusterList,
+  PlatformError, SiteSchedulePolicy, SiteScheduleResult, OverviewSummary, SiteList, SitePauseResult, SiteResumeResult, SiteNetworkInput, SiteNetworkResult, FailureClusterList,
   PlatformSettings,
   PlatformSettingsInput,
   RepairInput,
@@ -306,6 +306,7 @@ function workspacePage<T>(path: string, query: Record<string, string | number | 
 }
 
 export const api = {
+  overviewSummary: (limit = 50) => request<OverviewSummary>(`/overview/summary?limit=${limit}`),
   overview: (timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) => request<Overview>(`/overview?timezone=${encodeURIComponent(timezone)}`),
   collections: () => request<{ items: Collection[]; total: number }>('/collections').then((result) => result.items),
   collectionsPage: (query: Record<string, string | number | undefined>, signal?: AbortSignal) => workspacePage<import('./types').CollectionPage>('collections', query, signal),
@@ -424,6 +425,8 @@ export const api = {
   failureClusters: (query: { windowHours: number; host?: string; errorCode?: string }, signal?: AbortSignal) => workspacePage<FailureClusterList>('failure-clusters', query, signal),
   pauseSite: (host: string) => request<SitePauseResult>(`/sites/${encodeURIComponent(host)}/pause-schedules`, { method: 'POST' }),
   resumeSite: (host: string) => request<SiteResumeResult>(`/sites/${encodeURIComponent(host)}/resume-schedules`, { method: 'POST' }),
+  updateSiteSchedule: (host: string, input: SiteSchedulePolicy) =>
+    request<SiteScheduleResult>(`/sites/${encodeURIComponent(host)}/schedule-policy`, { method: 'POST', body: JSON.stringify(input) }),
   updateSiteNetwork: (host: string, input: SiteNetworkInput) => request<SiteNetworkResult>(`/sites/${encodeURIComponent(host)}/network-policy`, { method: 'POST', body: JSON.stringify(input) }),
   runtime: () => request<RuntimeDiagnostics>('/runtime'),
   runEvidence: (id: string) => request<RunEvidenceStatus>(`/runs/${encodeURIComponent(id)}/evidence`),

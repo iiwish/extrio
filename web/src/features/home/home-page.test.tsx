@@ -1,9 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { seedCollectors, seedRuns } from '@/api/fixtures'
-import { api } from '@/api/client'
 import { HomePage } from './home-page'
 
 function json(data: unknown) {
@@ -17,20 +15,22 @@ function renderPage() {
 
 describe('HomePage operational dashboard', () => {
   beforeEach(() => {
-    const startedAtIso = new Date(Date.now() - 60 * 60 * 1000).toISOString()
-    const dashboardRuns = seedRuns.map((run) => ({ ...run, startedAtIso }))
-    const dashboardItems = dashboardRuns.flatMap((run) => run.items.map((item) => ({ ...item, observedAt: startedAtIso })))
-    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
-      const path = new URL(String(input), 'http://localhost').pathname
-      if (path.endsWith('/overview')) {
-        const bucket = { key: 'today', labelDate: '2026-09-06', start: '2026-09-06T00:00:00Z', end: '2026-09-07T00:00:00Z', runs: 1, completed: 1, successful: 0, partial: 1, failed: 0, active: 0, accepted: 2050, rejected: 10 }
-        return json({ generatedAt: startedAtIso, timezone: 'UTC', today: bucket, week: bucket, collectors: {total: 2, published: 1}, monthEntities: {total: 800, accepted: 790, rejected: 10}, trends: Object.fromEntries(['day','week','month'].map(unit => [unit, Array.from({length: unit === 'day' ? 14 : 12}, (_,i) => ({...bucket, key: `${unit}-${i}`, ...(i ? {runs:0, completed:0, partial:0, accepted:0, rejected:0} : {})}))])) })
-      }
-      if (path.endsWith('/collectors')) return json({ items: seedCollectors, page: { nextCursor: null } })
-      if (path.endsWith('/runs')) return json({ items: dashboardRuns, page: { nextCursor: null } })
-      if (path.endsWith('/items')) return json({ items: dashboardItems, page: { nextCursor: null } })
-      return json({ message: 'Not found' })
-    }))
+    function window(hours: number, total: number) {
+      const counts = { total, successful: total - 4, partial: 1, failed: 2 }
+      const step = (hours === 24 ? 1 : 24) * 3600000
+      return { ...counts, trend: Array.from({ length: hours }, (_, index) => ({
+        start: new Date(index * step).toISOString(), end: new Date((index + 1) * step).toISOString(),
+        ...(index ? { total: 0, successful: 0, partial: 0, failed: 0 } : counts),
+      })) }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      generatedAt: new Date().toISOString(), collectorCount: 820, activeCollectorCount: 700, activeScheduleCount: 300,
+      pausedScheduleCount: 90, trippedScheduleCount: 60, overdueScheduleCount: 25,
+      runs24h: window(24, 2050), runs7d: window(7, 8000), totalAttentionCount: 122,
+      attention: ['delivery_failed', 'overdue', 'consecutive_failures'].map((reason, i) => ({
+        collectorId: 'c' + i, name: 'Source ' + i, host: 'example.org', reason, deliveryFailureCount: i ? 0 : 3,
+      })),
+    })))
   })
 
   afterEach(() => {
@@ -38,39 +38,27 @@ describe('HomePage operational dashboard', () => {
     vi.unstubAllGlobals()
   })
 
-  it('links failed deliveries to the source configuration', async () => {
-    vi.spyOn(api, 'collectors').mockResolvedValueOnce([{ ...seedCollectors[0], deliverySummary: { enabled: 1, targets: 2, failures: 3 } }])
+  it('uses the full aggregate even when the attention sample is shorter', async () => {
     renderPage()
-    expect((await screen.findByText('交付失败 3 笔')).closest('a')).toHaveAttribute('href', '/collectors/' + seedCollectors[0].id + '?section=config')
-    vi.restoreAllMocks()
+    expect(await screen.findByText('700/820')).toBeVisible()
+    expect(screen.getByText('122 个来源需要关注')).toBeVisible()
+    expect(screen.getByText('启用调度 300 · 暂停 90')).toBeVisible()
+    expect(screen.getByText('调度逾期 25 · 熔断 60')).toBeVisible()
+    expect(screen.getByText('交付失败 3 笔').closest('a')).toHaveAttribute('href', '/collectors/c0?section=config')
+    expect(screen.getByText('连败熔断')).toBeVisible()
+    expect(screen.getByText('调度逾期')).toBeVisible()
+    expect(screen.getByRole('link', { name: '新建采集' })).toHaveAttribute('href', '/collectors/new')
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringMatching(/overview\/summary\?limit=50$/)])
   })
 
-  it('summarizes operational health instead of repeating entity lists', async () => {
+  it('switches between hourly and daily UTC buckets while preserving the KPIs', async () => {
     renderPage()
-
-    expect(await screen.findByText('今日采集')).toBeInTheDocument()
-    expect(await screen.findByText('1/2')).toBeInTheDocument()
-    expect(screen.getByText('2050')).toBeInTheDocument()
-    expect(screen.getByText('790')).toBeInTheDocument()
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('/items'))).toBe(false)
-    expect(screen.queryByText('采集运营')).not.toBeInTheDocument()
-    expect(screen.queryByText('产出、质量与需要介入的异常')).not.toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '新建采集' })).toHaveAttribute('href', '/collectors/new')
-    const periodControl = screen.getByRole('group', { name: '趋势聚合口径' })
-    expect(within(periodControl).getByRole('button', { name: '按日' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('heading', { name: '概览' })).toBeVisible()
-    expect(screen.queryByText('工作概览')).not.toBeInTheDocument()
-    expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
-    const metrics = screen.getByRole('region', { name: '核心运营指标' })
-    expect(within(metrics).getByText('本周运行成功率')).toBeInTheDocument()
-    expect(within(metrics).getByText('本月有效数据')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '采集产出趋势' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '运行质量' })).toBeInTheDocument()
-    expect(screen.getByRole('img', { name: '0 成功，1 部分成功，0 失败' })).toHaveClass('overview-quality-bar')
-    expect(screen.getByRole('heading', { name: '需要关注' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '系统状态' })).not.toBeInTheDocument()
-    expect(screen.queryByText('当前最优先')).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '最近数据' })).not.toBeInTheDocument()
+    const day = await screen.findByRole('group', { name: /最近 24 小时 2050 次运行/ })
+    expect(day.querySelectorAll('.overview-chart-point')).toHaveLength(24)
+    expect(screen.getByRole('img', { name: '2046 成功，1 部分成功，2 失败' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '最近 7 天' }))
+    expect(screen.getByRole('group', { name: /最近 7 天 8000 次运行/ }).querySelectorAll('.overview-chart-point')).toHaveLength(7)
+    expect(screen.getByText('2050')).toBeVisible()
   })
 
   it('does not report zero or healthy when the overview cannot load and offers retry', async () => {
@@ -90,33 +78,4 @@ describe('HomePage operational dashboard', () => {
     expect(screen.queryByRole('img', { name: /成功/ })).not.toBeInTheDocument()
   })
 
-  it('uses an aggregated trend and a short exception list without exposing technical IDs', async () => {
-    renderPage()
-
-    const trend = await screen.findByRole('group', { name: /最近 14 天 1 次运行/ })
-    expect(trend.querySelectorAll('.overview-chart-point')).toHaveLength(14)
-    expect(within(trend).getAllByRole('img')).toHaveLength(14)
-    const attention = screen.getByRole('region', { name: '需要关注' })
-    expect(within(attention).getByRole('link', { name: /处理部分成功运行.*上海政府采购公告/ })).toHaveAttribute('href', '/runs/run_0842')
-    expect(screen.queryByText('run_0842')).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '最近运行' })).not.toBeInTheDocument()
-    expect(screen.queryByText('继续上次工作')).not.toBeInTheDocument()
-    expect(screen.queryByText('数据质量分')).not.toBeInTheDocument()
-  })
-
-  it('changes trend aggregation without turning the entire dashboard into a period switcher', async () => {
-    renderPage()
-
-    await screen.findByRole('group', { name: /最近 14 天 1 次运行/ })
-    const periodControl = screen.getByRole('group', { name: '趋势聚合口径' })
-
-    fireEvent.click(within(periodControl).getByRole('button', { name: '按周' }))
-    expect(screen.getByRole('group', { name: /最近 12 周 1 次运行/ }).querySelectorAll('.overview-chart-point')).toHaveLength(12)
-
-    fireEvent.click(within(periodControl).getByRole('button', { name: '按月' }))
-    expect(within(periodControl).getByRole('button', { name: '按月' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('group', { name: /最近 12 个月 1 次运行/ }).querySelectorAll('.overview-chart-point')).toHaveLength(12)
-    expect(screen.getByText('今日采集')).toBeInTheDocument()
-    expect(screen.getByText('本周运行成功率')).toBeInTheDocument()
-  })
 })

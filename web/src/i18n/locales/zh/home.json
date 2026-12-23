@@ -1,14 +1,8 @@
 {
   "snapshot": "{{timezone}} · 更新于 {{time}}",
-  "granularity": {
-    "day": "按日",
-    "week": "按周",
-    "month": "按月"
-  },
   "range": {
-    "day": "最近 14 天",
-    "week": "最近 12 周",
-    "month": "最近 12 个月"
+    "runs24h": "最近 24 小时",
+    "runs7d": "最近 7 天"
   },
   "action": {
     "newCollector": "新建采集"
@@ -18,29 +12,25 @@
   },
   "kpi": {
     "ariaLabel": "核心运营指标",
-    "monthBasis": "按实体最新记录的入库时间统计，使用当前时区的自然月。",
-    "noCollectors": "尚无采集来源",
-    "todayCollect": "今日采集",
-    "todayCollectDetail": "{{runs}} 次运行 · {{rejected}} 条拒绝",
-    "weekSuccessRate": "本周运行成功率",
-    "weekSuccessRateDetail": "{{success}} 次成功 · {{abnormal}} 次异常",
-    "monthValidItems": "本月有效数据",
-    "monthValidDetail": "{{entities}} 个实体 · {{rejected}} 条拒绝",
-    "ruleCoverage": "规则覆盖",
-    "ruleCoverageUnpublished": "{{count}} 个尚未发布",
-    "ruleCoverageAll": "所有采集来源均已发布"
+    "day": "24 小时运行数",
+    "results": "{{successful}} 成功 · {{partial}} 部分成功 · {{failed}} 失败",
+    "weekSuccessRate": "7 天运行成功率",
+    "active": "未归档 / 全部来源",
+    "schedules": "启用调度 {{activeScheduleCount}} · 暂停 {{pausedScheduleCount}}",
+    "breakers": "调度逾期 {{overdueScheduleCount}} · 熔断 {{trippedScheduleCount}}"
   },
   "trend": {
-    "title": "采集产出趋势",
-    "subtitle": "{{range}} · 接收与拒绝数据",
+    "title": "运行趋势",
+    "subtitle": "{{range}} · UTC 时间",
     "periodAria": "趋势聚合口径",
     "viewRuns": "查看运行",
-    "chartAria": "{{range}} {{runs}} 次运行，{{accepted}} 条接收，{{rejected}} 条拒绝",
-    "pointTitle": "{{title}}：{{runs}} 次运行，{{accepted}} 接收，{{rejected}} 拒绝",
-    "legendAccepted": "接收 {{count}}",
-    "legendRejected": "拒绝 {{count}}",
+    "chartAria": "{{range}} {{runs}} 次运行",
+    "pointTitle": "{{title}} · 共 {{total}} 次，{{successful}} 成功，{{partial}} 部分成功，{{failed}} 失败",
     "emptyTitle": "{{range}}尚无运行",
-    "emptyDetail": "切换聚合口径可查看其他时间范围。"
+    "emptyDetail": "切换聚合口径可查看其他时间范围。",
+    "success": "成功 {{count}}",
+    "abnormal": "部分成功及失败 {{count}}",
+    "total": "运行总数"
   },
   "quality": {
     "title": "运行质量",
@@ -48,8 +38,7 @@
     "barAria": "{{success}} 成功，{{partial}} 部分成功，{{failed}} 失败",
     "success": "成功",
     "partial": "部分成功",
-    "failed": "失败",
-    "dataPassRate": "数据通过率"
+    "failed": "失败"
   },
   "attention": {
     "deliveryFailed": "交付失败 {{failures}} 笔",
@@ -81,11 +70,12 @@
     "checkRejected": "检查拒绝数据",
     "checkRejectedDetail": "{{count}} 条数据未通过质量门"
   },
-  "bucket": {
-    "monthLabel": "{{month}}月",
-    "dayLabel": "{{month}}/{{day}}",
-    "dayTitle": "{{month}}月{{day}}日",
-    "weekTitle": "{{month}}月{{day}}日所在周",
-    "monthTitle": "{{year}}年{{month}}月"
+  "reasons": {
+    "auth_expired": "鉴权失效",
+    "consecutive_failures": "连败熔断",
+    "overdue": "调度逾期",
+    "run_failed": "运行失败",
+    "partial": "部分成功",
+    "needs_review": "待审核"
   }
 }

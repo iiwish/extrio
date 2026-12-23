@@ -122,3 +122,23 @@ describe('CollectorsPage operational list', () => {
     },
   )
 })
+
+it('shows the schedule, last skip, overdue status and distinct pause reasons', async () => {
+  const rows = [null, 'manual', 'consecutive_failures', 'auth_expired'].map((pauseReason, i) => ({
+    ...seedCollectors[0], id: 'sample' + i, scheduleSummary: {
+      revision: 3, enabled: !i, pauseReason, overdue: !i, cronExpression: '*/15 * * * *', timezone: 'Asia/Shanghai',
+      nextRunAt: i ? null : '2026-12-01T00:00:00Z', lastSkipReason: i ? null : 'PROXY_UNAVAILABLE', lastSkippedAt: null,
+    },
+  }))
+  vi.stubGlobal('fetch', vi.fn(async () => json({ items: rows })))
+  try {
+    renderPage()
+    expect(await screen.findByText('最近跳过 · 代理不可用')).toBeVisible()
+    expect(screen.getByText(/下次 .*08:00/)).toBeVisible()
+    expect(screen.getAllByText(/自定义 Cron · \*\/15/)).toHaveLength(4)
+    for (const label of ['逾期', '手动暂停', '连败熔断', '鉴权失效']) expect(screen.getByText(label)).toBeVisible()
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+  }
+})

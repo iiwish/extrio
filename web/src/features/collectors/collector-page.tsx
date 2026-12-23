@@ -150,7 +150,8 @@ function CollectorWorkspace() {
     mutationFn: (input: CollectorScheduleInput) => api.updateCollectorSchedule(collectorId, input),
     onSuccess: (data) => {
       queryClient.setQueryData(['collector', collectorId], data)
-      queryClient.invalidateQueries({ queryKey: ['collectors'] })
+      for (const key of ['collectors', 'sites', 'overview']) void queryClient.invalidateQueries({ queryKey: [key] })
+      void queryClient.invalidateQueries({ queryKey: ['collector', collectorId] })
     },
   })
   const updateDefinition = useMutation({
@@ -160,6 +161,9 @@ function CollectorWorkspace() {
       setSelectedItem(undefined)
       setEvidenceOpen(false)
       queryClient.setQueryData(['collector', collectorId], data)
+      // Mutation responses may omit the host ceiling, which is computed on detail reads.
+      void queryClient.invalidateQueries({ queryKey: ['collector'] })
+      void queryClient.invalidateQueries({ queryKey: ['sites'] })
       queryClient.invalidateQueries({ queryKey: ['collectors'] })
       queryClient.invalidateQueries({ queryKey: ['collections'] })
       queryClient.invalidateQueries({ queryKey: ['collection'] })

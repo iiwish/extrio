@@ -70,7 +70,14 @@
     "http": "HTTP",
     "browser": "Browser",
     "ai": "AI",
-    "health": "Proxy endpoints · Degraded {{degraded}} · Circuit open {{tripped}}"
+    "health": "Proxy endpoints · Degraded {{degraded}} · Circuit open {{tripped}}",
+    "gentle": "Gentle",
+    "standard": "Standard",
+    "fast": "Fast",
+    "custom": "Custom",
+    "interval": "≈ {{seconds}}s/request",
+    "effective": "Host cap · {{maxConcurrency}} concurrent · {{requestsPerSecond}} req/s",
+    "adaptive": "The strictest source and platform limits apply per host. Jitter is automatic. AIMD slows requests on high latency or congestion."
   },
   "mcp": {
     "title": "MCP & agent setup",
@@ -225,7 +232,7 @@
   "tabs": {
     "diagnostics": "Diagnostics",
     "access": "Access profiles",
-    "tokens": "Tokens",
+    "tokens": "Agent tokens",
     "models": "Models",
     "modelReadOnly": "Only administrators can edit model configuration"
   },

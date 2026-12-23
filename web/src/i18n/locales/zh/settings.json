@@ -70,7 +70,14 @@
     "http": "HTTP",
     "browser": "浏览器",
     "ai": "AI",
-    "health": "代理节点 · 降级 {{degraded}} · 熔断冷却 {{tripped}}"
+    "health": "代理节点 · 降级 {{degraded}} · 熔断冷却 {{tripped}}",
+    "gentle": "温和",
+    "standard": "标准",
+    "fast": "高速",
+    "custom": "自定义",
+    "interval": "≈ {{seconds}}s/请求",
+    "effective": "Host 生效上限 · 并发 {{maxConcurrency}} · {{requestsPerSecond}} req/s",
+    "adaptive": "同 Host 各来源与平台逐项取最严值。自动加入随机抖动，慢响应或拥塞时自适应降速（AIMD）。"
   },
   "mcp": {
     "title": "MCP 接入与 Agent 自接入",

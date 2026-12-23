@@ -64,8 +64,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Administrator or engineer session. Resume recorded pauses or previously triggered legacy schedules. Skip unverified authentication failures and unavailable or stale profile bindings. */
+        /** @description Administrator or engineer session. Resume only explicit manual pauses. Never resume failure or authentication breakers. Skip unverified authentication failures and unavailable or stale profile bindings. */
         post: operations["resumeSiteSchedules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sites/{host}/schedule-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator or engineer session. Update selected active sources on the normalized host, preserving enabled state and pause reasons. Conflicts do not block other items. */
+        post: operations["updateSiteSchedulePolicy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1209,6 +1226,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/overview/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Browser session. Workspace counts and rolling UTC windows over all persisted runs. Only the attention list is limited. */
+        get: operations["getOverviewSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/overview": {
         parameters: {
             query?: never;
@@ -1570,6 +1604,62 @@ export interface components {
             createdAt: string;
             updatedAt: string;
         };
+        /** @enum {unknown} */
+        PauseReason: "manual" | "consecutive_failures" | "auth_expired" | null;
+        ScheduleSummary: {
+            revision: number;
+            enabled: boolean;
+            cronExpression: string;
+            timezone: string;
+            /** Format: date-time */
+            nextRunAt: string | null;
+            pauseReason: components["schemas"]["PauseReason"];
+            /** Format: date-time */
+            lastSkippedAt: string | null;
+            /** @description Sanitized dispatch blocker code. */
+            lastSkipReason: string | null;
+            /** @description Enabled and more than ten minutes past nextRunAt. */
+            overdue: boolean;
+        };
+        /** @description Static host ceiling across active sources and platform defaults. Runtime backoff and per-egress caps can further reduce throughput. */
+        EffectiveRateLimit: {
+            maxConcurrency: number;
+            requestsPerSecond: number;
+        };
+        SiteSchedulePolicy: {
+            /** @description Unique collector IDs in stagger order. expectedRevision is the schedule revision. */
+            items: {
+                collectorId: string;
+                expectedRevision: number;
+            }[];
+            /** @description Valid five-field cron. */
+            cronExpression: string;
+            /**
+             * @default Asia/Shanghai
+             * @constant
+             */
+            timezone: "Asia/Shanghai";
+            /**
+             * @description Positive values require a fixed minute and no hour rollover. Offset is floor(zero-based index * (staggerMinutes + 1) / item count). Conflicts retain their slots.
+             * @default 0
+             */
+            staggerMinutes: number;
+            /**
+             * @default true
+             * @constant
+             */
+            preserveEnabled: true;
+        };
+        SiteScheduleResult: {
+            host: string;
+            updatedCount: number;
+            conflicts: {
+                collectorId: string;
+                expectedRevision: number;
+                /** @description Null for missing or out-of-scope sources. */
+                actualRevision: number | null;
+            }[];
+        };
         SiteList: {
             items: components["schemas"]["Site"][];
             pagination: components["schemas"]["NumberedPagination"];
@@ -1583,8 +1673,21 @@ export interface components {
              */
             health: "healthy" | "degraded" | "failing" | "idle";
             collectorCount: number;
+            effectiveRateLimit: components["schemas"]["EffectiveRateLimit"];
+            scheduleSummary: {
+                /** @description Common cron or mixed. */
+                cronExpression: string | null;
+                /** @description Common timezone or mixed. */
+                timezone: string | null;
+                /**
+                 * Format: date-time
+                 * @description Earliest enabled due time.
+                 */
+                nextRunAt: string | null;
+                overdueCount: number;
+            };
             activeScheduleCount: number;
-            /** @description Disabled schedules with a recorded pause or legacy evidence of a prior trigger. */
+            /** @description Disabled schedules with a recorded pause reason including automatic breakers. */
             pausedScheduleCount: number;
             authenticatedCollectorCount: number;
             rateLimitOverrideCount: number;
@@ -1606,6 +1709,7 @@ export interface components {
             host: string;
             resumedCount: number;
             skippedAuthExpiredCount: number;
+            skippedFailurePausedCount: number;
         };
         SiteNetworkInput: {
             egressPolicy?: components["schemas"]["EgressPolicy"];
@@ -2676,6 +2780,7 @@ export interface components {
             after: components["schemas"]["CollectionField"] | null;
         };
         Collector: {
+            scheduleSummary?: components["schemas"]["ScheduleSummary"];
             deliverySummary?: {
                 targets: number;
                 enabled: number;
@@ -2718,6 +2823,7 @@ export interface components {
             updatedAt: string;
         };
         CollectorDetail: components["schemas"]["Collector"] & {
+            effectiveRateLimit?: components["schemas"]["EffectiveRateLimit"];
             egressPolicy?: components["schemas"]["EgressPolicy"];
             rateLimitOverride?: components["schemas"]["RateLimitOverride"];
             activeRule?: Record<string, never>;
@@ -2940,7 +3046,14 @@ export interface components {
             timezone: "Asia/Shanghai";
             /** @constant */
             overlapPolicy: "forbid";
+            pauseReason?: components["schemas"]["PauseReason"];
             /** Format: date-time */
+            lastSkippedAt?: string | null;
+            lastSkipReason?: string | null;
+            /**
+             * Format: date-time
+             * @description Scheduled instant of the most recent successful dispatch.
+             */
             lastTriggeredAt: string | null;
             /** Format: date-time */
             nextRunAt: string | null;
@@ -3192,6 +3305,52 @@ export interface components {
             recoveryAction: string;
             items: components["schemas"]["HarvestResult"][];
         } & unknown;
+        OverviewSummary: {
+            /** Format: date-time */
+            generatedAt: string;
+            /** @description All non-deleted sources including archived. */
+            collectorCount: number;
+            activeCollectorCount: number;
+            activeScheduleCount: number;
+            /** @description Includes both automatic breakers and manual pauses of active sources. */
+            pausedScheduleCount: number;
+            /** @description Subset paused for authentication or consecutive failures. */
+            trippedScheduleCount: number;
+            overdueScheduleCount: number;
+            runs24h: components["schemas"]["RunWindow"];
+            runs7d: components["schemas"]["RunWindow"];
+            totalAttentionCount: number;
+            /** @description Active sources ordered by highest priority reason then most recent update. One entry per source. */
+            attention: {
+                collectorId: string;
+                name: string;
+                host: string;
+                /** @enum {unknown} */
+                reason: "auth_expired" | "consecutive_failures" | "delivery_failed" | "overdue" | "run_failed" | "partial" | "needs_review";
+                deliveryFailureCount: number;
+                latestRunStatus: string | null;
+                pauseReason: components["schemas"]["PauseReason"];
+                overdue: boolean;
+            }[];
+        };
+        RunWindow: {
+            /** @description Includes in-flight runs. */
+            total: number;
+            successful: number;
+            partial: number;
+            /** @description Includes cancellation, timeout and expired authentication. */
+            failed: number;
+            trend: {
+                /** Format: date-time */
+                start: string;
+                /** Format: date-time */
+                end: string;
+                total: number;
+                successful: number;
+                partial: number;
+                failed: number;
+            }[];
+        };
         OverviewBucket: {
             key: string;
             /** Format: date */
@@ -4201,6 +4360,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SiteResumeResult"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateSiteSchedulePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                host: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SiteSchedulePolicy"];
+            };
+        };
+        responses: {
+            /** @description Applied updates and skipped revisions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteScheduleResult"];
                 };
             };
             default: components["responses"]["PlatformError"];
@@ -6609,6 +6795,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AiRunDetail"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getOverviewSummary: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Snapshot with 24 hourly and seven daily buckets, oldest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewSummary"];
                 };
             };
             default: components["responses"]["PlatformError"];

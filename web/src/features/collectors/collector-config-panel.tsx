@@ -1,4 +1,5 @@
-import { boundProfile, SourceNetwork, validRates } from './source-network'
+import { FrequencyFields, cronForDraft, scheduleDraft, scheduleLabel } from './frequency'
+import { boundProfile, EffectiveRate, SourceNetwork, validRates } from './source-network'
 import type { TFunction } from 'i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { CalendarRange, CalendarClock, Copy, ExternalLink, Globe2, Layers3, LockKeyhole, LoaderCircle, Pencil, RefreshCw, Save, WandSparkles } from 'lucide-react'
@@ -112,7 +113,7 @@ export function CollectorConfiguration({
         {['administrator', 'engineer'].includes(user.role) && <p className="my-2 text-sm">{t('settings:network.source')} · {t('settings:network.' + (collector.egressPolicy?.mode ?? 'direct'))} · {t('settings:network.summary', {
           concurrency: collector.rateLimitOverride?.maxConcurrency ?? t('settings:network.inherit'),
           rps: collector.rateLimitOverride?.requestsPerSecond ?? t('settings:network.inherit'),
-        })}</p>}
+        })}<EffectiveRate limit={collector.effectiveRateLimit} /></p>}
         <details className="source-contract-details"><summary><LockKeyhole size={14} />{t('config.definition.dataContract')}</summary><code>{collector.collectionVersion}</code></details>
       </article>
     </section>
@@ -200,54 +201,6 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
   </Dialog>
 }
 
-type SchedulePreset = 'every_6h' | 'daily' | 'weekdays' | 'weekly' | 'custom'
-
-type ScheduleDraft = {
-  enabled: boolean
-  preset: SchedulePreset
-  time: string
-  weekday: string
-  customCron: string
-}
-
-function scheduleDraft(schedule: CollectorSchedule): ScheduleDraft {
-  const parts = schedule.cronExpression.trim().split(/\s+/)
-  const time = parts.length === 5 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])
-    ? `${parts[1].padStart(2, '0')}:${parts[0].padStart(2, '0')}`
-    : '08:00'
-  const preset: SchedulePreset = schedule.cronExpression === '0 */6 * * *'
-    ? 'every_6h'
-    : parts[4] === '1-5'
-      ? 'weekdays'
-      : /^\d$/.test(parts[4] ?? '')
-        ? 'weekly'
-        : parts[2] === '*' && parts[3] === '*' && parts[4] === '*'
-          ? 'daily'
-          : 'custom'
-  return { enabled: schedule.enabled, preset, time, weekday: /^\d$/.test(parts[4] ?? '') ? parts[4] : '1', customCron: schedule.cronExpression }
-}
-
-function cronForDraft(draft: ScheduleDraft) {
-  if (draft.preset === 'every_6h') return '0 */6 * * *'
-  if (draft.preset === 'custom') return draft.customCron.trim()
-  const [hour = '8', minute = '0'] = draft.time.split(':')
-  const day = draft.preset === 'weekdays' ? '1-5' : draft.preset === 'weekly' ? draft.weekday : '*'
-  return `${Number(minute)} ${Number(hour)} * * ${day}`
-}
-
-export function scheduleLabel(cron: string, t: Translator) {
-  const parts = cron.trim().split(/\s+/)
-  if (cron === '0 */6 * * *') return t('schedule.every6h')
-  if (parts.length === 5 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
-    const time = `${parts[1].padStart(2, '0')}:${parts[0].padStart(2, '0')}`
-    if (parts[4] === '*') return t('schedule.dailyAt', { time })
-    if (parts[4] === '1-5') return t('schedule.weekdaysAt', { time })
-    const weekday = [0, 1, 2, 3, 4, 5, 6].map((day) => t(`schedule.weekday.${day}`))[Number(parts[4])]
-    if (weekday) return t('schedule.weekdayAt', { weekday, time })
-  }
-  return t('schedule.customCron', { cron })
-}
-
 function scheduleTime(value: string | null, t: Translator) {
   if (!value) return t('schedule.pendingCalculation')
   return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }).format(new Date(value))
@@ -261,13 +214,14 @@ export function SchedulePanel({ schedule, disabled, pending, onSave }: {
 }) {
   const { t } = useTranslation('collectorDetail')
   const initial = scheduleDraft(schedule)
-  const [draft, setDraft] = useState<ScheduleDraft>(initial)
+  const [draft, setDraft] = useState(initial)
   const [open, setOpen] = useState(false)
-  const cronExpression = cronForDraft(draft)
-  const input: CollectorScheduleInput = { enabled: draft.enabled, cronExpression, timezone: 'Asia/Shanghai', overlapPolicy: 'forbid' }
+  const cronExpression = !draft.enabled || cronForDraft(draft) === cronForDraft(initial)
+    ? schedule.cronExpression : cronForDraft(draft)
+  const input: CollectorScheduleInput = { enabled: draft.enabled, cronExpression, timezone: schedule.timezone, overlapPolicy: schedule.overlapPolicy }
   const current: CollectorScheduleInput = { enabled: schedule.enabled, cronExpression: schedule.cronExpression, timezone: schedule.timezone, overlapPolicy: schedule.overlapPolicy }
   const changed = JSON.stringify(input) !== JSON.stringify(current)
-  const valid = cronExpression.trim().split(/\s+/).length === 5
+  const valid = (!draft.enabled || draft.preset === 'custom' || draft.preset === 'every_6h' || !!draft.time) && cronExpression.trim().split(/\s+/).length === 5
 
   function setDialogOpen(next: boolean) {
     if (next) setDraft(scheduleDraft(schedule))
@@ -286,11 +240,8 @@ export function SchedulePanel({ schedule, disabled, pending, onSave }: {
       <Dialog open={open} onOpenChange={setDialogOpen}><DialogTrigger asChild><Button variant="outline" size="sm" disabled={disabled}><Pencil />{t('schedule.configure')}</Button></DialogTrigger><DialogContent className="schedule-dialog"><DialogHeader><DialogTitle>{t('schedule.dialogTitle')}</DialogTitle><DialogDescription>{t('schedule.dialogDescription')}</DialogDescription></DialogHeader>
         <div className="schedule-controls">
           <label className="schedule-enabled"><Checkbox checked={draft.enabled} onCheckedChange={(checked) => setDraft((currentDraft) => ({ ...currentDraft, enabled: checked === true }))} /><span><strong>{t('schedule.enableAuto')}</strong><small>{t('schedule.enableAutoHint')}</small></span></label>
-          <label><span>{t('schedule.frequency')}</span><Select value={draft.preset} onValueChange={(value) => setDraft((currentDraft) => ({ ...currentDraft, preset: value as SchedulePreset }))} disabled={!draft.enabled}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="every_6h">{t('schedule.every6h')}</SelectItem><SelectItem value="daily">{t('schedule.daily')}</SelectItem><SelectItem value="weekdays">{t('schedule.weekdays')}</SelectItem><SelectItem value="weekly">{t('schedule.weekly')}</SelectItem><SelectItem value="custom">{t('schedule.custom')}</SelectItem></SelectContent></Select></label>
-          {draft.preset !== 'every_6h' && draft.preset !== 'custom' && <label><span>{t('schedule.time')}</span><Input type="time" value={draft.time} onChange={(event) => setDraft((currentDraft) => ({ ...currentDraft, time: event.target.value }))} disabled={!draft.enabled} /></label>}
-          {draft.preset === 'weekly' && <label><span>{t('schedule.weekdayLabel')}</span><Select value={draft.weekday} onValueChange={(value) => setDraft((currentDraft) => ({ ...currentDraft, weekday: value }))} disabled={!draft.enabled}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">{t('schedule.weekday.1')}</SelectItem><SelectItem value="2">{t('schedule.weekday.2')}</SelectItem><SelectItem value="3">{t('schedule.weekday.3')}</SelectItem><SelectItem value="4">{t('schedule.weekday.4')}</SelectItem><SelectItem value="5">{t('schedule.weekday.5')}</SelectItem><SelectItem value="6">{t('schedule.weekday.6')}</SelectItem><SelectItem value="0">{t('schedule.weekday.0')}</SelectItem></SelectContent></Select></label>}
-          {draft.preset === 'custom' && <label className="schedule-custom-cron"><span>{t('schedule.cronExpression')}</span><Input className="selector-input" value={draft.customCron} onChange={(event) => setDraft((currentDraft) => ({ ...currentDraft, customCron: event.target.value }))} placeholder="0 8 * * *" disabled={!draft.enabled} /><small>{t('schedule.cronFormatHint')}</small></label>}
-          <div className="schedule-guardrails"><span><small>{t('schedule.timezone')}</small><strong>{t('schedule.timezoneValue')}</strong></span><span><small>{t('schedule.conflict')}</small><strong>{t('schedule.skipConflict')}</strong></span><span><small>{t('schedule.actualCron')}</small><code>{cronExpression}</code></span></div>
+          <FrequencyFields draft={draft} setDraft={setDraft} />
+          <div className="schedule-guardrails"><span><small>{t('schedule.timezone')}</small><strong>{schedule.timezone}</strong></span><span><small>{t('schedule.conflict')}</small><strong>{t('schedule.skipConflict')}</strong></span><span><small>{t('schedule.actualCron')}</small><code>{cronExpression}</code></span></div>
         </div>
         <DialogFooter><DialogClose asChild><Button variant="ghost">{t('common:action.cancel')}</Button></DialogClose><Button onClick={submit} disabled={disabled || !changed || !valid}>{pending ? <LoaderCircle className="animate-spin" /> : <Save />}{pending ? t('schedule.saving') : t('schedule.save')}</Button></DialogFooter>
       </DialogContent></Dialog>

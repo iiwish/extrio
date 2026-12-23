@@ -1,3 +1,4 @@
+import { ScheduleFacts } from './schedule-facts'
 import { Governance, SourceTabs } from './governance'
 import { IntakeBatches } from './intake-batches'
 import { useRef, useState } from 'react'
@@ -175,7 +176,7 @@ function CollectorRow({ collector, latestRun }: { collector: CollectorDetail; la
   const action = actionFor(collector, latestRun, t)
   const ActionIcon = action.icon
   return <div className="collector-row-shell"><Link className="object-row collector-list-grid collector-list-row" to={workspaceLink(`/collectors/${collector.id}`)}>
-    <span className="object-primary"><span className="source-icon"><Globe2 /></span><span><strong>{collectorDisplayName(collector.name)}</strong><small>{sourceLocationLabel(collector.sourceUrl, collector.sourceHost)}</small></span></span>
+    <span className="object-primary"><span className="source-icon"><Globe2 /></span><span><strong>{collectorDisplayName(collector.name)}</strong><small>{sourceLocationLabel(collector.sourceUrl, collector.sourceHost)}</small>{collector.scheduleSummary && <ScheduleFacts summary={collector.scheduleSummary} />}</span></span>
     <span className="collector-list-collection"><strong>{collector.collectionName}</strong><small>{collector.collectionVersion}</small>
       {collector.deliverySummary && <small className={collector.deliverySummary.failures ? 'text-destructive' : ''}>{t(collector.deliverySummary.failures ? 'home:attention.deliveryFailed' : 'home:attention.deliveryEnabled', { ...collector.deliverySummary })}</small>}</span>
     <span className="collector-list-fact" title={collector.activeRuleVersion ?? t('list.rule.notPublished')}>{collector.lifecycle === 'archived' ? <ArchivedBadge /> : <StatusBadge status={collector.status} />}<small>{collector.collectionPolicy ? t('list.rule.policyVersion', { version: collector.collectionPolicy.version }) : t('list.rule.noPolicy')}</small></span>
