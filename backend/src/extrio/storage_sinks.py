@@ -6,6 +6,7 @@ import hmac
 import os
 import re
 import shutil
+import ssl
 import stat
 import tempfile
 import time
@@ -207,7 +208,16 @@ def mysql(table, config, path):
     if path is not None:
         targets.identifier(table)
     mode = config["ssl_mode"]
-    tls = {"ssl_verify_identity": True} if mode == "require" else {"ssl_disabled": mode == "disable"}
+    if mode == "require":
+        # PyMySQL 1.2.4 clears check_hostname with ssl_verify_identity alone and no explicit CA.
+        tls = {"ssl": ssl.create_default_context()}
+    elif mode == "prefer":
+        # Driver's opportunistic TLS permits plaintext if the server lacks TLS support.
+        tls = {"ssl_disabled": False}
+    elif mode == "disable":
+        tls = {"ssl_disabled": True}
+    else:
+        raise targets.TargetConfigurationError("invalid MySQL TLS mode")
     with redact_driver_errors(), pymysql.connect(
         host=config["host"], port=config["port"], user=config["user"], password=config["password"].encode(),
         database=config["database"], charset="utf8mb4", connect_timeout=5, read_timeout=5, write_timeout=5,
@@ -244,7 +254,7 @@ def database_export(row, cipher, *, sink=None, path=None):
     targets.validate_binding(row, sink["type"] if sink else row["kind"] + "_sink")
     if not row["password_encrypted"]:
         # An empty password can trigger libpq's ambient password sources.
-        raise ValueError("Missing database credential")
+        raise targets.TargetConfigurationError("delivery target password missing")
     table = targets.identifier(sink["tableName"]) if sink else None
     config = dict(host=row["host"], port=row["port"], user=row["username"], password=cipher.decrypt(row["password_encrypted"]))
     if row["kind"] == "mysql":

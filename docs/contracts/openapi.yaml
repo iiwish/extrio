@@ -2430,7 +2430,7 @@ paths:
       operationId: updateDeliveryTarget
       x-step-up: always
       summary: Update a database as a recently authenticated administrator.
-      description: Changing host, port, databaseName, username or kind requires a replacement password or an explicit null or empty password.
+      description: Changing host, port, databaseName, username, kind or sslMode requires a replacement password or an explicit null or empty password.
       requestBody:
         required: true
         content:
@@ -6756,8 +6756,12 @@ components:
           type: [string, 'null']
           writeOnly: true
           maxLength: 4096
-          description: Omit to retain on update. Empty or null clears the credential and prevents connections until replaced.
-        sslMode: {type: string, enum: [require, prefer, disable], default: require}
+          description: Omit to retain only when host, port, databaseName, username, kind and sslMode are unchanged. Empty or null clears the credential and prevents connections until replaced.
+        sslMode:
+          type: string
+          enum: [require, prefer, disable]
+          default: require
+          description: For MySQL, require verifies the certificate chain and hostname, prefer attempts TLS without identity verification and permits plaintext fallback, and disable uses plaintext. PostgreSQL uses libpq sslmode semantics.
         enabled: {type: boolean, default: true}
     DeliveryTargetInput:
       allOf:

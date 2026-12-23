@@ -202,8 +202,9 @@ class WebhookDispatcher:
             return self._dead_letter(delivery, error=f"exceeded {MAX_DELIVERY_ATTEMPTS} delivery attempts")
 
         if sink["type"] != "webhook":
+            from extrio.delivery_targets import TargetConfigurationError
             from extrio.snapshots import ExportTooLarge
-            from extrio.storage_sinks import InvalidRun, deliver
+            from extrio.storage_sinks import DatabaseUnavailable, IncompatibleTable, InvalidRun, deliver
 
             try:
                 deliver(self.store, sink, delivery["itemEventId"], test=is_test_delivery(delivery), cipher=self.cipher)
@@ -211,6 +212,12 @@ class WebhookDispatcher:
             except httpx.HTTPStatusError as exc:
                 status_code = exc.response.status_code
                 error = f"unexpected response status {status_code}"
+            except TargetConfigurationError as exc:
+                return self._dead_letter(delivery, error=str(exc), record_attempt=True)
+            except IncompatibleTable:
+                return self._dead_letter(delivery, error="incompatible database table keys", record_attempt=True)
+            except DatabaseUnavailable:
+                status_code, error = None, "database connection or query failed"
             except (InvalidRun, ExportTooLarge) as exc:
                 return self._dead_letter(delivery, error=type(exc).__name__, record_attempt=True)
         else:

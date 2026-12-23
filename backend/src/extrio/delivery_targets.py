@@ -12,7 +12,11 @@ from extrio.credentials import validate_stored_credentials
 from extrio.store import utc_now
 
 IDENTIFIER = r"^[A-Za-z_][A-Za-z0-9_]{0,62}$"
-CONNECTION_FIELDS = ("host", "port", "databaseName", "username", "kind")
+CONNECTION_FIELDS = ("host", "port", "databaseName", "username", "kind", "sslMode")
+
+
+class TargetConfigurationError(ValueError):
+    """Permanent binding failure. Use only fixed public messages, never target or driver data."""
 
 
 class Target(BaseModel):
@@ -69,10 +73,14 @@ def load(store, target_id, *, lock=False):
 
 
 def validate_binding(row, sink_type):
-    if not row or not row["enabled"] or sink_type != row["kind"] + "_sink":
-        raise ValueError("Delivery target unavailable")
+    if not row:
+        raise TargetConfigurationError("delivery target missing")
+    if not row["enabled"]:
+        raise TargetConfigurationError("delivery target disabled")
+    if sink_type != row["kind"] + "_sink":
+        raise TargetConfigurationError("delivery target engine does not match sink")
     if not allowed_host(row["kind"], row["host"], row["port"]):
-        raise ValueError("Delivery target not allowed")
+        raise TargetConfigurationError("delivery target host or port not allowed")
 
 
 def audit(db, actor, action, target_id, **details):

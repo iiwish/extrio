@@ -1,11 +1,13 @@
 import json
 import os
+import ssl
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import unquote, urlsplit
 
 import psycopg
+import pymysql
 import pytest
 from test_agent_tokens import admin as admin
 from test_agent_tokens import create
@@ -94,6 +96,26 @@ def test_encryption_crud_and_password_binding(admin, tmp_path, caplog):
     assert SECRET not in public and token not in public
 
 
+@pytest.mark.parametrize("kind", ["mysql", "postgres"])
+def test_ssl_mode_change_requires_explicit_password(admin, kind):
+    target = register(admin, kind=kind)
+    url = ROOT + "/" + target["id"]
+    token = delivery_targets.load(app.store, target["id"])["password_encrypted"]
+    assert admin.patch(url, json={"sslMode": "require"}).status_code == 200
+    for mode in ("disable", "prefer"):
+        rejected = admin.patch(url, json={"sslMode": mode})
+        assert rejected.status_code == 422 and rejected.json()["pointer"] == "/password"
+    row = delivery_targets.load(app.store, target["id"])
+    assert row["ssl_mode"] == "require" and row["password_encrypted"] == token
+    cleared = admin.patch(url, json={"sslMode": "disable", "password": None})
+    assert cleared.status_code == 200 and not cleared.json()["hasPassword"]
+    assert delivery_targets.load(app.store, target["id"])["password_encrypted"] is None
+    assert admin.patch(url, json={"sslMode": "require"}).status_code == 422
+    restored = admin.patch(url, json={"sslMode": "require", "password": "replacement"})
+    assert restored.status_code == 200 and restored.json()["hasPassword"]
+    assert app.credential_cipher.decrypt(delivery_targets.load(app.store, target["id"])["password_encrypted"]) == "replacement"
+
+
 def test_roles_step_up_and_engineer_binding(admin):
     target = register(admin)
     _, path = source_and_path()
@@ -172,6 +194,19 @@ def test_target_and_sink_validation_reference_count(admin, mysql):
     mysql[0].assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["require", "prefer", "disable"])
+def test_mysql_driver_tls_modes(mysql, mode):
+    config = storage_sinks.mysql_config(f"mysql://writer:fixture@db.test/reports?sslmode={mode}")
+    storage_sinks.mysql(None, config, None)
+    # Check the context PyMySQL actually uses, without opening a network socket.
+    conn = pymysql.Connection(**mysql[0].call_args.kwargs, defer_connect=True)
+    assert conn.ssl is (mode != "disable")
+    assert conn._ssl_required is (mode == "require")
+    if mode == "require":
+        assert conn.ctx.check_hostname is True
+        assert conn.ctx.verify_mode == ssl.CERT_REQUIRED
+
+
 def test_mysql_probe_redaction_allowlist_and_race(admin, mysql, monkeypatch, caplog):
     connect, _, cursor = mysql
     target = register(admin)
@@ -181,7 +216,7 @@ def test_mysql_probe_redaction_allowlist_and_race(admin, mysql, monkeypatch, cap
     cursor.execute.assert_called_once_with("SELECT 1")
     options = connect.call_args.kwargs
     assert options["connect_timeout"] == options["read_timeout"] == options["write_timeout"] == 5
-    assert options["password"] == SECRET.encode() and options["ssl_verify_identity"] and not options["local_infile"]
+    assert options["password"] == SECRET.encode() and options["ssl"].check_hostname and not options["local_infile"]
     record = admin.get(ROOT).json()["items"][0]
     assert record["lastTestOk"] and record["lastTestedAt"] == result["testedAt"]
     connect.side_effect = RuntimeError(f"mysql://writer:{SECRET}@db.test/reports")
@@ -243,6 +278,45 @@ def test_mysql_bound_run_upserts_and_runtime_guards(admin, mysql, monkeypatch, c
     assert SECRET not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("disabled", "delivery target disabled"),
+        ("blocked", "delivery target host or port not allowed"),
+        ("cleared", "delivery target password missing"),
+        ("keys", "incompatible database table keys"),
+    ],
+)
+def test_permanent_target_failure_dead_letters_once(admin, mysql, monkeypatch, caplog, failure, expected):
+    connect, db, cursor = mysql
+    target = register(admin)
+    source, path = source_and_path()
+    sink = post(admin, path, type="mysql_sink", deliveryTargetId=target["id"], tableName="Notices").json()
+    if failure == "keys":
+        item = output_item("item_1", source["id"], "run_old", "2026-09-01 10:00", "key")
+        seed_items(app.store, source["id"], "run_old", [item])
+        app.store.enqueue_delivery(collector_id=source["id"], sink_id=sink["id"], item_event_id="run:run_old")
+        cursor.fetchall.return_value = [("PRIMARY", "_item_id", None)]
+    else:
+        assert post(admin, path + "/" + sink["id"] + "/test").status_code == 202
+        if failure == "blocked":
+            monkeypatch.setenv("EXTRIO_MYSQL_SINK_HOSTS", "")
+        else:
+            patch = {"enabled": False} if failure == "disabled" else {"password": None}
+            assert admin.patch(ROOT + "/" + target["id"], json=patch).status_code == 200
+
+    (event,) = app.store.claim_due_deliveries(1)
+    assert WebhookDispatcher(app.store, app.credential_cipher).process(event) == "dead_lettered"
+    view = app.store.get_delivery(event["id"])
+    assert view["status"] == "dead_lettered" and view["nextAttemptAt"] is None and view["lastError"] == expected
+    (attempt,) = app.store.list_delivery_attempts(event["id"])
+    assert attempt["attemptNo"] == 1 and attempt["error"] == expected
+    assert app.store.claim_due_deliveries(1, now=datetime.now(UTC) + timedelta(days=1)) == []
+    assert "Delivery dispatch crashed" not in caplog.text and SECRET not in caplog.text
+    assert connect.call_count == (1 if failure == "keys" else 0)
+    db.commit.assert_not_called()
+
+
 def test_inline_mysql_credential_and_dispatch_errors(admin, mysql, caplog):
     connect, _, _ = mysql
     source, path = source_and_path()
@@ -256,9 +330,18 @@ def test_inline_mysql_credential_and_dispatch_errors(admin, mysql, caplog):
     assert "fixture-private" not in str(failure.value)
     assert post(admin, path + "/" + sink["id"] + "/test").status_code == 202
     (event,) = app.store.claim_due_deliveries(1)
-    assert WebhookDispatcher(app.store, app.credential_cipher).process(event) == "retry_scheduled"
+    dispatcher = WebhookDispatcher(app.store, app.credential_cipher)
+    before = datetime.now(UTC)
+    assert dispatcher.process(event) == "retry_scheduled"
+    view = app.store.get_delivery(event["id"])
+    assert view["status"] == "failed" and view["lastError"] == "database connection or query failed"
+    assert datetime.fromisoformat(view["nextAttemptAt"]) >= before + timedelta(seconds=60)
+    assert "Delivery dispatch crashed" not in caplog.text
     response = admin.get(f"/api/v1/collectors/{source['id']}/deliveries")
     assert "fixture-private" not in caplog.text + response.text + str(sink) + admin.get(path).text
+    connect.side_effect = None
+    (retry,) = app.store.claim_due_deliveries(1, now=datetime.now(UTC) + timedelta(minutes=2))
+    assert retry["id"] == event["id"] and dispatcher.process(retry) == "delivered"
 
 
 @pytest.mark.skipif(not os.getenv("EXTRIO_TEST_DATABASE_URL"), reason="requires disposable PostgreSQL")
