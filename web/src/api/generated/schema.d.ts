@@ -212,6 +212,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops-alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Administrator and engineer sessions only. Endpoint paths, queries and signing secrets are write-only. */
+        get: operations["listOpsAlerts"];
+        put?: never;
+        /** @description Administrator session only. The webhook receives eventType, resourceId and occurredAt. If configured, X-Extrio-Signature contains sha256= followed by the hexadecimal HMAC-SHA256 of the exact request body. */
+        post: operations["createOpsAlert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ops-alerts/{channelId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channelId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Administrator session only. Removes the channel and its pending alerts. */
+        delete: operations["deleteOpsAlert"];
+        options?: never;
+        head?: never;
+        /** @description Administrator session only. Omitted fields are retained. Use null to clear the signing secret. */
+        patch: operations["updateOpsAlert"];
+        trace?: never;
+    };
+    "/ops-alerts/{channelId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channelId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session only. Sends a synthetic test event even when disabled, without changing incident cooldowns. */
+        post: operations["testOpsAlert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/access-profiles/{profileId}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Administrator session confirmed within 15 minutes. One authenticated HTTPS GET without following redirects. Does not change profile or schedule state. Requires targetUrl when no verification URL is configured. */
+        post: operations["verifyAccessProfile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/data-freshness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Live sources grouped by requirement. Counts use succeeded and partially succeeded runs completed in the rolling 24-hour window under the current requirement. */
+        get: operations["getDataFreshness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/operational-diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Sanitized failures and current schedule health. Collection filters and restricted tokens limit pool health to routes visible through live sources. */
+        get: operations["getOperationalDiagnostics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/access-profiles": {
         parameters: {
             query?: never;
@@ -1778,6 +1888,99 @@ export interface components {
         RotateAccessSecret: {
             secret: components["schemas"]["AccessSecret"];
         };
+        OpsAlertEvents: ("auth_expired" | "consecutive_failures" | "proxy_pool_tripped" | "schedule_overdue")[];
+        OpsAlertPatch: {
+            name?: string;
+            /**
+             * Format: uri
+             * @description Public HTTP or HTTPS endpoint.
+             */
+            url?: string;
+            secret?: string | null;
+            /** @default true */
+            enabled: boolean;
+            events?: components["schemas"]["OpsAlertEvents"];
+            /** @default 30 */
+            cooldownMinutes: number;
+        };
+        OpsAlertChannel: {
+            id: string;
+            name: string;
+            /** Format: uri */
+            urlOrigin: string;
+            hasSecret: boolean;
+            enabled: boolean;
+            events: components["schemas"]["OpsAlertEvents"];
+            cooldownMinutes: number;
+            /** Format: date-time */
+            lastSentAt: string | null;
+            lastError: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        OpsAlertTestResult: {
+            ok: boolean;
+            statusCode: number | null;
+            error: string | null;
+        };
+        AccessProfileVerification: {
+            /** @description True for a 2xx status. */
+            ok: boolean;
+            statusCode: number | null;
+            authSuspectedExpired: boolean;
+            /** @description HTTP(S) origin and path only. */
+            redirectLocation: string | null;
+            latencyMs: number;
+            summary: string;
+        };
+        DataFreshness: {
+            /** Format: date-time */
+            generatedAt: string;
+            pagination: components["schemas"]["NumberedPagination"];
+            items: {
+                collectionId: string;
+                collectionName: string | null;
+                collectorId: string;
+                collectorName: string;
+                sourceHost: string;
+                /** Format: date-time */
+                latestCollectedAt: string | null;
+                newItems24h: number;
+                acceptedCount24h: number;
+                scheduleEnabled: boolean;
+                /** Format: date-time */
+                nextRunAt: string | null;
+                /** @enum {unknown} */
+                pauseReason: "manual" | "consecutive_failures" | "auth_expired" | null;
+                overdue: boolean;
+                tripped: boolean;
+            }[];
+        };
+        OperationalDiagnostics: {
+            /** Format: date-time */
+            generatedAt: string;
+            windowHours: number;
+            /** @description Distinct live sources with a recent failure or partial run or a current overdue or tripped schedule. */
+            abnormalSourceCount: number;
+            trippedSourceCount: number;
+            overdueSourceCount: number;
+            proxyPoolHealth: {
+                healthy: number;
+                degraded: number;
+                tripped: number;
+                disabled: number;
+                empty: number;
+            };
+            failureClusters: {
+                reason: string;
+                failureCount: number;
+                affectedSourceCount: number;
+                /** Format: date-time */
+                latestFailedAt: string;
+            }[];
+        };
         AccessProfileInput: {
             secret?: components["schemas"]["AccessSecret"];
             name: string;
@@ -2448,7 +2651,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "ACCESS_PROFILE_NOT_FOUND" | "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "SITE_NOT_FOUND" | "NETWORK_CONFIG_INVALID" | "NETWORK_DATABASE_CAPACITY" | "PROXY_ADDRESS_BLOCKED" | "PROXY_AUTH_REQUIRED" | "PROXY_IN_USE" | "PROXY_NOT_FOUND" | "PROXY_UNAVAILABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "OPS_ALERT_NOT_FOUND" | "ACCESS_PROFILE_NOT_FOUND" | "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "SITE_NOT_FOUND" | "NETWORK_CONFIG_INVALID" | "NETWORK_DATABASE_CAPACITY" | "PROXY_ADDRESS_BLOCKED" | "PROXY_AUTH_REQUIRED" | "PROXY_IN_USE" | "PROXY_NOT_FOUND" | "PROXY_UNAVAILABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -4652,6 +4855,208 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NetworkSettings"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    listOpsAlerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Alert channels */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["OpsAlertChannel"][];
+                    };
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createOpsAlert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpsAlertPatch"] & Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Created channel */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsAlertChannel"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    deleteOpsAlert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateOpsAlert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpsAlertPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated channel */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsAlertChannel"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    testOpsAlert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channelId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Delivery result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsAlertTestResult"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    verifyAccessProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uri
+                     * @description Must match allowedOrigins and allowedPathPrefixes.
+                     */
+                    targetUrl: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Sanitized probe result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessProfileVerification"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getDataFreshness: {
+        parameters: {
+            query?: {
+                collectionId?: string;
+                /** @description Opt into numbered pagination and full-dataset filtering. Out-of-range pages clamp to the last page; empty results use page 1 of 1. Counts describe the lifecycle or collector scope before search/status filtering. Omit page for legacy reads. */
+                page?: components["parameters"]["NumberedPage"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped sources and freshness */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataFreshness"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    getOperationalDiagnostics: {
+        parameters: {
+            query?: {
+                collectionId?: string;
+                windowHours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Scoped diagnostics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationalDiagnostics"];
                 };
             };
             default: components["responses"]["PlatformError"];

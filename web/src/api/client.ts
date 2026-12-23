@@ -1,6 +1,7 @@
 import i18next from 'i18next'
 
 import type {
+  OpsAlertChannel, OpsAlertInput, OpsAlertPatch, OpsAlertTestResult, AccessProfileVerification,
   AccessProfile, AccessProfileInput, NetworkSettings, ProxyPool, ProxyEndpoint, ProxyPoolInput, ProxyEndpointInput,
   Proposal,
   ProposalList,
@@ -363,6 +364,14 @@ export const api = {
   testEndpoint: (id: string) => command<ProxyEndpoint>('/proxy-endpoints/' + encodeURIComponent(id) + '/test'),
   networkSettings: () => request<NetworkSettings>('/settings/network'),
   saveNetwork: (input: NetworkSettings) => command<NetworkSettings>('/settings/network', { method: 'PUT', body: JSON.stringify(input) }),
+  opsAlerts: () => request<{ items: OpsAlertChannel[] }>('/ops-alerts').then(result => result.items),
+  createOpsAlert: (input: OpsAlertInput) => command<OpsAlertChannel>('/ops-alerts', { body: JSON.stringify(input) }),
+  updateOpsAlert: (id: string, patch: OpsAlertPatch) =>
+    command<OpsAlertChannel>(`/ops-alerts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  deleteOpsAlert: (id: string) => command<void>(`/ops-alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testOpsAlert: (id: string) => command<OpsAlertTestResult>(`/ops-alerts/${encodeURIComponent(id)}/test`),
+  verifyAccessProfile: (id: string, targetUrl: string) =>
+    command<AccessProfileVerification>(`/access-profiles/${encodeURIComponent(id)}/verify`, { body: JSON.stringify({ targetUrl }) }),
   accessProfiles: () => request<{ items: AccessProfile[] }>('/access-profiles').then(result => result.items),
   saveProfile: (input: AccessProfileInput, id?: string) =>
     command<AccessProfile>(id ? '/access-profiles/' + encodeURIComponent(id) : '/access-profiles', {

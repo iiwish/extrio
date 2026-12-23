@@ -23,7 +23,7 @@ EXTRIO_API_BASE_URL = "http://127.0.0.1:8000"`
 const tools = [
   ['data', 'data:read', 'list_collections · get_collection_schema · dataset_summary · query_items · get_item'],
   ['SQL', 'analytics:query', 'query_analytics_sql'],
-  ['monitor', 'read:all', 'list_collectors · get_collector · get_run · get_run_evidence · list_ai_runs · list_deliveries'],
+  ['monitor', 'read:all', 'list_collectors · get_collector · get_run · get_run_evidence · list_ai_runs · list_deliveries · get_data_freshness · get_operational_diagnostics'],
   ['status', 'read:all / proposals:create', 'list_proposals · get_proposal'],
   ['propose', 'proposals:create', 'create_proposal'],
 ] as const

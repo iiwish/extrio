@@ -77,6 +77,12 @@ export type AiRun = Schemas['AiRun']
 export type AiRunDetail = Schemas['AiRunDetail']
 export type AiAttempt = Schemas['AiAttempt']
 export type ModelInvocation = Schemas['ModelInvocation']
+export type OpsAlertChannel = Schemas['OpsAlertChannel']
+// PATCH can omit fields with server defaults. Only creation requires name, URL and events.
+export type OpsAlertPatch = Partial<Schemas['OpsAlertPatch']>
+export type OpsAlertInput = OpsAlertPatch & Required<Pick<OpsAlertPatch, 'name' | 'url' | 'events'>>
+export type OpsAlertTestResult = Schemas['OpsAlertTestResult']
+export type AccessProfileVerification = Schemas['AccessProfileVerification']
 export type AccessProfile = Schemas['AccessProfile']
 export type AccessProfileInput = Schemas['AccessProfileInput']
 export type Collector = Schemas['Collector']

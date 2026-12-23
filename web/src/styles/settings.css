@@ -710,3 +710,15 @@
   background: var(--muted);
   color: var(--muted-foreground);
 }
+
+@media (max-width: 1132px) {
+  .settings-root .settings-tabs [data-slot="tabs-trigger"] { padding-inline: 7px; }
+}
+
+.ops-alert-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.ops-alert-meta { grid-column: 1 / -1; }

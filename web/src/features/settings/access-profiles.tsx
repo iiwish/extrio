@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/api/client'
-import type { AccessProfile, AccessProfileInput } from '@/api/types'
+import type { AccessProfile, AccessProfileInput, AccessProfileVerification } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -20,7 +20,13 @@ export function useProfiles() {
   })
 }
 
-type Action = { kind: 'create', profile?: undefined } | { kind: 'edit' | 'rotate' | 'disable', profile: AccessProfile }
+type Action = { kind: 'create', profile?: undefined } | { kind: 'edit' | 'rotate' | 'disable' | 'verify', profile: AccessProfile }
+const probeSummaries = new Map([
+  ['验证请求成功', 'access.probeOk'],
+  ['验证地址返回非成功状态', 'access.probeStatus'],
+  ['来源拒绝访问或要求重新登录', 'access.probeDenied'],
+  ['验证地址不可达或未通过网络安全检查', 'access.probeUnreachable'],
+])
 const types = ['bearer', 'basic', 'api_key_header', 'cookie_session'] as const
 
 function ProfileDialog({ action, close }: { action: Action, close: () => void }) {
@@ -30,6 +36,8 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
   const [type, setType] = useState<AccessProfile['authType']>(profile?.authType ?? 'bearer')
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [result, setResult] = useState<AccessProfileVerification>()
+  const summaryKey = result && probeSummaries.get(result.summary)
   const custom = type === 'api_key_header' || type === 'cookie_session'
 
   // Keep credential fields uncontrolled and out of the mutation cache, including on errors.
@@ -43,6 +51,12 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
     setBusy(true)
     setFailed(false)
     try {
+      if (kind === 'verify') {
+        setResult(undefined)
+        setResult(await api.verifyAccessProfile(profile.id, value('targetUrl').trim()))
+        setBusy(false)
+        return
+      }
       if (kind === 'disable') await api.disableProfile(profile.id)
       else {
         const secret = type === 'basic' ? { username: value('username'), password: value('secret') } : value('secret')
@@ -86,12 +100,22 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
             </details>
             <label><input type="checkbox" name="exposure" defaultChecked={profile?.modelExposure === 'redacted_samples'} /> {t('access.exposure')}</label>
           </>}
-          {kind !== 'disable' && <div key={type}>
+          {kind === 'verify' && <>
+            <p className="break-all text-xs text-muted-foreground">{profile.allowedOrigins.join(', ')} · {profile.allowedPathPrefixes.join(', ')}</p>
+            <label>{t('access.target')}<Input name="targetUrl" type="url" pattern="https://.+" required maxLength={2048} onChange={() => setResult(undefined)} /></label>
+            {result && <div role="status" className="grid gap-1 break-all rounded-md bg-muted p-3">
+              <strong>{t(result.ok ? 'access.success' : 'access.failure')} · HTTP {result.statusCode ?? '—'} · {result.latencyMs} ms</strong>
+              <span className={result.authSuspectedExpired ? 'text-destructive' : ''}>{t(result.authSuspectedExpired ? 'access.suspect' : 'access.unsuspected')}</span>
+              <span>{t('access.redirect')} · {result.redirectLocation ?? '—'}</span>
+              <p>{summaryKey ? t(summaryKey) : result.summary}</p>
+            </div>}
+          </>}
+          {kind !== 'verify' && kind !== 'disable' && <div key={type}>
             {type === 'basic' && <label>{t('access.username')}<Input type="password" name="username" autoComplete="new-password" required /></label>}
             <label>{t(type === 'cookie_session' ? 'access.cookie' : 'access.secret')}<Input type="password" autoComplete="new-password" name="secret" required /></label>
           </div>}
-          {failed && <p role="alert" className="text-destructive">{t('access.failed')}</p>}
-          <DialogFooter><Button type="button" variant="ghost" onClick={close}>{t('common:action.cancel')}</Button>
+          {failed && <p role="alert" className="text-destructive">{t(kind === 'verify' ? 'access.verifyFailed' : 'access.failed')}</p>}
+          <DialogFooter><Button type="button" variant="ghost" onClick={close}>{t(result ? 'access.close' : 'common:action.cancel')}</Button>
             <Button variant={kind === 'disable' ? 'destructive' : 'default'} type="submit">{t('access.' + kind)}</Button>
           </DialogFooter>
         </fieldset>
@@ -119,6 +143,9 @@ export function AccessProfiles() {
         <p className="truncate text-xs text-muted-foreground" title={profile.allowedOrigins.join(', ')}>{t('access.' + profile.authType)} · {profile.allowedOrigins.join(', ')}</p>
       </div>
       <span className="rounded bg-muted px-2 py-1 text-xs">{t('access.' + profile.secretState)}</span>
+      {manage && !profile.disabledAt && <Button variant="outline" size="sm" disabled={profile.secretState !== 'configured'}
+        title={profile.secretState !== 'configured' ? t('access.needsSecret') : undefined}
+        onClick={() => setAction({ kind: 'verify', profile })}>{t('access.verify')}</Button>}
       {manage && !profile.disabledAt && (['edit', 'rotate', 'disable'] as const).map(kind =>
         <Button key={kind} variant="outline" size="sm" onClick={() => setAction({ kind, profile })}>{t('access.' + kind)}</Button>)}
     </div>)}

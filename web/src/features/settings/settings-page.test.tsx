@@ -142,6 +142,7 @@ describe('agent tokens', () => {
     }])
     mount('/settings?tab=tokens', true)
     expect(await screen.findByText('签发人不可用')).toBeInTheDocument()
+    expect(screen.getByText(/get_data_freshness · get_operational_diagnostics/).parentElement).toHaveTextContent('read:all')
     expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled()
   })
 
@@ -240,10 +241,10 @@ describe('access profiles', () => {
     injectionSpec: { location: 'header', name: 'Authorization' }, modelExposure: 'deny',
   }
 
-  function open(role: import('@/api/types').UserRole) {
+  function open(role: import('@/api/types').UserRole, item = profile) {
     vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
       user: { id: 'u', username: 'u', displayName: 'User', role } })
-    vi.spyOn(api, 'accessProfiles').mockResolvedValue([profile])
+    vi.spyOn(api, 'accessProfiles').mockResolvedValue([item])
     mount('/settings?tab=access', true)
     return userEvent.setup()
   }
@@ -253,6 +254,30 @@ describe('access profiles', () => {
     expect(await screen.findByText('认证过期')).toBeVisible()
     expect(screen.queryByRole('button', { name: '新建访问配置' })).toBeNull()
     expect(screen.queryByRole('button', { name: '轮换凭据' })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.access.verify })).toBeNull()
+  })
+
+  it.each([true, false])('verifies a configured profile and shows sanitized results (ok=%s)', async ok => {
+    const user = open('administrator', { ...profile, secretState: 'configured', credentialConfigured: true })
+    const fetchProbe = vi.fn().mockResolvedValue(Response.json({
+      ok, statusCode: ok ? 200 : 302, authSuspectedExpired: !ok, latencyMs: 86,
+      redirectLocation: ok ? null : 'https://example.org/login', summary: 'Sanitized summary', body: 'private-body',
+    }))
+    vi.stubGlobal('fetch', fetchProbe)
+    await user.click(await screen.findByRole('button', { name: zh.access.verify }))
+    const dialog = within(screen.getByRole('dialog'))
+    const targetUrl = 'https://example.org/data'
+    await user.type(dialog.getByLabelText(zh.access.target), targetUrl)
+    await user.click(dialog.getByRole('button', { name: zh.access.verify }))
+    const result = await dialog.findByRole('status')
+    expect(fetchProbe).toHaveBeenCalledWith('/api/v1/access-profiles/access_demo/verify',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ targetUrl }) }))
+    expect(result).toHaveTextContent(ok ? 'HTTP 200' : 'HTTP 302')
+    expect(result).toHaveTextContent('86 ms')
+    expect(result).toHaveTextContent(ok ? zh.access.unsuspected : zh.access.suspect)
+    if (!ok) expect(result).toHaveTextContent('https://example.org/login')
+    expect(result).toHaveTextContent('Sanitized summary')
+    expect(result).not.toHaveTextContent('private-body')
   })
 
   it('prevents viewer reads and falls back to diagnostics', async () => {
@@ -294,4 +319,91 @@ it('keeps MCP setup translations and executable instructions aligned', () => {
       expect(body).toContain(term)
     }
   }
+})
+
+describe('operational alerts', () => {
+  const channel: import('@/api/types').OpsAlertChannel = {
+    id: 'ch', name: 'Ops', urlOrigin: 'https://example.org', hasSecret: true, enabled: false,
+    events: ['auth_expired'], cooldownMinutes: 30, lastSentAt: null, lastError: 'HTTP_503', createdAt: '', updatedAt: '',
+  }
+  function open(role: import('@/api/types').UserRole) {
+    vi.spyOn(api, 'authState').mockResolvedValue({ authEnabled: true, authenticated: true, setupRequired: false,
+      user: { id: 'u', username: 'u', displayName: 'User', role } })
+    mount('/settings?tab=alerts', true)
+    return userEvent.setup()
+  }
+  it.each(['viewer', 'reviewer'] as const)('blocks deep links without reading channels for %s', async role => {
+    const list = vi.spyOn(api, 'opsAlerts').mockResolvedValue([])
+    open(role)
+    expect(await screen.findByRole('tab', { name: '运行诊断' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('tab', { name: zh.alerts.title })).toBeNull()
+    expect(list).not.toHaveBeenCalled()
+  })
+  it('allows engineers to inspect metadata only', async () => {
+    vi.spyOn(api, 'opsAlerts').mockResolvedValue([channel])
+    open('engineer')
+    expect(await screen.findByText(channel.urlOrigin)).toBeVisible()
+    expect(screen.getByText(zh.alerts.signed)).toBeVisible()
+    expect(screen.getByText(/HTTP_503/)).toBeVisible()
+    expect(within(screen.getByRole('tabpanel')).queryByRole('button')).toBeNull()
+  })
+  it('creates, patches only changed fields, tests disabled channels and confirms delete', async () => {
+    const writes: [string, string, unknown][] = []
+    let items: typeof channel[] = []
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+      if (!init.method) return Response.json({ items })
+      writes.push([init.method, path, init.body && JSON.parse(String(init.body))])
+      if (path.endsWith('/test')) return Response.json({ ok: false, statusCode: 503, error: 'delivery_failed' })
+      if (init.method === 'DELETE') {
+        items = []
+        return new Response(null, { status: 204 })
+      }
+      items = [channel]
+      return Response.json(channel)
+    }))
+    const user = open('administrator')
+    const click = async (name: string) => user.click(await screen.findByRole('button', { name }))
+    const dialog = () => within(screen.getByRole('dialog'))
+    const url = 'https://example.org/hooks?token=hidden'
+    await click(zh.alerts.create)
+    await user.type(dialog().getByLabelText(zh.alerts.name), 'Ops')
+    await user.type(dialog().getByLabelText(zh.alerts.url), url)
+    await user.type(dialog().getByLabelText(zh.alerts.secret), 'write-only')
+    await user.click(dialog().getByLabelText(zh.alerts.enabled))
+    await click(zh.alerts.save)
+    expect(await screen.findByText(channel.urlOrigin)).toBeVisible()
+    expect(writes[0]).toEqual(['POST', '/api/v1/ops-alerts', expect.objectContaining({ name: 'Ops', url, secret: 'write-only', enabled: false })])
+    await click(zh.alerts.edit)
+    expect(dialog().getByLabelText(zh.alerts.secret)).toHaveValue('')
+    expect(dialog().getByLabelText(zh.alerts.url)).toHaveValue('')
+    await user.click(dialog().getByLabelText(zh.alerts.enabled))
+    await click(zh.alerts.save)
+    expect(writes[1]).toEqual(['PATCH', '/api/v1/ops-alerts/ch', { enabled: true }])
+    await click(zh.alerts.edit)
+    await user.click(dialog().getByLabelText(zh.alerts.clear))
+    await click(zh.alerts.save)
+    expect(writes[2]).toEqual(['PATCH', '/api/v1/ops-alerts/ch', { secret: null }])
+    await click(zh.alerts.test)
+    expect(await screen.findByText(/delivery_failed/)).toHaveTextContent('测试失败 503')
+    expect(writes[3]).toEqual(['POST', '/api/v1/ops-alerts/ch/test', undefined])
+    await click(zh.alerts.delete)
+    await user.click(dialog().getByRole('button', { name: zh.alerts.delete }))
+    expect(await screen.findByText(zh.alerts.empty)).toBeVisible()
+    expect(writes[4]).toEqual(['DELETE', '/api/v1/ops-alerts/ch', undefined])
+  })
+  it('clears rejected write-only values without reflecting server messages', async () => {
+    vi.spyOn(api, 'opsAlerts').mockResolvedValue([channel])
+    vi.spyOn(api, 'updateOpsAlert').mockRejectedValue(new Error('private-value'))
+    const user = open('administrator')
+    await user.click(await screen.findByRole('button', { name: zh.alerts.edit }))
+    const dialog = within(screen.getByRole('dialog'))
+    const secret = dialog.getByLabelText(zh.alerts.secret)
+    const url = dialog.getByLabelText(zh.alerts.url)
+    await user.type(secret, 'private-value')
+    await user.type(url, 'https://example.org/?key=private-value')
+    await user.click(dialog.getByRole('button', { name: zh.alerts.save }))
+    expect(await dialog.findByRole('alert')).not.toHaveTextContent('private-value')
+    expect(secret).toHaveValue('')
+    expect(url).toHaveValue('')
+  })
 })

@@ -32,6 +32,7 @@ it('links to MCP setup and copies the displayed config and localized prompt', as
   const user = userEvent.setup()
   render(<RouterProvider router={createMemoryRouter(router.routes, { initialEntries: ['/landing'] })} />)
   expect(await screen.findByRole('link', { name: 'MCP 接入' })).toHaveAttribute('href', '#mcp')
+  expect(screen.getByText(/get_data_freshness · get_operational_diagnostics/).parentElement).toHaveTextContent('read:all')
   await user.click(screen.getByRole('button', { name: '复制配置' }))
   expect(JSON.parse(await navigator.clipboard.readText()).mcpServers.extrio).toEqual({
     command: 'extrio-mcp', args: ['--transport', 'stdio'], env: { EXTRIO_API_BASE_URL: 'http://127.0.0.1:8000' },

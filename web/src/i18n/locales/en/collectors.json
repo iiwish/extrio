@@ -42,7 +42,7 @@
     "apply": "Apply to all",
     "applyClear": "Apply and clear rate overrides",
     "paused": "{{host}} · Schedules paused: {{pausedCount}}",
-    "resumed": "{{host}} · Resumed: {{resumedCount}} · Skipped due to expired authentication: {{skippedAuthExpiredCount}} · Skipped after repeated failures {{skippedFailurePausedCount}}",
+    "resumed": "{{host}} · Resumed: {{resumedCount}} · Skipped due to expired authentication: {{skippedAuthExpiredCount}} · Skipped after repeated failures: {{skippedFailurePausedCount}}",
     "updated": "{{host}} · Sources updated: {{updatedCount}}",
     "empty": "No matching records",
     "next": "Next {{time}}",
