@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import logging
 import random
+import re
 import socket
 import ssl
 import weakref
@@ -20,6 +21,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
+from bs4 import BeautifulSoup
 from socksio.exceptions import SOCKSError
 
 from extrio.access_profiles import CredentialProvider, origin
@@ -37,6 +39,23 @@ for _logger in ("httpx", "httpcore.http11", "httpcore.http2", "httpcore.connecti
 class SourceNetworkError(RuntimeError):
     code = "SOURCE_NETWORK_REJECTED"
     retryable = False
+
+
+def _access_challenge(body: bytes) -> bool:
+    sample = body[:65536].lower()
+    if b"<title>captcha" in sample or b"g-recaptcha" in sample:
+        return True
+    prompt = "请输入验证码"
+    if prompt.encode() not in sample:
+        return False
+    # Dormant templates alone must not trip the host gate. Keep visible prompts and form attributes.
+    soup = BeautifulSoup(sample.decode("utf-8", "replace"), "html.parser")
+    for tag in reversed(soup.select("script, style, template, [hidden], [style]")):
+        if tag.name in ("script", "style", "template") or tag.has_attr("hidden") or re.search(
+            r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", tag.get("style", "")
+        ):
+            tag.decompose()
+    return prompt in str(soup)
 
 
 def retry_after_seconds(value: str | None, *, now: datetime | None = None) -> int | None:
@@ -505,12 +524,7 @@ class SourceNetwork:
                 denied = (
                     result.status == 429
                     or (result.status == 403 and not robots)
-                    or (
-                        result.status == 200
-                        and any(
-                            marker in result.body[:65536].lower() for marker in (b"<title>captcha", b"g-recaptcha", "请输入验证码".encode())
-                        )
-                    )
+                    or (result.status == 200 and _access_challenge(result.body))
                 )
                 if denied:
                     delay = gate.blocked(hint)

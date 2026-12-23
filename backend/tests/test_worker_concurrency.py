@@ -265,7 +265,8 @@ async def test_shutdown_during_http_crawl_leaves_run_for_recovery(client, tmp_pa
     store, _, operation, job = prepared_run(client)
     started, drained = asyncio.Event(), asyncio.Event()
 
-    async def slow_request(self, request):
+    async def slow_request(self, request, *, post=None):
+        assert post is None
         started.set()
         try:
             await asyncio.Event().wait()
