@@ -68,10 +68,11 @@ def test_upgrade_populated_019_with_tied_timestamps(databases, tmp_path, monkeyp
     try:
         paths = store._migration_paths()
         with monkeypatch.context() as patch:
-            patch.setattr(store, "_migration_paths", lambda: {k: v for k, v in paths.items() if not k.startswith("020_")})
+            patch.setattr(store, "_migration_paths", lambda: {k: v for k, v in paths.items() if k < "020_"})
             store.initialize()
-        source = store.create_collector("Legacy", "Collect", "https://legacy.test", "legacy.test")
-        sid, cid, at = source["id"], source["collectionId"], utc_now()
+        # The current schedule writer requires columns introduced after this fixture.
+        sid, cid, at = "collector_legacy", store.create_collection("Legacy", "Collect")["id"], utc_now()
+        store.save_collector({"id": sid, "name": "Legacy", "sourceHost": "legacy.test", "collectionId": cid})
         encode = store.dialect.json_param
         with store.transaction() as conn:
             run = {"id": "legacy", "collectorId": sid, "status": "succeeded"}
@@ -206,7 +207,7 @@ def test_workspace_and_attempt_query_counts(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr(DialectConnection, "execute", trace)
     assert len(collector_page(store, 1, 200, "all", "all", "", None)["latestRuns"]) == 200
-    assert len(calls) == 3
+    assert len(calls) == 4 and sum("FROM collections" in query for query in calls) == 1
     calls.clear()
     rows = app.list_deliveries(sid, SimpleNamespace(state=SimpleNamespace(allowed_ids=())))["items"]
     assert len(rows) == 20 and all(row["latestAttempt"]["attemptNo"] == 2 for row in rows)

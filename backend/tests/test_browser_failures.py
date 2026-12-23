@@ -5,7 +5,7 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from extrio.source_clients import RestrictedBrowser
+from extrio.source_clients import BrowserSnapshotConfig, RestrictedBrowser
 from extrio.source_network import SourceNetworkError, SourceResponse
 
 
@@ -28,7 +28,7 @@ def result(*, status=200):
 async def test_navigation_timeout_retries_once_without_http_zero():
     timeout = PlaywrightTimeoutError('navigation timeout')
     browser = browser_with_results(timeout, result())
-    assert (await browser.arun("https://example.com/", object())).status_code == 200
+    assert (await browser.arun("https://example.com/", BrowserSnapshotConfig())).status_code == 200
     assert browser._snapshot.await_count == 2
     assert browser.network.fetch.await_count == 2
 
@@ -38,7 +38,7 @@ async def test_repeated_navigation_timeout_is_precise_and_bounded():
     timeout = PlaywrightTimeoutError('navigation timeout')
     browser = browser_with_results(timeout, timeout)
     with pytest.raises(SourceNetworkError, match="^browser_navigation_timed_out$"):
-        await browser.arun("https://example.com/", object())
+        await browser.arun("https://example.com/", BrowserSnapshotConfig())
     assert browser._snapshot.await_count == 2
 
 
@@ -46,7 +46,7 @@ async def test_repeated_navigation_timeout_is_precise_and_bounded():
 async def test_unclassified_browser_failure_does_not_become_http_zero_or_retry():
     browser = browser_with_results(PlaywrightError('Browser disconnected'))
     with pytest.raises(SourceNetworkError, match="^browser_fetch_failed$"):
-        await browser.arun("https://example.com/", object())
+        await browser.arun("https://example.com/", BrowserSnapshotConfig())
     assert browser._snapshot.await_count == 1
 
 
@@ -58,7 +58,7 @@ async def test_network_rejection_takes_priority_over_timeout_and_never_retries()
         raise PlaywrightTimeoutError('navigation timeout')
     browser._snapshot.side_effect = denied
     with pytest.raises(SourceNetworkError, match="^host_not_allowed$"):
-        await browser.arun("https://example.com/", object())
+        await browser.arun("https://example.com/", BrowserSnapshotConfig())
     assert browser._snapshot.await_count == 1
 
 
@@ -66,7 +66,7 @@ async def test_network_rejection_takes_priority_over_timeout_and_never_retries()
 async def test_http_rejection_preserves_status():
     browser = browser_with_results(result(status=403))
     with pytest.raises(SourceNetworkError, match="^authentication_or_access_required$"):
-        await browser.arun("https://example.com/", object())
+        await browser.arun("https://example.com/", BrowserSnapshotConfig())
     assert browser._snapshot.await_count == 1
 
 
@@ -78,7 +78,7 @@ async def test_timeout_retry_cannot_reset_network_budget():
         SourceNetworkError("duration_exceeded"),
     ]
     with pytest.raises(SourceNetworkError, match="^duration_exceeded$"):
-        await browser.arun("https://example.com/", object())
+        await browser.arun("https://example.com/", BrowserSnapshotConfig())
     assert browser._snapshot.await_count == 1
 
 

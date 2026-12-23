@@ -3,7 +3,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from extrio.explorer import _fetch_source_sample, _requires_pagination_browser, source_fetch_error
+from extrio.adapters.ccgp import requires_pagination_browser
+from extrio.explorer import _fetch_source_sample, source_fetch_error
 from extrio.harvest import embedded_list_url, looks_like_dynamic_list_shell
 from extrio.source_network import SourceResponse
 
@@ -21,9 +22,9 @@ async def test_verified_static_publisher_snapshot_does_not_run_post_analytics():
 
 def test_script_generated_ccgp_pager_requires_browser_list_transport():
     html = '<p class="pager"><a class="next" href="index_1.htm">Next</a><script>Pager({size:9})</script></p>'
-    assert _requires_pagination_browser(html, 'http://www.ccgp.gov.cn/cggg/zygg/')
-    assert not _requires_pagination_browser(html, 'https://other.test/cggg/zygg/')
-    assert not _requires_pagination_browser('<a href="index_1.htm">Next</a>', 'http://www.ccgp.gov.cn/cggg/zygg/')
+    assert requires_pagination_browser(html, 'http://www.ccgp.gov.cn/cggg/zygg/')
+    assert not requires_pagination_browser(html, 'https://other.test/cggg/zygg/')
+    assert not requires_pagination_browser('<a href="index_1.htm">Next</a>', 'http://www.ccgp.gov.cn/cggg/zygg/')
 
 
 def test_source_fetch_error_hides_crawler_internals_and_explains_connection_failure() -> None:
