@@ -97,6 +97,7 @@ def validate_stored_credentials(store, cipher, connection=None):
     target = connection or store.connect()
     try:
         rows = target.execute("SELECT secret_encrypted FROM sinks WHERE secret_encrypted IS NOT NULL").fetchall()
+        rows.extend(target.execute("SELECT secret_encrypted FROM ops_alert_channels WHERE secret_encrypted IS NOT NULL").fetchall())
         setting = target.execute("SELECT data FROM platform_settings WHERE key='model-provider-credentials'").fetchone()
         for profile in target.execute("SELECT * FROM access_profile_secrets").fetchall():
             cipher.profile_secret(profile)

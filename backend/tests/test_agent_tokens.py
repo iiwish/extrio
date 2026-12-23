@@ -343,13 +343,13 @@ def test_authorization_matrix_and_openapi_parity():
 
     groups = {
         ("administrator",): (
-            "profile.manage network.manage "
+            "profile.manage network.manage ops_alert.manage "
             "user.read user.manage token.read token.manage token.revoke settings.manage analytics.manage sink.operate sink.manage"
         ),
         ("administrator", "engineer", "reviewer"): "profile.read",
         ("administrator", "reviewer"): "collection.publish rule.publish proposal.approve proposal.reject",
         ("administrator", "engineer"): (
-            "collection.create collection.edit collection.manage collector.create collector.manage network.read ai.explore "
+            "collection.create collection.edit collection.manage collector.create collector.manage network.read ops_alert.read ai.explore "
             "run.trigger run.cancel run.recover webhook.manage proposal.create"
         ),
         ROLES: (

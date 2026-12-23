@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from extrio import access_profiles as profiles
-from extrio import network_controls, proxy_pools, run_failure_messages, sites
+from extrio import alert_queue, network_controls, ops_alerts, proxy_pools, run_failure_messages, sites
 from extrio.collector_lifecycle import LifecycleError, require_active
 from extrio.config import get_settings
 from extrio.contracts import ContractBundle
@@ -627,6 +627,7 @@ class Worker:
             values = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
             values["enabled"] = False
             updated = self.store.save_schedule(collector_id, values, connection, pause_reason="consecutive_failures")
+            alert_queue.enqueue(self.store, connection, "consecutive_failures", collector_id)
             self.store._append_audit_event(
                 connection,
                 tenant_id=get_settings().tenant_id,
@@ -803,6 +804,7 @@ class Worker:
                 self._publisher = AnalyticsPublisher(self.store, executor)
                 background = [
                     asyncio.create_task(self._delivery_loop()),
+                    asyncio.create_task(self._alert_loop()),
                     asyncio.create_task(self._dispatch_loop(dispatcher.dispatch_schedules)),
                     asyncio.create_task(self._dispatch_loop(dispatcher.dispatch_recovery)),
                 ]
@@ -871,6 +873,30 @@ class Worker:
                 except Exception:
                     logger.error("Worker heartbeat persistence failed")
                     self.stop_event.set()
+
+    async def _alert_loop(self):
+        loop = asyncio.get_running_loop()
+        next_scan = 0
+        while not self.stop_event.is_set():
+            try:
+                if loop.time() >= next_scan:
+                    next_scan = loop.time() + 60
+                    await _in_thread(alert_queue.scan_overdue, self.store)
+                alerts = await _in_thread(alert_queue.claim, self.store)
+                if alerts:
+                    outcomes = await asyncio.gather(
+                        *(ops_alerts.deliver(self.store, self.cipher, row) for row in alerts), return_exceptions=True
+                    )
+                    for outcome in outcomes:
+                        if isinstance(outcome, Exception):
+                            logger.error("Alert result persistence failed type=%s", type(outcome).__name__)
+                    continue
+            except Exception as exc:
+                logger.error("Alert cycle failed type=%s", type(exc).__name__)
+            try:
+                await asyncio.wait_for(self.stop_event.wait(), timeout=5)
+            except TimeoutError:
+                pass
 
     async def _delivery_loop(self):
         while not self.stop_event.is_set():

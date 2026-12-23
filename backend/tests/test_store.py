@@ -412,6 +412,8 @@ def test_initialize_records_baseline_migration_and_replays_idempotently(tmp_path
         "020_items_hot_columns_and_entity_current",
         "021_network_controls",
         "022_intake_batches",
+        "023_schedule_state",
+        "024_ops_alerts",
     ]
 
 

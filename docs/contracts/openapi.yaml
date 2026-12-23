@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.24.0
+  version: 1.25.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -239,6 +239,132 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/NetworkSettings'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /ops-alerts:
+    get:
+      operationId: listOpsAlerts
+      description: Administrator and engineer sessions only. Endpoint paths, queries and signing secrets are write-only.
+      responses:
+        '200':
+          description: Alert channels
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/OpsAlertChannel'}}
+        default: {$ref: '#/components/responses/PlatformError'}
+    post:
+      operationId: createOpsAlert
+      description: Administrator session only. The webhook receives eventType, resourceId and occurredAt. If configured, X-Extrio-Signature contains sha256= followed by the hexadecimal HMAC-SHA256 of the exact request body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/OpsAlertPatch'}
+                - {type: object, required: [name, url, events]}
+      responses:
+        '201':
+          description: Created channel
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OpsAlertChannel'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /ops-alerts/{channelId}:
+    parameters:
+      - {in: path, name: channelId, required: true, schema: {type: string}}
+    patch:
+      operationId: updateOpsAlert
+      description: Administrator session only. Omitted fields are retained. Use null to clear the signing secret.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OpsAlertPatch'}
+      responses:
+        '200':
+          description: Updated channel
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OpsAlertChannel'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    delete:
+      operationId: deleteOpsAlert
+      description: Administrator session only. Removes the channel and its pending alerts.
+      responses:
+        '204': {description: Deleted}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /ops-alerts/{channelId}/test:
+    parameters:
+      - {in: path, name: channelId, required: true, schema: {type: string}}
+    post:
+      operationId: testOpsAlert
+      description: Administrator session only. Sends a synthetic test event even when disabled, without changing incident cooldowns.
+      responses:
+        '200':
+          description: Delivery result
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OpsAlertTestResult'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /access-profiles/{profileId}/verify:
+    parameters:
+      - {in: path, name: profileId, required: true, schema: {type: string}}
+    post:
+      operationId: verifyAccessProfile
+      description: Administrator session confirmed within 15 minutes. One authenticated HTTPS GET without following redirects. Does not change profile or schedule state. Requires targetUrl when no verification URL is configured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [targetUrl]
+              properties:
+                targetUrl: {type: string, format: uri, maxLength: 2048, description: Must match allowedOrigins and allowedPathPrefixes.}
+      responses:
+        '200':
+          description: Sanitized probe result
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccessProfileVerification'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /data-freshness:
+    get:
+      operationId: getDataFreshness
+      description: Live sources grouped by requirement. Counts use succeeded and partially succeeded runs completed in the rolling 24-hour window under the current requirement.
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
+      parameters:
+        - {in: query, name: collectionId, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {$ref: '#/components/parameters/NumberedPage'}
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: Scoped sources and freshness
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DataFreshness'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /operational-diagnostics:
+    get:
+      operationId: getOperationalDiagnostics
+      description: Sanitized failures and current schedule health. Collection filters and restricted tokens limit pool health to routes visible through live sources.
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['read:all']
+      parameters:
+        - {in: query, name: collectionId, schema: {type: string, minLength: 1, maxLength: 128}}
+        - {in: query, name: windowHours, schema: {type: integer, minimum: 1, maximum: 168, default: 24}}
+      responses:
+        '200':
+          description: Scoped diagnostics
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OperationalDiagnostics'}
         default: {$ref: '#/components/responses/PlatformError'}
   /access-profiles:
     get:
@@ -2977,6 +3103,115 @@ components:
       required: [secret]
       properties:
         secret: {$ref: '#/components/schemas/AccessSecret'}
+    OpsAlertEvents:
+      type: array
+      minItems: 1
+      maxItems: 4
+      uniqueItems: true
+      items: {type: string, enum: [auth_expired, consecutive_failures, proxy_pool_tripped, schedule_overdue]}
+    OpsAlertPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 100}
+        url: {type: string, format: uri, maxLength: 2048, writeOnly: true, description: Public HTTP or HTTPS endpoint.}
+        secret: {type: [string, 'null'], minLength: 1, maxLength: 8192, writeOnly: true}
+        enabled: {type: boolean, default: true}
+        events: {$ref: '#/components/schemas/OpsAlertEvents'}
+        cooldownMinutes: {type: integer, minimum: 1, maximum: 10080, default: 30}
+    OpsAlertChannel:
+      type: object
+      additionalProperties: false
+      required: [id, name, urlOrigin, hasSecret, enabled, events, cooldownMinutes, lastSentAt, lastError, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        urlOrigin: {type: string, format: uri}
+        hasSecret: {type: boolean}
+        enabled: {type: boolean}
+        events: {$ref: '#/components/schemas/OpsAlertEvents'}
+        cooldownMinutes: {type: integer}
+        lastSentAt: {type: [string, 'null'], format: date-time}
+        lastError: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    OpsAlertTestResult:
+      type: object
+      additionalProperties: false
+      required: [ok, statusCode, error]
+      properties:
+        ok: {type: boolean}
+        statusCode: {type: [integer, 'null']}
+        error: {type: [string, 'null']}
+    AccessProfileVerification:
+      type: object
+      additionalProperties: false
+      required: [ok, statusCode, authSuspectedExpired, redirectLocation, latencyMs, summary]
+      properties:
+        ok: {type: boolean, description: True for a 2xx status.}
+        statusCode: {type: [integer, 'null']}
+        authSuspectedExpired: {type: boolean}
+        redirectLocation: {type: [string, 'null'], description: HTTP(S) origin and path only.}
+        latencyMs: {type: integer, minimum: 0}
+        summary: {type: string}
+    DataFreshness:
+      type: object
+      required: [generatedAt, pagination, items]
+      properties:
+        generatedAt: {type: string, format: date-time}
+        pagination: {$ref: '#/components/schemas/NumberedPagination'}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [collectionId, collectionName, collectorId, collectorName, sourceHost, latestCollectedAt, newItems24h, acceptedCount24h, scheduleEnabled, nextRunAt, pauseReason, overdue, tripped]
+            properties:
+              collectionId: {type: string}
+              collectionName: {type: [string, 'null']}
+              collectorId: {type: string}
+              collectorName: {type: string}
+              sourceHost: {type: string}
+              latestCollectedAt: {type: [string, 'null'], format: date-time}
+              newItems24h: {type: integer, minimum: 0}
+              acceptedCount24h: {type: integer, minimum: 0}
+              scheduleEnabled: {type: boolean}
+              nextRunAt: {type: [string, 'null'], format: date-time}
+              pauseReason: {enum: [manual, consecutive_failures, auth_expired, null]}
+              overdue: {type: boolean}
+              tripped: {type: boolean}
+    OperationalDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, windowHours, abnormalSourceCount, trippedSourceCount, overdueSourceCount, proxyPoolHealth, failureClusters]
+      properties:
+        generatedAt: {type: string, format: date-time}
+        windowHours: {type: integer}
+        abnormalSourceCount: {type: integer, description: Distinct live sources with a recent failure or partial run or a current overdue or tripped schedule.}
+        trippedSourceCount: {type: integer}
+        overdueSourceCount: {type: integer}
+        proxyPoolHealth:
+          type: object
+          additionalProperties: false
+          required: [healthy, degraded, tripped, disabled, empty]
+          properties:
+            healthy: {type: integer}
+            degraded: {type: integer}
+            tripped: {type: integer}
+            disabled: {type: integer}
+            empty: {type: integer}
+        failureClusters:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [reason, failureCount, affectedSourceCount, latestFailedAt]
+            properties:
+              reason: {type: string}
+              failureCount: {type: integer}
+              affectedSourceCount: {type: integer}
+              latestFailedAt: {type: string, format: date-time}
     AccessProfileInput:
       type: object
       additionalProperties: false
@@ -4276,6 +4511,7 @@ components:
       enum:
         - AUTH_REQUIRED
         - ACCESS_PROFILE_UNAVAILABLE
+        - OPS_ALERT_NOT_FOUND
         - ACCESS_PROFILE_NOT_FOUND
         - ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT
         - AUTH_EXPIRED_REQUIRES_CREDENTIAL

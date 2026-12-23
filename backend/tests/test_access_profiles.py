@@ -10,6 +10,7 @@ import threading
 import zipfile
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import httpx
@@ -500,3 +501,95 @@ async def test_browser_credentials_stay_outside_chromium(https_source, monkeypat
         state["mode"] = "/login"
         with pytest.raises(profiles.AuthExpired):
             await browser.arun(origins[0] + "/private/start", BrowserSnapshotConfig(delay_before_return_html=0))
+
+
+def test_verify_single_get_and_audit(admin, cipher, monkeypatch, caplog):
+    from test_collector_lifecycle import validate_schema
+
+    caplog.set_level(logging.DEBUG)
+    data = admin.post(ROOT, json=SHAPE | {"secret": "verify-canary"}).json()
+    path = f"{ROOT}/{data['id']}/verify"
+    requests = []
+    target = "https://example.org/private/check?token=query-canary"
+    monkeypatch.setattr("socket.getaddrinfo", lambda *args, **kwargs: [(2, 1, 6, "", ("1.1.1.1", 443))])
+
+    async def handle(request):
+        requests.append(request)
+        assert request.method == "GET" and request.url.host == "1.1.1.1"
+        assert request.headers["Host"] == "example.org" and request.headers["Authorization"] == "Bearer verify-canary"
+        headers = {"Location": "https://login.example.net/login?token=redirect-secret#top", "X-Private": "verify-canary"}
+        return httpx.Response(status, headers=headers, content=b"raw-body-canary")
+
+    monkeypatch.setattr(SourceNetwork, "_client", AsyncMock(return_value=httpx.AsyncClient(transport=httpx.MockTransport(handle))))
+    _, agent = create(admin, "administrator", ["read:all"])
+    assert admin.post(path, headers=agent, json={"targetUrl": target}).status_code == 403
+    assert admin.post(path).status_code == 422
+    for bad in ("https://elsewhere.org/private", "https://example.org/private2", "https://example.org/private/%2e%2e/public",
+                "https://user@example.org/private", "http://example.org/private", "https://example.org:8443/private", None, []):
+        assert admin.post(path, json={"targetUrl": bad}).status_code == 422
+    assert not requests
+    for count, status in enumerate((200, 401, 403, 302, 500), 1):
+        result = admin.post(path, json={"targetUrl": target}).json()
+        validate_schema("AccessProfileVerification", result)
+        assert len(requests) == count and result["statusCode"] == status
+        assert result["ok"] == (status == 200) and result["authSuspectedExpired"] == (status in (401, 403, 302))
+        assert result["redirectLocation"] == ("https://login.example.net/login" if status == 302 else None)
+        assert result["latencyMs"] >= 0 and result["summary"]
+        for secret in ("verify-canary", "raw-body-canary", "query-canary", "redirect-secret"):
+            assert secret not in str([result, caplog.text, app.store.list_audit_events()])
+    monkeypatch.setattr("socket.getaddrinfo", lambda *args, **kwargs: [(2, 1, 6, "", ("127.0.0.1", 443))])
+    denied = admin.post(path, json={"targetUrl": target}).json()
+    assert not denied["ok"] and denied["statusCode"] is None and len(requests) == 5
+    assert admin.get(ROOT + "/" + data["id"]).json()["secretState"] == "configured"
+    assert sum(e["action"] == "access_profile.verify" for e in app.store.list_audit_events()) == 6
+
+
+def test_verify_never_bypasses_tunnel_or_missing_cookie_scope(admin, cipher, monkeypatch):
+    from test_network_controls import add, create_pool
+
+    data = admin.post(ROOT, json=SHAPE | {"secret": "verify-canary"}).json()
+    url = "https://example.org/private"
+    source = make_source(admin, url, data)
+    pool = create_pool(admin, mode="tunnel")
+    node = add(admin, pool)
+    monkeypatch.setattr(SourceNetwork, "_client", AsyncMock(side_effect=AssertionError("forbidden network call")))
+    with app.store.transaction() as conn:
+        conn.execute("UPDATE collectors SET egress_policy_json=? WHERE id=?",
+                     (app.store.dialect.json_param({"mode": "endpoint", "endpointId": node}), source["id"]))
+    result = admin.post(f"{ROOT}/{data['id']}/verify", json={"targetUrl": url})
+    assert result.status_code == 422 and result.json()["code"] == "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT"
+    cookie = SHAPE | dict(authType="cookie_session", injectionSpec={"location": "cookie", "name": "sid"},
+                          secret={"cookies": [{"domain": "example.org", "name": "sid", "value": "cookie-canary", "path": "/else"}]})
+    key = admin.post(ROOT, json=cookie).json()["id"]
+    assert admin.post(f"{ROOT}/{key}/verify", json={"targetUrl": url}).status_code == 422
+
+
+def test_verify_static_proxy_and_mixed_bindings(admin, cipher, monkeypatch):
+    from test_network_controls import add, create_pool
+
+    profile = admin.post(ROOT, json=SHAPE | {"secret": "source-canary"}).json()
+    url = "https://example.org/private"
+    source = make_source(admin, url, profile)
+    path = f"{ROOT}/{profile['id']}/verify"
+    pool = create_pool(admin)
+    node = add(admin, pool, auth={"username": "proxy-user", "password": "proxy-canary"})
+    with app.store.transaction() as conn:
+        conn.execute("UPDATE collectors SET egress_policy_json=? WHERE id=?",
+                     (app.store.dialect.json_param({"mode": "endpoint", "endpointId": node}), source["id"]))
+    monkeypatch.setattr("socket.getaddrinfo", lambda *args, **kwargs: [(2, 1, 6, "", ("1.1.1.1", 443))])
+    seen = []
+
+    async def proxy_client(self, selected, host, compatibility):
+        assert selected["id"] == node
+        self.egress.proxy(selected)
+        seen.append(host)
+        location = "/login/proxy-canary/source-canary?access_token=token-canary"
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(302, headers={"Location": location})))
+
+    monkeypatch.setattr(SourceNetwork, "_client", proxy_client)
+    result = admin.post(path, json={"targetUrl": url}).json()
+    assert result["authSuspectedExpired"] and result["redirectLocation"].startswith("https://example.org/login/")
+    assert "canary" not in str(result)
+    make_source(admin, url + "/two", profile)
+    assert admin.post(path, json={"targetUrl": url}).status_code == 422
+    assert seen == ["example.org"]

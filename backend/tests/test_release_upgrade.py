@@ -267,6 +267,14 @@ def verify_published_get_rules(upgraded, snapshot):
         assert checked["ruleDigest"] == rule["ruleDigest"]
 
 
+def with_schedule_state(snapshot):
+    upgraded = dict(snapshot)
+    for key in ("collector", "boundCollector"):
+        schedule = snapshot[key]["schedule"] | dict(paused=False, pauseReason=None, lastSkippedAt=None, lastSkipReason=None)
+        upgraded[key] = snapshot[key] | {"schedule": schedule}
+    return upgraded
+
+
 def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databases, tmp_path):
     source_url, target_url = databases
     source, target = tmp_path / "alpha-source", tmp_path / "alpha-rollback"
@@ -291,10 +299,11 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
     after_file = tmp_path / "alpha-upgraded.json"
     old_process(ROOT, current_env, [str(FIXTURE), "inspect-alpha", str(after_file)])
     after = json.loads(after_file.read_text())
+    expected = with_schedule_state(before)
     for key in ("rules", "attestations", "versions", "boundCollector", "deliveries", "user", "session"):
-        assert after[key] == before[key], key
+        assert after[key] == expected[key], key
     assert after["collector"]["activeRuleVersion"] == before["collector"]["activeRuleVersion"]
-    assert after["migrations"][-12:] == [
+    assert after["migrations"][-14:] == [
         "011_delivery_sink_version_identity", "012_auth_login_attempts", "013_runtime_backfills",
         "014_bounded_recovery",
         "015_agent_tokens",
@@ -305,6 +314,8 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
         "020_items_hot_columns_and_entity_current",
         "021_network_controls",
         "022_intake_batches",
+        "023_schedule_state",
+        "024_ops_alerts",
     ]
     upgraded = Store(source / "database.db", database_url=source_url)
     for original in before["rules"]:
@@ -359,12 +370,12 @@ def test_published_rc_upgrade_and_matching_rc_full_backup_rollback(rc_release, d
     assert after['migrations'] == [
         *before['migrations'], '014_bounded_recovery', '015_agent_tokens', '016_agent_proposals', '017_storage_sinks',
         '018_agent_token_governance', '019_access_profiles', '020_items_hot_columns_and_entity_current', '021_network_controls',
-        '022_intake_batches'
+        '022_intake_batches', '023_schedule_state', '024_ops_alerts'
     ]
     assert after['migrationRecords'][:len(before['migrationRecords'])] == before['migrationRecords']
-    assert after['migrationRecords'][-1]['id'] == '022_intake_batches'
+    assert after['migrationRecords'][-1]['id'] == '024_ops_alerts'
     assert {k: v for k, v in after.items() if k not in {'migrations', 'migrationRecords'}} == {
-        k: v for k, v in before.items() if k not in {'migrations', 'migrationRecords'}}
+        k: v for k, v in with_schedule_state(before).items() if k not in {'migrations', 'migrationRecords'}}
     upgraded = Store(source / "database.db", database_url=source_url)
     assert verify_password("Release-fixture-123!", upgraded.get_auth_credentials("release-admin")["passwordHash"])
     verify_published_get_rules(upgraded, before)

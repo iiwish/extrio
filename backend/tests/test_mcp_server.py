@@ -175,7 +175,7 @@ async def test_governed_tool_catalog(store: Store) -> None:
     async with create_connected_server_and_client_session(server()) as session:
         tools = await session.list_tools()
         assert {tool.name for tool in tools.tools} == {
-            "list_collectors",
+            "list_collectors", "get_data_freshness", "get_operational_diagnostics",
             "get_collector",
             "query_items",
             "get_item",
@@ -519,3 +519,45 @@ async def test_analytics_and_governed_commands(store):
         assert op["receipt"]["auditEventId"]
         assert (await invoke("cancel_run", operation_id=op["operationId"]))["receipt"]["action"] == "cancel_run"
         assert (await invoke("trigger_repair", collector_id=published["id"]))["receipt"]["action"] == "trigger_repair"
+
+
+async def test_freshness_and_diagnostics_are_scoped_and_read_only(store):
+    from extrio.store import utc_now
+
+    source = seed_published_collector(store)
+    owner = source["collectionId"]
+    other = store.create_collection("Outside", "Hidden")
+    hidden = store.create_collector("Hidden", "hidden", "https://outside.test", "outside.test", collection_id=other["id"])
+    now = utc_now()
+    for key, status, source_id, ended in (
+        ("old", "succeeded", source["id"], "2001-01-01T00:00:00Z"),
+        ("recent", "partially_succeeded", source["id"], now),
+        ("failed", "failed", source["id"], now),
+        ("hidden", "failed", hidden["id"], now),
+    ):
+        store.save_run(dict(id=key, collectorId=source_id, status=status, newItems=2, acceptedCount=4, finishedAtIso=ended,
+                            errorCode="CANARY_SECRET", errorMessage="/internal/path", summary="Cookie: secret"))
+    audit = {"actorId": store.list_users()[0]["id"], "tenantId": "default", "requestId": "test_mcp"}
+    scoped = issue(store, TokenRequest(name="read", role="viewer", scopes=["read:all"], allowedCollectionIds=[owner]), audit)
+    narrow = issue(store, TokenRequest(name="data", role="engineer", scopes=["data:read"]), audit)
+    tools = ("get_data_freshness", "get_operational_diagnostics")
+    async with create_connected_server_and_client_session(server(token=narrow["token"])) as session:
+        for name in tools:
+            assert "403" in error_text(await call_tool(session, name))
+    async with create_connected_server_and_client_session(server(token=scoped["token"])) as session:
+        for name in tools:
+            assert "403" in error_text(await call_tool(session, name, {"collection_id": other["id"]}))
+            assert "VALIDATION_FAILED" in error_text(await call_tool(session, name, {"collection_id": "../bad"}))
+        assert "422" in error_text(await call_tool(session, tools[0], {"limit": 201}))
+        assert "422" in error_text(await call_tool(session, tools[1], {"window_hours": 0}))
+        fresh = result_payload(await call_tool(session, tools[0]))
+        assert fresh["pagination"]["total"] == 1 and fresh["untrustedContentNotice"]
+        row, = fresh["items"]
+        assert row["collectorId"] == source["id"] and row["latestCollectedAt"] == now
+        assert row["newItems24h"] == 2 and row["acceptedCount24h"] == 4
+        assert not row["tripped"] and not row["overdue"]
+        health = result_payload(await call_tool(session, tools[1]))
+        assert health["abnormalSourceCount"] == 1 and health["trippedSourceCount"] == 0
+        assert sum(item["failureCount"] for item in health["failureClusters"]) == 2
+        for private in ("CANARY_SECRET", "/internal/path", "Cookie", hidden["id"], "outside.test"):
+            assert private not in str([fresh, health])

@@ -98,6 +98,18 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
         return marked({"collectors": rows, "count": len(rows), "pagination": result["pagination"]})
 
     @server.tool()
+    async def get_data_freshness(collection_id: str | None = None, page: int = 1, limit: int = 50) -> dict[str, Any]:
+        """Page live sources, latest effective run, rolling 24h counts, overdue schedules and breakers. Requires read:all."""
+        params = {"collectionId": segment(collection_id) if collection_id is not None else None, "page": page, "limit": limit}
+        return marked(await api("/data-freshness", params=params))
+
+    @server.tool()
+    async def get_operational_diagnostics(collection_id: str | None = None, window_hours: int = 24) -> dict[str, Any]:
+        """Summarize scoped failure categories, affected sources and proxy pool counts over 1–168 hours. Requires read:all."""
+        params = {"collectionId": segment(collection_id) if collection_id is not None else None, "windowHours": window_hours}
+        return marked(await api("/operational-diagnostics", params=params))
+
+    @server.tool()
     async def get_collector(collector_id: str) -> dict[str, Any]:
         """Get source, published field definitions, schedule, sinks and five recent runs."""
         path = "/collectors/" + segment(collector_id)

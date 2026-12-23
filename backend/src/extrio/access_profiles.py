@@ -11,6 +11,7 @@ from urllib.parse import quote, quote_plus, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from extrio import alert_queue
 from extrio.config import get_settings
 from extrio.integrity import digest_value
 from extrio.security import normalize_source_url
@@ -373,6 +374,8 @@ def expire(store, conn, exc, collector_id):
                 settings = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
                 store.save_schedule(identity, {**settings, "enabled": False}, conn, pause_reason="auth_expired")
                 paused.append(identity)
+        if paused:
+            alert_queue.enqueue(store, conn, "auth_expired", exc.profile_id)
         store._append_audit_event(
             conn,
             tenant_id=get_settings().tenant_id,

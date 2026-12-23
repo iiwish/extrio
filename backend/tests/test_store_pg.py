@@ -114,6 +114,8 @@ def test_initialize_applies_baseline_migrations_idempotently(pg_store: Store) ->
         "020_items_hot_columns_and_entity_current",
         "021_network_controls",
         "022_intake_batches",
+        "023_schedule_state",
+        "024_ops_alerts",
     ]
     assert {
         "sinks",
@@ -209,6 +211,8 @@ def test_migration_002_applies_to_v05_database_without_the_row(pg_store: Store) 
         "020_items_hot_columns_and_entity_current",
         "021_network_controls",
         "022_intake_batches",
+        "023_schedule_state",
+        "024_ops_alerts",
     ]
     assert pg_store.get_platform_setting_value("allowAnonymousHttp") == "true"
 

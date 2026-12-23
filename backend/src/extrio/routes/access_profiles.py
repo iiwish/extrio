@@ -1,8 +1,10 @@
+import asyncio
 import json
 
 from fastapi import APIRouter, Request
 
 from extrio import access_profiles as profiles
+from extrio import profile_verify
 from extrio.routes import dependencies as deps
 from extrio.routes.common import RequestBody, platform_error, read_contract_body, request_audit
 
@@ -67,3 +69,21 @@ def rotate_access_secret(profile_id: str, request: Request, raw_body: RequestBod
 @router.post("/api/v1/access-profiles/{profile_id}/disable")
 def disable_access_profile(profile_id: str, request: Request, raw_body: RequestBody):
     return change_profile(request, raw_body or b"{}", "disable", profile_id)
+
+
+@router.post("/api/v1/access-profiles/{profile_id}/verify")
+async def verify_access_profile(profile_id: str, request: Request, raw_body: RequestBody):
+    body, error = read_contract_body(request, raw_body or b"{}", required=set(), optional={"targetUrl"})
+    if error:
+        return error
+    store = deps.services.store
+    url = body.get("targetUrl")
+    try:
+        provider, route = await asyncio.to_thread(profile_verify.prepare, store, deps.services.credential_cipher, profile_id, url)
+    except profiles.ProfileError:
+        raise
+    except ValueError:
+        return platform_error(request, "VALIDATION_FAILED", "请提供访问档案允许的 HTTPS 验证地址", 422, pointer="/targetUrl")
+    result = await profile_verify.verify(url, provider, route)
+    await asyncio.to_thread(profile_verify.audit, store, request_audit(request), provider, result)
+    return result

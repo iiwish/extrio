@@ -38,6 +38,7 @@ from extrio.routes.items import SnapshotDownload as SnapshotDownload
 from extrio.routes.items import export_csv_row as export_csv_row
 from extrio.routes.items import router as items_router
 from extrio.routes.operations import router as operations_router
+from extrio.routes.ops_alerts import router as ops_alerts_router
 from extrio.routes.proposals import router as proposals_router
 from extrio.routes.proxy_pools import router as proxy_pools_router
 from extrio.routes.publishing import next_rule_version_id as next_rule_version_id
@@ -322,6 +323,7 @@ app.include_router(auth_router)
 app.include_router(system_router)
 app.include_router(sites_router)
 app.include_router(access_profiles_router)
+app.include_router(ops_alerts_router)
 app.include_router(collections_router)
 app.include_router(collectors_router)
 app.include_router(rules_router)

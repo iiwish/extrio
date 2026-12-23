@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError
 
+from extrio import alert_queue
 from extrio.network_controls import Concurrency, NetworkError, Rate, StrictModel, address_blocked
 from extrio.store import utc_now
 
@@ -213,12 +214,20 @@ def record_health(store, node, error=None, *, probe=False):
             return endpoint_view(current)
         count = current["consecutive_transport_errors"] + 1 if error else 0
         state = "tripped" if count >= 3 else "degraded" if error else "healthy"
+        newly_tripped = state == "tripped" and current["state"] != "tripped"
+        if newly_tripped:
+            # Serialize the last two failing endpoints of a shared pool.
+            pool = lookup(conn, "proxy_pools", current["pool_id"], store)
         until = (datetime.now(UTC) + timedelta(minutes=5)).isoformat().replace("+00:00", "Z") if count >= 3 else None
         conn.execute(
             """UPDATE proxy_endpoints SET consecutive_transport_errors=?, state=?, cooldown_until=?,
                      last_error_code=?, last_checked_at=? WHERE id=?""",
             (count, state, until, error, utc_now(), node["id"]),
         )
+        if newly_tripped and pool["enabled"] and not conn.execute(
+            "SELECT 1 FROM proxy_endpoints WHERE pool_id=? AND state NOT IN ('disabled','tripped') LIMIT 1", (pool["id"],)
+        ).fetchone():
+            alert_queue.enqueue(store, conn, "proxy_pool_tripped", pool["id"])
         return endpoint_view(lookup(conn, "proxy_endpoints", node["id"]))
 
 

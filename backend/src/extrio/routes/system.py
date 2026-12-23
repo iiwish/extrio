@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-from extrio import authz
+from extrio import authz, operational_reads
 from extrio.metrics import METRICS_CONTENT_TYPE, render_metrics
 from extrio.pdf_extraction import ocr_status
 from extrio.routes import dependencies as deps
@@ -51,3 +51,19 @@ def metrics() -> Response:
 @router.get("/gather-spec.schema.json", include_in_schema=False)
 def gather_spec_schema() -> JSONResponse:
     return JSONResponse(deps.services.contracts.gather_schema)
+
+
+@router.get("/api/v1/data-freshness")
+def get_data_freshness(
+    request: Request, collection_id: str | None = Query(None, alias="collectionId", min_length=1, max_length=128),
+    page: int = Query(1, ge=1), limit: int = Query(50, ge=1, le=200),
+):
+    return operational_reads.freshness(deps.services.store, request.state.allowed_ids, collection_id, page, limit)
+
+
+@router.get("/api/v1/operational-diagnostics")
+def get_operational_diagnostics(
+    request: Request, collection_id: str | None = Query(None, alias="collectionId", min_length=1, max_length=128),
+    window_hours: int = Query(24, alias="windowHours", ge=1, le=168),
+):
+    return operational_reads.diagnostics(deps.services.store, request.state.allowed_ids, collection_id, window_hours)

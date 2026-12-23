@@ -396,6 +396,43 @@ class SourceNetwork:
         original = httpx.URL(url)
         return original.copy_with(host=addresses[0], fragment=None), original.netloc.decode(), host
 
+    async def verify_credentials(self, url: str) -> tuple[int, str | None]:
+        """One authenticated GET, headers only. Never resolve or follow a redirect."""
+        if not self.credentials or not self.credentials.shape.matches(url):
+            raise SourceNetworkError("credential_scope_mismatch")
+        node = self.egress.current if self.egress else None
+        private = _private_hop.set(True)
+        try:
+            async with asyncio.timeout(self.request_timeout):
+                pinned, host, tls_name = await self.target(url)
+                async with self._host_turn(tls_name, node):
+                    if node and not await asyncio.to_thread(self.egress.available, node):
+                        raise SourceNetworkError("proxy_unavailable")
+                    client = await self._client(node, tls_name, False)
+                    await self.credentials.check_hop()
+                    headers = self.credentials.headers(url)
+                    if not headers:
+                        raise SourceNetworkError("credential_scope_mismatch")
+                    sni = node["host"] if node and node["scheme"] == "https" else tls_name
+                    request = httpx.Request(
+                        "GET", pinned, headers={**headers, "Host": host, "User-Agent": "Extrio/1.0"},
+                        extensions={"sni_hostname": sni},
+                    )
+                    response = await client.send(request, stream=True)
+                    try:
+                        status = response.status_code
+                        location = response.headers.get("location") if status in {301, 302, 303, 307, 308} else None
+                        if location:
+                            value = location.encode()
+                            if node:
+                                value = self.egress.scrub(node, value)
+                            location = self.credentials.scrub(value).decode()
+                        return status, location
+                    finally:
+                        await response.aclose()
+        finally:
+            _private_hop.reset(private)
+
     async def fetch(
         self, url: str, *, follow_redirects: bool = True, respect_robots: bool = False, robots: bool = False, anonymous: bool = False,
         post: Post | None = None,
