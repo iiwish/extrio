@@ -49,3 +49,14 @@ def resume_schedules(request: Request, host: str):
 def set_network_policy(request: Request, host: str, raw: RequestBody):
     body, error = read_contract_body(request, raw, required=set(), optional=ROUTING_KEYS)
     return error or change(request, host, "network-policy", body)
+
+
+@router.post("/sites/{host}/schedule-policy")
+def set_schedule_policy(request: Request, host: str, raw: RequestBody):
+    body, error = read_contract_body(
+        request, raw, required={"items", "cronExpression"}, optional={"timezone", "staggerMinutes", "preserveEnabled"}
+    )
+    try:
+        return error or change(request, host, "schedule-policy", body)
+    except sites.InvalidSchedulePolicy as exc:
+        return platform_error(request, "VALIDATION_FAILED", str(exc), 422, pointer="/")

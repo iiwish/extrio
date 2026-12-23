@@ -67,6 +67,11 @@ def test_site_aggregate_windows_filters_and_single_read(client, monkeypatch):
     assert result["pagination"] == {"total": 2, "totalPages": 2, "page": 1, "pageSize": 1}
     item = result["items"][0]
     assert item.pop("lastRunAt")
+    assert item.pop("effectiveRateLimit") == {"maxConcurrency": 4, "requestsPerSecond": 4}
+    assert item.pop("scheduleSummary") == {
+        "cronExpression": SCHEDULE["cronExpression"], "timezone": "Asia/Shanghai", "overdueCount": 0,
+        "nextRunAt": app.store.get_collector(first["id"])["schedule"]["nextRunAt"],
+    }
     assert item == dict(host="example.org", collectorCount=2, activeScheduleCount=1, pausedScheduleCount=1,
                         authenticatedCollectorCount=0, rateLimitOverrideCount=0, health="degraded", recentRuns=2,
                         failedRuns=1, successRate=.5, egressSummary="direct")
@@ -98,7 +103,7 @@ def test_commands_preserve_schedule_skip_default_and_expired(client):
     validate_schema("PlatformError", missing.json())
     result = client.post(SITE + "/resume-schedules").json()
     validate_schema("SiteResumeResult", result)
-    assert result == {"host": "example.org", "resumedCount": 1, "skippedAuthExpiredCount": 1}
+    assert result == {"host": "example.org", "resumedCount": 1, "skippedAuthExpiredCount": 1, "skippedFailurePausedCount": 0}
     for item, enabled in [(a, True), (b, False), (untouched, False), (other, True)]:
         current = app.store.get_collector(item["id"])["schedule"]
         assert current["enabled"] == enabled == bool(current["nextRunAt"])
@@ -185,8 +190,11 @@ def test_failure_clusters_count_latest_sample_redaction_and_truncation(client, m
 def test_site_roles(user_store, role):
     make_user(user_store, role, role)
     actor = login_client(role, PASSWORDS[role])
-    source()
+    value = source()
     expected = 200 if role == "engineer" else 403
+    policy = {"items": [{"collectorId": value["id"], "expectedRevision": 1}], "cronExpression": "0 3 * * *"}
+    assert actor.post(SITE + "/schedule-policy", json=policy).status_code == expected
+    assert actor.get("/api/v1/overview/summary").status_code == 200
     for path in (SITES, CLUSTERS):
         assert actor.get(path).status_code == expected
     for action in ("pause-schedules", "resume-schedules", "network-policy"):
@@ -197,6 +205,8 @@ def test_sites_exclude_agents(admin):
     _, headers = create(admin, scopes=["read:all", "collectors:write"])
     assert admin.get(SITES, headers=headers).status_code == admin.get(CLUSTERS, headers=headers).status_code == 403
     assert admin.post(SITE + "/pause-schedules", headers=headers).status_code == 403
+    assert admin.post(SITE + "/schedule-policy", headers=headers, json={}).status_code == 403
+    assert admin.get("/api/v1/overview/summary", headers=headers).status_code == 403
 
 
 def test_expiry_requires_verification_and_audit_failure_rolls_back(client, monkeypatch):
@@ -219,7 +229,7 @@ def test_expiry_requires_verification_and_audit_failure_rolls_back(client, monke
     assert client.get(SITES).json()["items"][0]["activeScheduleCount"] == 1
 
 
-def test_legacy_resume_requires_prior_trigger_and_mixed_egress(client):
+def test_legacy_trigger_alone_cannot_authorize_resume_and_mixed_egress(client):
     a, b = source(), source()
     pool = create_pool(client)
     add(client, pool)
@@ -231,7 +241,136 @@ def test_legacy_resume_requires_prior_trigger_and_mixed_egress(client):
             conn.execute("UPDATE collector_schedules SET data=?,revision=5,last_triggered_at=? WHERE collector_id=?",
                          (app.store.dialect.json_param(schedule), triggered, value["id"]))
     site = client.get(SITES).json()["items"][0]
-    assert site["egressSummary"] == "mixed" and site["pausedScheduleCount"] == 1
-    assert client.post(SITE + "/resume-schedules").json()["resumedCount"] == 1
-    assert app.store.get_collector(a["id"])["schedule"]["enabled"]
+    assert site["egressSummary"] == "mixed" and site["pausedScheduleCount"] == 0
+    assert client.post(SITE + "/resume-schedules").json()["resumedCount"] == 0
+    assert not app.store.get_collector(a["id"])["schedule"]["enabled"]
     assert not app.store.get_collector(b["id"])["schedule"]["enabled"]
+
+
+def test_resume_only_manual_and_stagger_in_request_order(client, monkeypatch):
+    values = sorted([source() for _ in range(5)], key=lambda item: item["id"], reverse=True)
+    ids = [value["id"] for value in values]
+    for key in ids:
+        app.store.save_schedule(key, SCHEDULE)
+    for _ in range(3):
+        run(values[1], "failed")
+    assert make_worker(app.store, None).maybe_pause_schedule_after_failures(ids[1])
+    disabled = SCHEDULE | {"enabled": False}
+    app.store.save_schedule(ids[1], disabled)
+    app.store.save_schedule(ids[2], disabled, pause_reason="auth_expired")
+    app.store.save_schedule(ids[3], disabled)
+    other = source("other.org")
+    items = [{"collectorId": key, "expectedRevision": rev} for key, rev in zip(ids, [2, 4, 3, 3, 1], strict=True)]
+    items.append({"collectorId": other["id"], "expectedRevision": 1})
+    policy = {"items": items, "cronExpression": "0 8 * * *", "staggerMinutes": 59}
+    queries = count_queries(monkeypatch)
+    result = client.post(SITE + "/schedule-policy", json=policy).json()
+    validate_schema("SiteScheduleResult", result)
+    assert result["updatedCount"] == 4
+    assert result["conflicts"] == [items[4] | {"actualRevision": 2}, items[5] | {"actualRevision": None}]
+    lock = next(q for q in queries if "SELECT c.id FROM collectors c" in q)
+    assert "ORDER BY c.id" in lock
+    if app.store.dialect.name == "postgresql":
+        assert lock.endswith(" FOR UPDATE")
+    schedules = [app.store.get_collector(key)["schedule"] for key in ids]
+    assert [s["cronExpression"] for s in schedules] == ["0 8 * * *", "10 8 * * *", "20 8 * * *", "30 8 * * *", "22 3 * * *"]
+    assert [s["pauseReason"] for s in schedules] == [None, "consecutive_failures", "auth_expired", "manual", None]
+    assert [bool(s["nextRunAt"]) for s in schedules] == [True, False, False, False, True]
+    assert client.get(SITES).json()["items"][0]["scheduleSummary"]["cronExpression"] == "mixed"
+    assert any(event["action"] == "site.schedule_policy" for event in app.store.list_audit_events())
+    assert client.post(SITE + "/resume-schedules").json() == {
+        "host": "example.org", "resumedCount": 1, "skippedAuthExpiredCount": 1, "skippedFailurePausedCount": 1,
+    }
+    assert app.store.get_collector(ids[3])["schedule"]["pauseReason"] is None
+    assert app.store.save_schedule(ids[1], SCHEDULE)["schedule"]["pauseReason"] is None
+    assert client.post(SITE + "/schedule-policy", json=policy).json()["updatedCount"] == 0
+
+
+def test_policy_rejects_unsafe_or_ambiguous_input(client):
+    item = {"collectorId": source()["id"], "expectedRevision": 1}
+    base = {"items": [item], "cronExpression": "0 8 * * *", "staggerMinutes": 20}
+    for change in ({"items": []}, {"items": [item, item]}, {"items": [item | {"expectedRevision": True}]},
+                   {"cronExpression": "*/5 * * * *"}, {"cronExpression": "45 8 * * *"}, {"cronExpression": "0 8 31 2 *"},
+                   {"staggerMinutes": 60}, {"staggerMinutes": True}, {"preserveEnabled": False}, {"timezone": "invalid"}):
+        assert client.post(SITE + "/schedule-policy", json=base | change).status_code == 422
+    assert app.store.get_collector(item["collectorId"])["schedule"]["revision"] == 1
+
+
+def test_effective_host_limit_on_site_detail_and_worker(client):
+    a, b, c = source("EXAMPLE.org."), source(), source("other.org")
+    with app.store.transaction() as conn:
+        for item, cap in [(a, {"maxConcurrency": 2}), (b, {"maxConcurrency": 8, "requestsPerSecond": 1.5}), (c, {"maxConcurrency": 1})]:
+            network_controls.save_routing(app.store, conn, item, {"rateLimitOverride": cap})
+    expected = {"maxConcurrency": 2, "requestsPerSecond": 1.5}
+    assert client.get(SITES).json()["items"][0]["effectiveRateLimit"] == expected
+    assert client.get("/api/v1/collectors/" + b["id"]).json()["effectiveRateLimit"] == expected
+    assert make_worker(app.store, None)._egress(b).host_limits == {"example.org": expected}
+
+
+def test_summary_counts_all_sources_runs_and_delivery_failures(client, monkeypatch):
+    items = [source() for _ in range(55)]
+    key = items[-1]["id"]
+    sink = app.store.create_sink(key, cipher=None, url="https://example.org/delivery")
+    for event in ("record", "test_ignored"):
+        delivery = app.store.enqueue_delivery(collector_id=key, sink_id=sink["id"], item_event_id=event)
+        app.store.mark_delivery_dead_lettered(delivery["id"])
+    with app.store.transaction() as conn:
+        for index in range(205):
+            app.store.save_run({"id": f"r{index}", "collectorId": key, "status": "succeeded"}, conn)
+    run(items[0], "failed")
+    run(items[1], "partially_succeeded", age=48)
+    run(items[2], "auth_expired", age=180)
+    app.store.save_schedule(items[0]["id"], SCHEDULE)
+    app.store.save_schedule(items[0]["id"], SCHEDULE | {"enabled": False}, pause_reason="consecutive_failures")
+    app.store.save_schedule(items[1]["id"], SCHEDULE)
+    app.store.save_schedule(items[1]["id"], SCHEDULE | {"enabled": False})
+    now = datetime.now(UTC)
+    for item, minutes in zip(items[2:4], (11, 9), strict=True):
+        due = (now - timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+        with monkeypatch.context() as patch:
+            patch.setattr(app.store, "next_schedule_time", lambda *_, stamp=due: stamp)
+            app.store.save_schedule(item["id"], SCHEDULE)
+        detail = client.get("/api/v1/collectors/" + item["id"]).json()
+        validate_schema("ScheduleSummary", detail["scheduleSummary"])
+        assert detail["scheduleSummary"]["overdue"] is (minutes == 11)
+    for path in ("?limit=100", "?page=1&limit=100"):
+        listed = client.get("/api/v1/collectors" + path).json()["items"]
+        assert [row["id"] for row in listed if row["scheduleSummary"]["overdue"]] == [items[2]["id"]]
+    assert client.get(SITES).json()["items"][0]["scheduleSummary"]["overdueCount"] == 1
+    queries = count_queries(monkeypatch)
+    summary = client.get("/api/v1/overview/summary?limit=3").json()
+    assert len(queries) == 3
+    validate_schema("OverviewSummary", summary)
+    assert summary["collectorCount"] == summary["totalAttentionCount"] == 55
+    assert summary["activeScheduleCount"] == summary["pausedScheduleCount"] == 2
+    assert summary["trippedScheduleCount"] == summary["overdueScheduleCount"] == 1
+    assert [v["reason"] for v in summary["attention"]] == ["consecutive_failures", "delivery_failed", "overdue"]
+    assert summary["attention"][1]["deliveryFailureCount"] == 1
+    for name, size, partial in [("runs24h", 24, 0), ("runs7d", 7, 1)]:
+        window = summary[name]
+        assert len(window["trend"]) == size
+        for field, count in dict(total=206 + partial, successful=205, failed=1, partial=partial).items():
+            assert window[field] == count == sum(row[field] for row in window["trend"])
+
+
+def test_racing_reverse_order_policies_update_each_revision_once(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from extrio import sites
+
+    items = [{"collectorId": source()["id"], "expectedRevision": 1} for _ in range(6)]
+    barrier = Barrier(2)
+
+    def submit(reverse):
+        audit = {"tenantId": "tests", "actorId": "operator", "requestId": str(reverse)}
+        body = {"items": items[::-1] if reverse else items, "cronExpression": "0 9 * * *", "staggerMinutes": 29}
+        barrier.wait(timeout=5)
+        return sites.change_site(app.store, "example.org", "schedule-policy", audit, body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(submit, (True, False)))
+    assert sorted((r["updatedCount"], len(r["conflicts"])) for r in results) == [(0, 6), (6, 0)]
+    for item in items:
+        schedule = app.store.get_collector(item["collectorId"])["schedule"]
+        assert schedule["revision"] == 2 and not schedule["enabled"] and schedule["pauseReason"] is None

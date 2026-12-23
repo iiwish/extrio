@@ -380,6 +380,8 @@ async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
     assert app.store.get_checkpoint(collector["id"]) == checkpoint
     assert not app.store.get_collector(collector["id"])["schedule"]["enabled"]
     assert not app.store.get_collector(shared["id"])["schedule"]["enabled"]
+    for item in (collector, shared):
+        assert app.store.get_collector(item["id"])["schedule"]["pauseReason"] == "auth_expired"
     assert app.store.get_collector(unrelated["id"])["schedule"]["enabled"]
     audit = next(e for e in app.store.list_audit_events() if e["action"] == "access_profile.expired")
     assert set(audit["details"]["pausedCollectorIds"]) == {collector["id"], shared["id"]}
@@ -394,6 +396,8 @@ async def test_canary_end_to_end(admin, cipher, https_source, tmp_path, caplog):
     state["mode"] = "echo"
     after = await run()
     assert after["ruleDigest"] == first["ruleDigest"] and after["status"] == "succeeded" and hits[-1][1] == "Bearer new-token"
+    resume = admin.post(f"/api/v1/sites/{collector['sourceHost']}/resume-schedules").json()
+    assert resume["skippedAuthExpiredCount"] == 2 and resume["resumedCount"] == 0
     for fmt in ("jsonl", "csv"):
         export = admin.get("/api/v1/items/export", params={"collectorId": collector["id"], "format": fmt})
         assert export.status_code == 200 and "Notice A" in export.text

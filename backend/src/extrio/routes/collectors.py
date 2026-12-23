@@ -5,7 +5,7 @@ from fastapi import APIRouter, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from extrio import access_profiles as profiles
-from extrio import authz
+from extrio import authz, sites
 from extrio import network_controls as network
 from extrio.collector_lifecycle import (
     LifecycleError,
@@ -33,6 +33,7 @@ from extrio.routes.common import (
     request_audit,
     require_idempotency,
 )
+from extrio.schedule_state import with_schedule_summary
 from extrio.security import SourceUrlError, normalize_source_url
 from extrio.store import (
     DEFAULT_COLLECTION_POLICY,
@@ -150,6 +151,7 @@ def get_collector(collector_id: str, request: Request):
     if authz.authorize(request.state.auth_user, "network.read").allowed:
         with deps.services.store.connect() as conn:
             enriched.update(network.routing(deps.services.store, conn, collector_id))
+            enriched["effectiveRateLimit"] = sites.effective_rate_limit(deps.services.store, conn, collector["sourceHost"])
     enriched["collectionFields"] = version["fields"] if version and version["collectionId"] == collector["collectionId"] else []
     if request.state.auth_user.get("agentTokenId") and collector.get("activeRuleVersion"):
         rule = deps.services.store.get_rule_version(collector["activeRuleVersion"]) or {}
@@ -161,7 +163,7 @@ def get_collector(collector_id: str, request: Request):
             "ruleDigest": spec.get("integrity", {}).get("ruleDigest"),
             "fields": [{"key": k, "required": bool(v.get("required"))} for k, v in fields.items()],
         }
-    return enriched
+    return with_schedule_summary(enriched)
 
 
 @router.patch("/api/v1/collectors/{collector_id}")

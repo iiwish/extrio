@@ -1384,7 +1384,7 @@ class Store:
         next_local = croniter(expression, current.astimezone(ZoneInfo(timezone))).get_next(datetime)
         return next_local.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
-    def save_schedule(self, collector_id: str, values: dict[str, Any], connection=None) -> dict[str, Any]:
+    def save_schedule(self, collector_id: str, values: dict[str, Any], connection=None, *, pause_reason="manual") -> dict[str, Any]:
         normalized = self.validate_schedule(values)
         with nullcontext(connection) if connection is not None else self.transaction() as connection:
             from extrio.collection_workflows import lock_collector
@@ -1402,15 +1402,19 @@ class Store:
             revision = int(existing.get("revision", 0)) + 1 if existing else 1
             schedule_id = existing.get("id") if existing else stable_id("schedule", collector_id.removeprefix("collector_"), 120)
             updated_at = utc_now()
+            # A disabled cron edit must never turn a breaker into a manual pause.
+            reason = None
+            if existing and not normalized["enabled"]:
+                reason = pause_reason if existing["enabled"] else existing.get("pauseReason")
             schedule = {
                 "id": schedule_id,
                 "collectorId": collector_id,
                 "revision": revision,
                 **normalized,
-                # Saving a disabled cron for the first time does not opt the source into site-wide resume.
-                "paused": bool(not normalized["enabled"] and existing and (
-                    existing["enabled"] or existing.get("paused", existing.get("lastTriggeredAt"))
-                )),
+                "paused": reason is not None,
+                "pauseReason": reason,
+                "lastSkippedAt": (existing or {}).get("lastSkippedAt"),
+                "lastSkipReason": (existing or {}).get("lastSkipReason"),
                 "lastTriggeredAt": existing.get("lastTriggeredAt") if existing else None,
                 "nextRunAt": self.next_schedule_time(normalized["cronExpression"], normalized["timezone"])
                 if normalized["enabled"]
@@ -1419,11 +1423,14 @@ class Store:
             }
             connection.execute(
                 """
-                INSERT INTO collector_schedules(id, collector_id, revision, enabled, next_run_at, last_triggered_at, data, updated_at)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO collector_schedules(
+                    id, collector_id, revision, enabled, next_run_at, last_triggered_at, pause_reason, data, updated_at
+                )
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(collector_id) DO UPDATE SET
                     revision=excluded.revision, enabled=excluded.enabled, next_run_at=excluded.next_run_at,
-                    last_triggered_at=excluded.last_triggered_at, data=excluded.data, updated_at=excluded.updated_at
+                    last_triggered_at=excluded.last_triggered_at, pause_reason=excluded.pause_reason,
+                    data=excluded.data, updated_at=excluded.updated_at
                 """,
                 (
                     schedule_id,
@@ -1432,6 +1439,7 @@ class Store:
                     self.dialect.bool_param(schedule["enabled"]),
                     schedule["nextRunAt"],
                     schedule["lastTriggeredAt"],
+                    reason,
                     self.dialect.json_param(schedule),
                     updated_at,
                 ),
@@ -1461,7 +1469,7 @@ class Store:
         with self.transaction() as connection:
             rows = connection.execute(
                 f"SELECT data FROM collector_schedules WHERE enabled={self.dialect.bool_true()} "
-                "AND next_run_at IS NOT NULL AND next_run_at<=? ORDER BY next_run_at, collector_id",
+                "AND next_run_at IS NOT NULL AND next_run_at<=? ORDER BY collector_id",
                 (instant_iso,),
             ).fetchall()
             for row in rows:
@@ -1522,10 +1530,10 @@ class Store:
                     schedule["timezone"],
                     instant,
                 )
-                schedule.update(lastTriggeredAt=scheduled_at, nextRunAt=next_run_at, updatedAt=created_at)
+                schedule.update(nextRunAt=next_run_at, updatedAt=created_at)
                 connection.execute(
-                    "UPDATE collector_schedules SET next_run_at=?, last_triggered_at=?, data=?, updated_at=? WHERE id=?",
-                    (next_run_at, scheduled_at, self.dialect.json_param(schedule), created_at, schedule["id"]),
+                    "UPDATE collector_schedules SET next_run_at=?, data=?, updated_at=? WHERE id=?",
+                    (next_run_at, self.dialect.json_param(schedule), created_at, schedule["id"]),
                 )
                 collector = self.get_collector(schedule["collectorId"], connection)
                 if collector:
@@ -1551,10 +1559,32 @@ class Store:
             if not row:
                 raise KeyError(occurrence_key)
             occurrence = self._decode(row)
+            # Dispatcher holds the collector lock. Persist the receipt, schedule and
+            # embedded snapshot together, without changing the operator revision.
+            now = utc_now()
+            if reason and not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", reason):
+                reason = "DISPATCH_BLOCKED"
+            schedule = self._decode(connection.execute(
+                "SELECT data FROM collector_schedules WHERE id=?", (occurrence["scheduleId"],)
+            ).fetchone())
+            if schedule:
+                if status == "skipped":
+                    schedule.update(lastSkippedAt=now, lastSkipReason=reason)
+                elif status == "dispatched":
+                    schedule["lastTriggeredAt"] = max(schedule.get("lastTriggeredAt") or "", occurrence["scheduledAt"])
+                schedule["updatedAt"] = now
+                connection.execute(
+                    "UPDATE collector_schedules SET last_triggered_at=?,last_skipped_at=?,last_skip_reason=?,"
+                    "data=?,updated_at=? WHERE id=?",
+                    (schedule.get("lastTriggeredAt"), schedule.get("lastSkippedAt"), schedule.get("lastSkipReason"),
+                     self.dialect.json_param(schedule), now, schedule["id"]),
+                )
+                if collector := self.get_collector(occurrence["collectorId"], connection):
+                    self.save_collector({**collector, "schedule": schedule}, connection)
             occurrence.update(status=status, runId=run_id, reason=reason)
             connection.execute(
                 "UPDATE schedule_occurrences SET status=?, run_id=?, reason=?, data=?, updated_at=? WHERE occurrence_key=?",
-                (status, run_id, reason, self.dialect.json_param(occurrence), utc_now(), occurrence_key),
+                (status, run_id, reason, self.dialect.json_param(occurrence), now, occurrence_key),
             )
 
     def save_checkpoint(self, checkpoint: dict[str, Any], connection: DialectConnection | None = None) -> None:

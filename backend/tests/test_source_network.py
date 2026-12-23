@@ -497,3 +497,55 @@ async def test_host_gate_caps_memory_cooldown_without_shortening_recovery_hint()
         assert network.retry_after == 86400
         remaining = network.host_gates["127.0.0.1"].cooldown.when() - asyncio.get_running_loop().time()
         assert 3599 < remaining <= 3600
+
+
+async def test_gate_jitter_and_adaptive_intervals_are_bounded_and_recover():
+    samples = []
+    async with SourceNetwork({"example.test"}, jitter=lambda: samples.append(True) or 0.2) as network:
+        node = {"id": "route", "default_rps_per_egress": 2, "max_concurrency_per_egress": 4}
+        async with network._host_turn("example.test", node):
+            pass
+        for gate, baseline in [(network.host_gates["example.test"], 0.25), (network.egress_gates[("example.test", "route")], 0.5)]:
+            assert gate.ready_at(network) == pytest.approx(gate.last_start + baseline * 1.2, abs=1e-6)
+            gate.observe(200, 3.1, None)
+            assert gate.interval() == 2 * baseline
+            for _ in range(4):
+                gate.observe(200, 0.1, None)
+            assert gate.interval() == 2 * baseline
+            gate.observe(200, 0.1, None)
+            assert gate.interval() == baseline * 1.5
+            for _ in range(5):
+                gate.observe(200, 0.1, None)
+            assert gate.interval() == baseline
+            for _ in range(20):
+                gate.observe(503, 0.1, None)
+            assert gate.interval() == 15
+        assert len(samples) == 1
+
+
+async def test_slow_and_recoverable_responses_feed_host_gate(monkeypatch):
+    from extrio import source_network
+
+    now = [100.0]
+    monkeypatch.setattr(source_network, "monotonic", lambda: now[0])
+    statuses = iter([200, 503, 429, 200])
+
+    def respond(_):
+        status = next(statuses)
+        now[0] += 3.1 if status == 200 else 0.1
+        return httpx.Response(status, headers={"retry-after": "0"} if status == 429 else {})
+
+    url = "http://127.0.0.1/"
+    async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, jitter=lambda: 0, transport=httpx.MockTransport(respond)) as net:
+        assert (await net.fetch(url)).status == 200
+        gate = net.host_gates["127.0.0.1"]
+        assert gate.interval() == 0.5
+        assert (await net.fetch(url)).status == 503
+        assert gate.interval() == 1
+        now[0] += 1
+        with pytest.raises(SourceNetworkError, match="source_rate_limited"):
+            await net.fetch(url)
+        assert gate.interval() == 2 and net.requests_used == 3
+        assert net.rate_limit_response.status == 429
+        now[0] += 2
+        assert (await net.fetch(url)).status == 200

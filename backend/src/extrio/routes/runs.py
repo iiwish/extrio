@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from extrio import authz
 from extrio.bounded_recovery import for_run, get, public, request_stop, start
 from extrio.local_evidence import evidence_status
+from extrio.overview_summary import overview_summary
 from extrio.routes import dependencies as deps
 from extrio.routes.common import (
     RequestBody,
@@ -119,6 +120,11 @@ def reprocess_rejected(
         response.headers["Location"] = operation["statusUrl"]
         db.record(scope, idempotency_key, body, 202, operation)
         return operation
+
+
+@router.get("/api/v1/overview/summary")
+def get_overview_summary(limit: int = Query(50, ge=1, le=200)):
+    return overview_summary(deps.services.store, limit)
 
 
 @router.get("/api/v1/overview")

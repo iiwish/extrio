@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from extrio import access_profiles as profiles
-from extrio import network_controls, proxy_pools, run_failure_messages
+from extrio import network_controls, proxy_pools, run_failure_messages, sites
 from extrio.collector_lifecycle import LifecycleError, require_active
 from extrio.config import get_settings
 from extrio.contracts import ContractBundle
@@ -192,12 +192,15 @@ class Worker:
         return value
 
     def _egress(self, collector, run=None):
-        config, nodes = network_controls.plan(self.store, collector["id"], bool(profiles.collector_ref(collector)))
+        slots = getattr(self, "slots", None)
+        with self.store.connect() as conn:
+            config, nodes = network_controls.plan(self.store, collector["id"], bool(profiles.collector_ref(collector)), conn)
+            settings = slots.settings if slots else network_controls.settings_for(self.store, connection=conn)
+            host = sites.normalize(collector["sourceHost"])
+            config["hostLimits"] = {host: sites.effective_rate_limit(self.store, conn, host, settings)}
         if run and nodes:
             preferred = run.get("egressSummary", {}).get("endpointId")
             nodes.sort(key=lambda node: node["id"] != preferred)
-        slots = getattr(self, "slots", None)
-        settings = network_controls.settings_for(self.store) if not slots else None
         return Egress(self.store, getattr(self, "cipher", None), config, nodes, lambda: slots.settings if slots else settings)
 
     def _progress(
@@ -623,7 +626,7 @@ class Worker:
                 return False
             values = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
             values["enabled"] = False
-            updated = self.store.save_schedule(collector_id, values, connection)
+            updated = self.store.save_schedule(collector_id, values, connection, pause_reason="consecutive_failures")
             self.store._append_audit_event(
                 connection,
                 tenant_id=get_settings().tenant_id,

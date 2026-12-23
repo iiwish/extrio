@@ -371,7 +371,7 @@ def expire(store, conn, exc, collector_id):
             schedule = store.ensure_schedule(identity, conn)["schedule"]
             if schedule["enabled"]:
                 settings = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
-                store.save_schedule(identity, {**settings, "enabled": False}, conn)
+                store.save_schedule(identity, {**settings, "enabled": False}, conn, pause_reason="auth_expired")
                 paused.append(identity)
         store._append_audit_event(
             conn,

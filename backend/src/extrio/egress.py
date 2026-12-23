@@ -17,6 +17,7 @@ class Egress:
         self.cipher = cipher
         self.mode = config["egressPolicy"]["mode"]
         self.override = config["rateLimitOverride"] or {}
+        self.host_limits = config.get("hostLimits", {})
         self.nodes = nodes
         self.limits = limits
         self.current = nodes[0] if nodes else None

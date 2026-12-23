@@ -3,6 +3,7 @@
 import asyncio
 import ipaddress
 import logging
+import random
 import socket
 import ssl
 import weakref
@@ -88,6 +89,16 @@ class SourceResponse:
         return self
 
 
+ADAPTIVE_INTERVAL_LIMIT = 15.0
+RECOVERY_SUCCESSES = 5
+SLOW_RESPONSE_SECONDS = 3.0
+
+
+def _jitter():
+    # Never shorten the configured minimum start-to-start interval.
+    return random.uniform(0, 0.25)
+
+
 class _HostGate:
     """Pace normal traffic on the Worker loop. bounded_recovery persists 429 cooldowns across processes."""
 
@@ -95,6 +106,9 @@ class _HostGate:
         self.policies: weakref.WeakKeyDictionary[SourceNetwork, tuple[float, int]] = weakref.WeakKeyDictionary()
         self.in_flight = 0
         self.last_start: float | None = None
+        self.jitter = 0.0
+        self.adaptive_interval = 0.0
+        self.successes = 0
         self.changed = asyncio.Event()
         self.cooldown: asyncio.TimerHandle | None = None
         self.backoff = 30
@@ -136,6 +150,28 @@ class _HostGate:
         self.cooldown = None
         self.changed.set()
 
+    def interval(self):
+        baseline = max(spacing for spacing, _ in self.policies.values())
+        return max(baseline, self.adaptive_interval)
+
+    def observe(self, status, elapsed, hint):
+        if not self.policies:
+            return
+        if elapsed > SLOW_RESPONSE_SECONDS or status == 503 or (status == 429 and hint is not None and hint <= ADAPTIVE_INTERVAL_LIMIT):
+            self.adaptive_interval = min(ADAPTIVE_INTERVAL_LIMIT, self.interval() * 2)
+            self.successes = 0
+        elif 200 <= status < 300 and self.adaptive_interval:
+            self.successes += 1
+            if self.successes == RECOVERY_SUCCESSES:
+                baseline = max(spacing for spacing, _ in self.policies.values())
+                self.adaptive_interval -= max(0.1, baseline / 2)
+                if self.adaptive_interval <= baseline:
+                    self.adaptive_interval = 0.0
+                self.successes = 0
+        else:
+            self.successes = 0
+        self.changed.set()
+
     def ready_at(self, network):
         if network not in self.policies:
             raise SourceNetworkError("source_network_closed")
@@ -146,7 +182,7 @@ class _HostGate:
                 raise SourceNetworkError("source_rate_limited")
         if self.in_flight >= min(limit for _, limit in self.policies.values()):
             return float("inf")
-        return (self.last_start or 0) + max(spacing for spacing, _ in self.policies.values())
+        return 0 if self.last_start is None else self.last_start + self.interval() * (1 + self.jitter)
 
 
 class HostTotalGate(_HostGate):
@@ -178,7 +214,9 @@ class SourceNetwork:
         redirect_upgrade_hook: Callable[[str, str], str | None] | None = None,
         credentials: CredentialProvider | None = None,
         egress: Egress | None = None,
+        jitter: Callable[[], float] = _jitter,
     ):
+        self.jitter = jitter
         self.egress = egress
         if egress:
             if credentials and (egress.mode == "pool" or any(node["mode"] != "static_pool" for node in egress.nodes)):
@@ -213,6 +251,7 @@ class SourceNetwork:
         self.next_request_at = 0.0
         self.requests_used = 0
         self.rate_limit_response: SourceResponse | None = None
+        self._circuit_open = False
         self.retry_after: int | None = None
 
     def close(self):
@@ -221,6 +260,9 @@ class SourceNetwork:
         self.closed = True
         for gate in (*self.host_gates.values(), *self.egress_gates.values()):
             gate.policies.pop(self, None)
+            if not gate.policies:
+                gate.adaptive_interval = 0.0
+                gate.successes = 0
             gate.changed.set()
         self.host_gates.clear()
         self.egress_gates.clear()
@@ -263,18 +305,21 @@ class SourceNetwork:
             if self.closed:
                 raise SourceNetworkError("source_network_closed")
             limits = self.egress.limits() if self.egress else None
+            cap = self.egress.host_limits.get(host, {}) if self.egress else {}
             outer.policies[self] = (
-                max(self.spacing, 1 / (limits.defaultHostMaxRps if limits else 4)),
-                min(self.max_concurrency, limits.defaultHostMaxConcurrency if limits else 4),
+                max(self.spacing, 1 / min(limits.defaultHostMaxRps if limits else 4, cap.get("requestsPerSecond", 32))),
+                min(self.max_concurrency, limits.defaultHostMaxConcurrency if limits else 4, cap.get("maxConcurrency", 32)),
             )
             outer.changed.clear()
             start = max(self.next_request_at, *(gate.ready_at(self) for gate in gates))
             now = monotonic()
             if start <= now:
+                jitter = min(0.25, max(0.0, self.jitter()))
                 for gate in gates:
+                    gate.jitter = jitter
                     gate.last_start = now
                     gate.in_flight += 1
-                    gate.retain(max(spacing for spacing, _ in gate.policies.values()))
+                    gate.retain(gate.interval() * (1 + jitter))
                 self.next_request_at = now + self.spacing
                 break
             try:
@@ -283,7 +328,7 @@ class SourceNetwork:
             except TimeoutError:
                 pass
         try:
-            yield gates[-1]
+            yield gates
         finally:
             for gate in gates:
                 gate.in_flight -= 1
@@ -354,7 +399,7 @@ class SourceNetwork:
             raise SourceNetworkError("invalid_source_request")
         trusted_chain = not (robots or anonymous)
         for _hop in range(self.max_redirects + 1):
-            if self.rate_limit_response is not None:
+            if self._circuit_open:
                 raise SourceNetworkError("source_rate_limited")
             if respect_robots:
                 await self.check_robots(url, within_slot=True)
@@ -396,8 +441,9 @@ class SourceNetwork:
             candidates = sorted(route.nodes, key=lambda n: n is not route.current)
             candidates = [n for n in candidates if n["state"] in ("healthy", "degraded")][:3]
         for node in candidates:
-            async with self._host_turn(tls_name, node) as gate:
-                if self.rate_limit_response is not None:
+            async with self._host_turn(tls_name, node) as gates:
+                gate = gates[-1]
+                if self._circuit_open:
                     raise SourceNetworkError("source_rate_limited")
                 if node and not await asyncio.to_thread(route.available, node):
                     continue
@@ -415,7 +461,9 @@ class SourceNetwork:
                 token = _private_hop.set(bool(self.credentials or node or post or headers or urlsplit(url).query))
                 try:
                     async with asyncio.timeout(self.request_timeout):
+                        started = monotonic()
                         result = await self._request(url, pinned_url, host_header, tls_name, headers, robots, node, post)
+                        elapsed = monotonic() - started
                 except TimeoutError:
                     raise SourceNetworkError("source_request_timed_out") from None
                 except (httpx.ProxyError, httpx.ConnectTimeout, httpx.ConnectError, SOCKSError) as exc:
@@ -431,13 +479,25 @@ class SourceNetwork:
                     raise SourceNetworkError("source_connection_failed") from None
                 finally:
                     _private_hop.reset(token)
-                if node:
-                    await route.record(node)
                 hint = retry_after_seconds(result.headers.get("retry-after"))
                 if hint is not None:
                     self.retry_after = max(self.retry_after or 0, hint)
+                for current in gates:
+                    current.observe(result.status, elapsed, hint)
+                short_hold = result.status in (429, 503) and hint is not None and hint <= ADAPTIVE_INTERVAL_LIMIT
+                if short_hold:
+                    for current in gates:
+                        current.defer(hint)
+                if node:
+                    await route.record(node)
+                if result.status == 429 and short_hold:
+                    # Keep the response for evidence without permanently blocking this Run.
+                    if not self._circuit_open:
+                        self.rate_limit_response = result
+                    raise SourceNetworkError("source_rate_limited")
                 denied = (
                     result.status == 429
+                    or (result.status == 503 and hint is not None and hint > ADAPTIVE_INTERVAL_LIMIT)
                     or (result.status == 403 and not robots)
                     or (
                         result.status == 200
@@ -451,7 +511,8 @@ class SourceNetwork:
                     self.retry_after = max(self.retry_after or 0, delay)
                     if result.status == 403 and self.credentials:
                         self.credentials.probe(403)
-                    if result.status in (429, 200):
+                    if result.status in (429, 503, 200):
+                        self._circuit_open = True
                         self.rate_limit_response = result
                         raise SourceNetworkError("source_rate_limited")
                 else:
@@ -503,7 +564,7 @@ class SourceNetwork:
             return self.clients[key]
 
     async def _request_once(self, url, pinned_url, host_header, tls_name, *, headers, robots, node, compatibility, post=None):
-        if self.rate_limit_response is not None:
+        if self._circuit_open:
             raise SourceNetworkError("source_rate_limited")
         if self.budget.max_requests is not None and self.requests_used >= self.budget.max_requests:
             raise SourceNetworkError("source_request_budget_exceeded")

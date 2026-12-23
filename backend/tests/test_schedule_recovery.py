@@ -208,3 +208,79 @@ async def test_workers_dispatch_due_schedule_and_recovery_without_api(scheduled_
         (row,) = conn.execute("SELECT status,run_id FROM schedule_occurrences").fetchall()
         assert row["status"] == "dispatched" and row["run_id"] == scheduled["id"]
         assert conn.execute("SELECT COUNT(*) AS n FROM jobs WHERE status='queued'").fetchone()["n"] == 2
+
+
+def test_claim_and_forbidden_overlap_are_not_triggers(scheduled_store):
+    store, key = scheduled_store
+    first = claim(store)
+    assert store.get_collector(key)["schedule"]["lastTriggeredAt"] is None
+    poll_once()
+    assert store.get_collector(key)["schedule"]["lastTriggeredAt"] == first["scheduledAt"]
+    second, = store.claim_due_schedules(datetime.now(UTC) + timedelta(days=2))
+    poll_once()
+    assert occurrence_state(store, second["occurrenceKey"])["status"] == "skipped"
+    schedule = store.get_collector(key)["schedule"]
+    assert schedule["lastTriggeredAt"] == first["scheduledAt"]
+    assert schedule["lastSkipReason"] == "RUN_ALREADY_ACTIVE" and schedule["lastSkippedAt"]
+    with store.connect() as conn:
+        row = conn.execute("SELECT last_skipped_at,last_skip_reason,last_triggered_at FROM collector_schedules WHERE collector_id=?",
+                           (key,)).fetchone()
+        assert row["last_skipped_at"] == schedule["lastSkippedAt"]
+        assert row["last_skip_reason"] == schedule["lastSkipReason"]
+        assert row["last_triggered_at"] == first["scheduledAt"]
+
+
+def test_cooling_host_and_unavailable_proxy_leave_safe_skip_codes(scheduled_store):
+    store, key = scheduled_store
+    claim(store)
+    source = store.get_collector(key)
+    batch = {"id": "batch_test", "hosts": [source["sourceHost"]]}
+    with store.transaction() as conn:
+        conn.execute("""INSERT INTO recovery_batches(id,seed_run_id,collector_id,status,data,created_at,updated_at)
+                        VALUES('batch_test','seed',?,'cooling_down',?,'2026','2026')""", (key, store.dialect.json_param(batch)))
+    poll_once()
+    assert store.get_collector(key)["schedule"]["lastSkipReason"] == "SOURCE_RECOVERY_ACTIVE"
+    with store.transaction() as conn:
+        conn.execute("UPDATE recovery_batches SET status='completed'")
+        conn.execute("UPDATE collectors SET egress_policy_json=? WHERE id=?",
+                     (store.dialect.json_param({"mode": "pool", "poolId": "unavailable"}), key))
+    store.claim_due_schedules(datetime.now(UTC) + timedelta(days=2))
+    poll_once()
+    schedule = store.get_collector(key)["schedule"]
+    assert schedule["lastSkipReason"] == "PROXY_UNAVAILABLE" and not schedule["lastTriggeredAt"]
+    assert not store.list_runs()
+
+
+def test_upgrade_recovers_breakers_and_corrects_legacy_trigger(tmp_path, monkeypatch, databases):
+    store = Store(tmp_path / "upgrade.db", database_url=databases[0])
+    previous = {name: path for name, path in store._migration_paths().items() if name < "023"}
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_migration_paths", lambda: previous)
+        store.initialize(migrate=True)
+    encode = store.dialect.json_param
+    stamp = "2026-01-01T08:00:00Z"
+    with store.transaction() as conn:
+        for key in ("manual", "expired", "failed", "never"):
+            schedule = {**DEFAULT_COLLECTOR_SCHEDULE, "collectorId": key, "paused": key != "never", "revision": 3}
+            conn.execute("INSERT INTO collectors(id,data,created_at,updated_at) VALUES(?,?,?,?)",
+                         (key, encode({"id": key, "schedule": schedule}), stamp, stamp))
+            conn.execute("""INSERT INTO collector_schedules(id,collector_id,enabled,revision,last_triggered_at,data,updated_at)
+                            VALUES(?,?,?,3,?,?,?)""",
+                         (key, key, store.dialect.bool_param(False), stamp if key != "never" else None, encode(schedule), stamp))
+        for key, action in [("expired", "access_profile.expired"), ("failed", "schedule.auto_paused")]:
+            store._append_audit_event(
+                conn, tenant_id="tests", target_type="collector", target_id=key,
+                audit={"action": action, "actorId": "system", "requestId": "migration", "details": {"pausedCollectorIds": ["expired"]}},
+                before_digest=None, after_digest=None,
+            )
+        conn.execute("""INSERT INTO schedule_occurrences(occurrence_key,schedule_id,collector_id,scheduled_at,status,reason,
+                        data,created_at,updated_at) VALUES('skip','manual','manual',?,'skipped','RUN_ALREADY_ACTIVE',?,?,?)""",
+                     (stamp, encode({}), stamp, stamp))
+    store.initialize(migrate=True)
+    store.initialize(migrate=False)
+    for key, expected in [("manual", "manual"), ("expired", "auth_expired"), ("failed", "consecutive_failures"), ("never", None)]:
+        assert store.get_collector(key)["schedule"]["pauseReason"] == expected
+    schedule = store.get_collector("manual")["schedule"]
+    assert schedule["lastTriggeredAt"] is None and schedule["lastSkipReason"] == "RUN_ALREADY_ACTIVE"
+    assert schedule["lastSkippedAt"] == stamp
+    store.close()

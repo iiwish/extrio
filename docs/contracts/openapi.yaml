@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.23.0
+  version: 1.24.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -57,7 +57,7 @@ paths:
   /sites/{host}/resume-schedules:
     post:
       operationId: resumeSiteSchedules
-      description: Administrator or engineer session. Resume recorded pauses or previously triggered legacy schedules. Skip unverified authentication failures and unavailable or stale profile bindings.
+      description: Administrator or engineer session. Resume only explicit manual pauses. Never resume failure or authentication breakers. Skip unverified authentication failures and unavailable or stale profile bindings.
       parameters:
         - {in: path, name: host, required: true, schema: {type: string}}
       responses:
@@ -66,6 +66,24 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/SiteResumeResult'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /sites/{host}/schedule-policy:
+    post:
+      operationId: updateSiteSchedulePolicy
+      description: Administrator or engineer session. Update selected active sources on the normalized host, preserving enabled state and pause reasons. Conflicts do not block other items.
+      parameters:
+        - {in: path, name: host, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SiteSchedulePolicy'}
+      responses:
+        '200':
+          description: Applied updates and skipped revisions.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SiteScheduleResult'}
         default: {$ref: '#/components/responses/PlatformError'}
   /sites/{host}/network-policy:
     post:
@@ -1884,6 +1902,19 @@ paths:
                 $ref: '#/components/schemas/AiRunDetail'
         default:
           $ref: '#/components/responses/PlatformError'
+  /overview/summary:
+    get:
+      operationId: getOverviewSummary
+      description: Browser session. Workspace counts and rolling UTC windows over all persisted runs. Only the attention list is limited.
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
+      responses:
+        '200':
+          description: Snapshot with 24 hourly and seven daily buckets, oldest first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OverviewSummary'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /overview:
     get:
       operationId: getOverview
@@ -2709,6 +2740,73 @@ components:
         lastErrorCode: {type: [string, 'null']}
         createdAt: {type: string}
         updatedAt: {type: string}
+    PauseReason:
+      enum: [manual, consecutive_failures, auth_expired, null]
+    ScheduleSummary:
+      type: object
+      additionalProperties: false
+      required: [revision, enabled, cronExpression, timezone, nextRunAt, pauseReason, lastSkippedAt, lastSkipReason, overdue]
+      properties:
+        revision: {type: integer, minimum: 1}
+        enabled: {type: boolean}
+        cronExpression: {type: string}
+        timezone: {type: string}
+        nextRunAt: {type: [string, 'null'], format: date-time}
+        pauseReason: {$ref: '#/components/schemas/PauseReason'}
+        lastSkippedAt: {type: [string, 'null'], format: date-time}
+        lastSkipReason: {type: [string, 'null'], description: Sanitized dispatch blocker code.}
+        overdue: {type: boolean, description: Enabled and more than ten minutes past nextRunAt.}
+    EffectiveRateLimit:
+      type: object
+      additionalProperties: false
+      description: Static host ceiling across active sources and platform defaults. Runtime backoff and per-egress caps can further reduce throughput.
+      required: [maxConcurrency, requestsPerSecond]
+      properties:
+        maxConcurrency: {type: integer, minimum: 1}
+        requestsPerSecond: {type: number, exclusiveMinimum: 0}
+    SiteSchedulePolicy:
+      type: object
+      additionalProperties: false
+      required: [items, cronExpression]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: Unique collector IDs in stagger order. expectedRevision is the schedule revision.
+          items:
+            type: object
+            additionalProperties: false
+            required: [collectorId, expectedRevision]
+            properties:
+              collectorId: {type: string, minLength: 1, maxLength: 128}
+              expectedRevision: {type: integer, minimum: 1}
+        cronExpression: {type: string, minLength: 9, maxLength: 120, description: Valid five-field cron.}
+        timezone: {type: string, const: Asia/Shanghai, default: Asia/Shanghai}
+        staggerMinutes:
+          type: integer
+          minimum: 0
+          maximum: 59
+          default: 0
+          description: Positive values require a fixed minute and no hour rollover. Offset is floor(zero-based index * (staggerMinutes + 1) / item count). Conflicts retain their slots.
+        preserveEnabled: {type: boolean, const: true, default: true}
+    SiteScheduleResult:
+      type: object
+      additionalProperties: false
+      required: [host, updatedCount, conflicts]
+      properties:
+        host: {type: string}
+        updatedCount: {type: integer, minimum: 0}
+        conflicts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [collectorId, expectedRevision, actualRevision]
+            properties:
+              collectorId: {type: string}
+              expectedRevision: {type: integer, minimum: 1}
+              actualRevision: {type: [integer, 'null'], description: Null for missing or out-of-scope sources.}
     SiteList:
       type: object
       additionalProperties: false
@@ -2720,16 +2818,26 @@ components:
     Site:
       type: object
       additionalProperties: false
-      required: [host, health, collectorCount, activeScheduleCount, pausedScheduleCount, authenticatedCollectorCount, rateLimitOverrideCount, egressSummary, recentRuns, failedRuns, lastRunAt, successRate]
+      required: [host, health, collectorCount, effectiveRateLimit, scheduleSummary, activeScheduleCount, pausedScheduleCount, authenticatedCollectorCount, rateLimitOverrideCount, egressSummary, recentRuns, failedRuns, lastRunAt, successRate]
       properties:
         host: {type: string}
         health:
           description: Healthy for successes only, degraded for both successes and failures, failing for failures only, idle for neither.
           enum: [healthy, degraded, failing, idle]
         collectorCount: {type: integer, minimum: 1}
+        effectiveRateLimit: {$ref: '#/components/schemas/EffectiveRateLimit'}
+        scheduleSummary:
+          type: object
+          additionalProperties: false
+          required: [cronExpression, timezone, nextRunAt, overdueCount]
+          properties:
+            cronExpression: {type: [string, 'null'], description: Common cron or mixed.}
+            timezone: {type: [string, 'null'], description: Common timezone or mixed.}
+            nextRunAt: {type: [string, 'null'], format: date-time, description: Earliest enabled due time.}
+            overdueCount: {type: integer, minimum: 0}
         activeScheduleCount: {type: integer, minimum: 0}
         pausedScheduleCount:
-          description: Disabled schedules with a recorded pause or legacy evidence of a prior trigger.
+          description: Disabled schedules with a recorded pause reason including automatic breakers.
           type: integer
           minimum: 0
         authenticatedCollectorCount: {type: integer, minimum: 0}
@@ -2758,11 +2866,12 @@ components:
     SiteResumeResult:
       type: object
       additionalProperties: false
-      required: [host, resumedCount, skippedAuthExpiredCount]
+      required: [host, resumedCount, skippedAuthExpiredCount, skippedFailurePausedCount]
       properties:
         host: {type: string}
         resumedCount: {type: integer, minimum: 0}
         skippedAuthExpiredCount: {type: integer, minimum: 0}
+        skippedFailurePausedCount: {type: integer, minimum: 0}
     SiteNetworkInput:
       type: object
       minProperties: 1
@@ -4999,6 +5108,7 @@ components:
       type: object
       required: [id, name, intent, sourceUrl, sourceHost, status, collectionId, collectionName, collectionVersion, activeRuleVersion, activeCollectionPolicyId, activeOperationId, latestRunId, updatedAt]
       properties:
+        scheduleSummary: {$ref: '#/components/schemas/ScheduleSummary'}
         deliverySummary:
           type: object
           required: [targets, enabled, failures]
@@ -5068,6 +5178,7 @@ components:
         - type: object
           required: [candidate, previewItems, reviewDecisions, collectionPolicy, checkpoint, schedule]
           properties:
+            effectiveRateLimit: {$ref: '#/components/schemas/EffectiveRateLimit'}
             egressPolicy: {$ref: '#/components/schemas/EgressPolicy'}
             rateLimitOverride: {$ref: '#/components/schemas/RateLimitOverride'}
             activeRule: {type: object}
@@ -5490,7 +5601,11 @@ components:
         overlapPolicy:
           type: string
           const: forbid
+        pauseReason: {$ref: '#/components/schemas/PauseReason'}
+        lastSkippedAt: {type: [string, 'null'], format: date-time}
+        lastSkipReason: {type: [string, 'null']}
         lastTriggeredAt:
+          description: Scheduled instant of the most recent successful dispatch.
           type: [string, 'null']
           format: date-time
         nextRunAt:
@@ -5975,6 +6090,59 @@ components:
               operationId:
                 type: string
                 minLength: 1
+    OverviewSummary:
+      type: object
+      additionalProperties: false
+      required: [generatedAt, collectorCount, activeCollectorCount, activeScheduleCount, pausedScheduleCount, trippedScheduleCount, overdueScheduleCount, runs24h, runs7d, totalAttentionCount, attention]
+      properties:
+        generatedAt: {type: string, format: date-time}
+        collectorCount: {type: integer, minimum: 0, description: All non-deleted sources including archived.}
+        activeCollectorCount: {type: integer, minimum: 0}
+        activeScheduleCount: {type: integer, minimum: 0}
+        pausedScheduleCount: {type: integer, minimum: 0, description: Includes both automatic breakers and manual pauses of active sources.}
+        trippedScheduleCount: {type: integer, minimum: 0, description: Subset paused for authentication or consecutive failures.}
+        overdueScheduleCount: {type: integer, minimum: 0}
+        runs24h: {$ref: '#/components/schemas/RunWindow'}
+        runs7d: {$ref: '#/components/schemas/RunWindow'}
+        totalAttentionCount: {type: integer, minimum: 0}
+        attention:
+          type: array
+          description: Active sources ordered by highest priority reason then most recent update. One entry per source.
+          items:
+            type: object
+            additionalProperties: false
+            required: [collectorId, name, host, reason, deliveryFailureCount, latestRunStatus, pauseReason, overdue]
+            properties:
+              collectorId: {type: string}
+              name: {type: string}
+              host: {type: string}
+              reason: {enum: [auth_expired, consecutive_failures, delivery_failed, overdue, run_failed, partial, needs_review]}
+              deliveryFailureCount: {type: integer, minimum: 0}
+              latestRunStatus: {type: [string, 'null']}
+              pauseReason: {$ref: '#/components/schemas/PauseReason'}
+              overdue: {type: boolean}
+    RunWindow:
+      type: object
+      additionalProperties: false
+      required: [total, successful, partial, failed, trend]
+      properties:
+        total: {type: integer, minimum: 0, description: Includes in-flight runs.}
+        successful: {type: integer, minimum: 0}
+        partial: {type: integer, minimum: 0}
+        failed: {type: integer, minimum: 0, description: "Includes cancellation, timeout and expired authentication."}
+        trend:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, end, total, successful, partial, failed]
+            properties:
+              start: {type: string, format: date-time}
+              end: {type: string, format: date-time}
+              total: {type: integer, minimum: 0}
+              successful: {type: integer, minimum: 0}
+              partial: {type: integer, minimum: 0}
+              failed: {type: integer, minimum: 0}
     OverviewBucket:
       type: object
       additionalProperties: false

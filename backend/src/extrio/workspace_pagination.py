@@ -1,9 +1,11 @@
 """Numbered reads for the operational workspaces; legacy list APIs stay intact."""
 
+from datetime import UTC, datetime
 from typing import Any
 
 from extrio.authz import history_owner
 from extrio.collector_history import history_source
+from extrio.schedule_state import with_schedule_summary
 
 
 def pagination(total: int, requested: int, limit: int) -> dict[str, int]:
@@ -34,6 +36,8 @@ def with_delivery_summary(store, values, allowed_ids=()):
         """).fetchall()
     summaries = {row["collector_id"]: {key: int(row[key]) for key in ("targets", "enabled", "failures")}
                  for row in rows}
+    now = datetime.now(UTC)
+    values = [with_schedule_summary(value, now) for value in values]
     return [{**value, "deliverySummary": summaries[value["id"]]}
             if value["id"] in summaries and not (allowed_ids and value.get("hasReassignmentHistory"))
             else value for value in values]
