@@ -1,8 +1,8 @@
 {
-  "snapshot": "{{timezone}} · 更新于 {{time}}",
+  "snapshot": "更新于 {{time}}",
   "range": {
-    "runs24h": "最近 24 小时",
-    "runs7d": "最近 7 天"
+    "runs24h": "24 小时",
+    "runs7d": "7 天"
   },
   "action": {
     "newCollector": "新建采集"
@@ -12,33 +12,32 @@
   },
   "kpi": {
     "ariaLabel": "核心运营指标",
-    "day": "24 小时运行数",
-    "results": "{{successful}} 成功 · {{partial}} 部分成功 · {{failed}} 失败",
-    "weekSuccessRate": "7 天运行成功率",
-    "active": "未归档 / 全部来源",
-    "schedules": "启用调度 {{activeScheduleCount}} · 暂停 {{pausedScheduleCount}}",
-    "breakers": "调度逾期 {{overdueScheduleCount}} · 熔断 {{trippedScheduleCount}}"
+    "active": "活跃来源",
+    "rate": "启用率 {{rate}}",
+    "verified": "已验证记录",
+    "signed": "规则 Ed25519 已验签",
+    "accepted": "已通过质量检查",
+    "pending": "待审提案",
+    "review": "审核",
+    "analytics": "分析引擎",
+    "ready": "就绪",
+    "waiting": "待同步",
+    "rows": "{{rows}} 行",
+    "issues": "异常 {{count}}",
+    "snapshot": "快照行数",
+    "sourcesTrend": "各时段运行来源数",
+    "attentionTrend": "部分成功与失败运行数",
+    "successTrend": "成功运行数"
   },
   "trend": {
-    "title": "运行趋势",
-    "subtitle": "{{range}} · UTC 时间",
-    "periodAria": "趋势聚合口径",
+    "title": "采集吞吐与运行趋势",
+    "periodAria": "趋势时间范围",
     "viewRuns": "查看运行",
-    "chartAria": "{{range}} {{runs}} 次运行",
-    "pointTitle": "{{title}} · 共 {{total}} 次，{{successful}} 成功，{{partial}} 部分成功，{{failed}} 失败",
-    "emptyTitle": "{{range}}尚无运行",
-    "emptyDetail": "切换聚合口径可查看其他时间范围。",
-    "success": "成功 {{count}}",
-    "abnormal": "部分成功及失败 {{count}}",
-    "total": "运行总数"
-  },
-  "quality": {
-    "title": "运行质量",
-    "active": "{{count}} 次进行中，不计入成功率",
-    "barAria": "{{success}} 成功，{{partial}} 部分成功，{{failed}} 失败",
-    "success": "成功",
-    "partial": "部分成功",
-    "failed": "失败"
+    "records": "采得记录",
+    "partial": "部分成功 {{count}}",
+    "failed": "失败 {{count}}",
+    "empty": "暂无运行",
+    "point": "{{from}} – {{to}}\n采得 {{records}} 条 · 成功 {{succeededRuns}} 次\n部分成功 {{partialRuns}} 次 · 失败 {{failedRuns}} 次"
   },
   "attention": {
     "deliveryFailed": "交付失败 {{failures}} 笔",
@@ -76,6 +75,40 @@
     "overdue": "调度逾期",
     "run_failed": "运行失败",
     "partial": "部分成功",
-    "needs_review": "待审核"
+    "needs_review": "待审核",
+    "delivery_failed": "交付失败"
+  },
+  "health": {
+    "title": "来源实时健康",
+    "all": "全部来源",
+    "source": "采集来源",
+    "last": "最近采集",
+    "records": "近 14 次采得",
+    "rate": "健康率 · 近 14 次",
+    "state": "状态",
+    "empty": "暂无活跃来源"
+  },
+  "state": {
+    "healthy": "健康",
+    "partial": "部分成功",
+    "limited": "限额截断",
+    "degraded": "异常",
+    "auth_expired": "鉴权失效",
+    "idle": "暂无运行",
+    "succeeded": "成功",
+    "failed": "失败",
+    "completed": "已完成",
+    "running": "运行中",
+    "scheduled": "待触发",
+    "paused": "已暂停"
+  },
+  "schedule": {
+    "title": "今日调度",
+    "zone": "上海时间",
+    "records": "采得 {{count}} 条",
+    "in": "{{hours}}h {{minutes}}m 后",
+    "due": "等待调度",
+    "incidents": "{{count}} 个来源异常",
+    "empty": "暂无调度计划"
   }
 }

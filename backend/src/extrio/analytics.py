@@ -84,12 +84,19 @@ def root(store):
     return Path(os.environ.get("EXTRIO_INSTANCE_DIR") or store.path.parent).resolve() / "analytics"
 
 
-def directory(store, cid):
+def _folder(store, cid):
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.:-]*", cid):
         raise KeyError(cid)
     folder = root(store) / cid
+    if folder.is_symlink():
+        raise KeyError(cid)
+    return folder
+
+
+def directory(store, cid):
+    folder = _folder(store, cid)
     with store.connect() as conn:
-        if folder.is_symlink() or not conn.execute("SELECT 1 FROM collections WHERE id=?", (cid,)).fetchone():
+        if not conn.execute("SELECT 1 FROM collections WHERE id=?", (cid,)).fetchone():
             raise KeyError(cid)
     return folder
 
@@ -485,15 +492,23 @@ def publish(store, collection_id):
 
 
 def status(store, cid=None):
+    if cid is not None:
+        directory(store, cid)
+        return snapshot_status(store, [cid])
+    with store.connect() as conn:
+        return snapshot_status(store, [row["id"] for row in conn.execute("SELECT id FROM collections ORDER BY id")])
+
+
+def snapshot_status(store, collection_ids):
     items = []
-    for key in [cid] if cid is not None else [c["id"] for c in store.list_collections()]:
-        folder = directory(store, key)
+    for key in collection_ids:
         try:
+            folder = _folder(store, key)
             manifest = load_manifest(folder)
             partition_paths(folder, manifest)
             data = manifest.model_dump(exclude=INTERNAL)
             data["needsRebuild"] = not (folder.parent / "analytics.duckdb").exists() or (folder / "needs-rebuild").exists()
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError):
             data = {"collectionId": key, "needsRebuild": True}
         items.append(data)
     return {"items": items}

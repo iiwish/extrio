@@ -307,7 +307,7 @@ function workspacePage<T>(path: string, query: Record<string, string | number | 
 }
 
 export const api = {
-  overviewSummary: (limit = 50) => request<OverviewSummary>(`/overview/summary?limit=${limit}`),
+  overviewSummary: (limit = 50, signal?: AbortSignal) => request<OverviewSummary>(`/overview/summary?limit=${limit}`, { signal }),
   overview: (timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) => request<Overview>(`/overview?timezone=${encodeURIComponent(timezone)}`),
   collections: () => request<{ items: Collection[]; total: number }>('/collections').then((result) => result.items),
   collectionsPage: (query: Record<string, string | number | undefined>, signal?: AbortSignal) => workspacePage<import('./types').CollectionPage>('collections', query, signal),

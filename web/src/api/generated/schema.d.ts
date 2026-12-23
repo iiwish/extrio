@@ -3508,6 +3508,44 @@ export interface components {
             recoveryAction: string;
             items: components["schemas"]["HarvestResult"][];
         } & unknown;
+        ThroughputPoint: {
+            /** Format: date-time */
+            start: string;
+            /** Format: date-time */
+            end: string;
+            records: number;
+            activeSources: number;
+            succeededRuns: number;
+            partialRuns: number;
+            failedRuns: number;
+        };
+        SourceHealth: {
+            collectorId: string;
+            name: string;
+            host: string;
+            /** Format: date-time */
+            lastRunAt: string | null;
+            recentRecords: number;
+            /** @description Oldest first. */
+            recentStatuses: ("succeeded" | "partial" | "failed")[];
+            /** @description Non-failed fraction of recent terminal runs. */
+            healthRate: number | null;
+            /** @enum {unknown} */
+            status: "healthy" | "partial" | "degraded" | "auth_expired" | "idle";
+            limitReached: boolean;
+        };
+        ScheduleEvent: {
+            collectorId: string;
+            name: string;
+            host: string;
+            /** Format: date-time */
+            scheduledAt: string;
+            /** @enum {unknown} */
+            state: "completed" | "running" | "scheduled" | "failed" | "paused";
+            recordsCount: number;
+            /** Format: date-time */
+            nextRunAt: string | null;
+        };
         OverviewSummary: {
             /** Format: date-time */
             generatedAt: string;
@@ -3522,6 +3560,23 @@ export interface components {
             overdueScheduleCount: number;
             runs24h: components["schemas"]["RunWindow"];
             runs7d: components["schemas"]["RunWindow"];
+            /** @description Accepted observations across all runs. */
+            verifiedRecordsTotal: number;
+            /** @description Every contributing run has verified rule integrity and there are accepted observations. */
+            rulesVerified: boolean;
+            /** @description All collection snapshots are ready. */
+            analyticsReady: boolean;
+            analyticsRows: number;
+            pendingProposalsCount: number;
+            /** @description Distinct active sources with operational failures or overdue schedules before limiting attention. */
+            incidentCount: number;
+            throughputSeries: {
+                runs24h: components["schemas"]["ThroughputPoint"][];
+                runs7d: components["schemas"]["ThroughputPoint"][];
+            };
+            sourceHealth: components["schemas"]["SourceHealth"][];
+            /** @description Shanghai day occurrences and upcoming or paused schedules. */
+            dailySchedule: components["schemas"]["ScheduleEvent"][];
             totalAttentionCount: number;
             /** @description Active sources ordered by highest priority reason then most recent update. One entry per source. */
             attention: {

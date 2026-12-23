@@ -339,13 +339,14 @@ def test_summary_counts_all_sources_runs_and_delivery_failures(client, monkeypat
     assert client.get(SITES).json()["items"][0]["scheduleSummary"]["overdueCount"] == 1
     queries = count_queries(monkeypatch)
     summary = client.get("/api/v1/overview/summary?limit=3").json()
-    assert len(queries) == 3
+    assert len(queries) == 5
     validate_schema("OverviewSummary", summary)
     assert summary["collectorCount"] == summary["totalAttentionCount"] == 55
     assert summary["activeScheduleCount"] == summary["pausedScheduleCount"] == 2
     assert summary["trippedScheduleCount"] == summary["overdueScheduleCount"] == 1
     assert [v["reason"] for v in summary["attention"]] == ["consecutive_failures", "delivery_failed", "overdue"]
     assert summary["attention"][1]["deliveryFailureCount"] == 1
+    assert summary["incidentCount"] == 3
     for name, size, partial in [("runs24h", 24, 0), ("runs7d", 7, 1)]:
         window = summary[name]
         assert len(window["trend"]) == size
@@ -374,3 +375,38 @@ def test_racing_reverse_order_policies_update_each_revision_once(client):
     for item in items:
         schedule = app.store.get_collector(item["collectorId"])["schedule"]
         assert schedule["revision"] == 2 and not schedule["enabled"] and schedule["pauseReason"] is None
+
+
+def test_summary_throughput_health_and_schedule(client, monkeypatch):
+    item = source()
+    key = item["id"]
+    for index in range(14):
+        run(item, "failed" if index == 0 else "succeeded", age=16-index)
+    rid = run(item, "partially_succeeded", acceptedCount=1, integrityStatus="verified", paginationStopReason="max_items")
+    app.store.save_items(rid, [
+        {"id": decision, "collectorId": key, "entityKey": decision, "decision": decision, "observedAt": "2026-01-01T00:00:00Z"}
+        for decision in ("accepted", "rejected")
+    ])
+    now = datetime.now(UTC)
+    due = now.isoformat().replace("+00:00", "Z")
+    with monkeypatch.context() as patch:
+        patch.setattr(app.store, "next_schedule_time", lambda *_: due)
+        app.store.save_schedule(key, SCHEDULE)
+    occurrence, = app.store.claim_due_schedules(now)
+    app.store.finish_schedule_occurrence(occurrence["occurrenceKey"], status="dispatched", run_id=rid, reason=None)
+    summary = client.get("/api/v1/overview/summary").json()
+    validate_schema("OverviewSummary", summary)
+    assert summary["verifiedRecordsTotal"] == 1 and summary["rulesVerified"]
+    assert not summary["analyticsReady"] and summary["analyticsRows"] == 0
+    assert summary["pendingProposalsCount"] == summary["incidentCount"] == 0
+    completed, upcoming = summary["dailySchedule"]
+    assert completed["state"] == "completed" and completed["recordsCount"] == 1
+    assert upcoming["state"] == "scheduled" and upcoming["scheduledAt"] == completed["nextRunAt"]
+    health, = summary["sourceHealth"]
+    assert health["status"] == "partial" and health["limitReached"]
+    assert health["recentStatuses"] == ["succeeded"] * 13 + ["partial"]
+    assert health["healthRate"] == 1 and health["recentRecords"] == 1
+    for series in summary["throughputSeries"].values():
+        assert sum(point["records"] for point in series) == 1
+        assert series[-1]["partialRuns"] == 1
+        assert sum(point["failedRuns"] for point in series) == 1

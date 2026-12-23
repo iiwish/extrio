@@ -92,11 +92,6 @@
 }
 
 .nav-link.is-active {
-  background: var(--sidebar-primary);
-  color: var(--sidebar-primary-foreground);
-}
-
-.dark .nav-link.is-active {
   background: var(--accent);
   color: var(--primary);
   box-shadow: inset 3px 0 var(--primary);

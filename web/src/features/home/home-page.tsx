@@ -1,137 +1,134 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, CheckCircle2, CircleAlert, Plus, RefreshCw } from 'lucide-react'
+import { Activity, ArrowRight, CalendarDays, Check, CircleAlert, ClipboardCheck, Clock3, Database, Layers3, Pause, Plus, RefreshCw, Server, ShieldCheck, X } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/api/client'
-import type { OverviewSummary } from '@/api/types'
+import type { OverviewSummary, ScheduleEvent, SourceHealth } from '@/api/types'
 import { useAuth } from '@/features/auth/auth-gate'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { collectorDisplayName } from '@/features/collectors/collector-presentation'
+import { day, Spark, stamp, Throughput, time } from './throughput'
 
-type WindowKey = 'runs24h' | 'runs7d'
+type WindowKey = keyof OverviewSummary['throughputSeries']
+const sourceUrl = (id: string) => '/collectors/' + encodeURIComponent(id)
 
-function attentionTarget(item: OverviewSummary['attention'][number]) {
-  const source = `/collectors/${encodeURIComponent(item.collectorId)}`
-  if (item.reason === 'needs_review') return source + '?section=rule'
-  if (item.reason === 'partial' || item.reason === 'run_failed') return source
-  return source + '?section=config'
+function Health({ rows }: { rows: SourceHealth[] }) {
+  const { t, i18n } = useTranslation('home')
+  return <section className="monitor health">
+    <header><Server/><h2>{t('health.title')}</h2><Link to="/collectors">{t('health.all')} <ArrowRight/></Link></header>
+    {!rows.length ? <p>{t('health.empty')}</p> : <div className="health-scroll"><table>
+      <thead><tr><th>#</th>{['source','last','records','rate','state'].map(k => <th key={k}>{t('health.' + k)}</th>)}</tr></thead>
+      <tbody>{rows.map((row, i) => {
+        const name = collectorDisplayName(row.name)
+        return <tr key={row.collectorId}>
+          <td>{i + 1}</td>
+          <td><Link to={sourceUrl(row.collectorId)} title={name + ' · ' + row.host}>{name}{name !== row.host && <small>{row.host}</small>}</Link></td>
+          <td>{row.lastRunAt ? stamp(row.lastRunAt) : '—'}</td>
+          <td>{row.recentRecords.toLocaleString(i18n.language)}</td>
+          <td><div className="health-rate"><span>{Array.from({ length: 14 }, (_, n) => {
+            const status = row.recentStatuses[n - 14 + row.recentStatuses.length]
+            return <i key={n} className={status} title={status && t('state.' + status)}/>
+          })}</span>{row.healthRate === null ? '—' : Math.round(row.healthRate * 100) + '%'}</div></td>
+          <td><span className={'tag ' + row.status}>{t('state.' + (row.limitReached && row.status === 'partial' ? 'limited' : row.status))}</span></td>
+        </tr>
+      })}</tbody>
+    </table></div>}
+  </section>
+}
+
+const marks = { completed: Check, running: Activity, paused: Pause, failed: X, scheduled: Clock3 }
+
+function Event({ event, now }: { event: ScheduleEvent, now: string }) {
+  const { t } = useTranslation('home')
+  const { state, scheduledAt, recordsCount } = event
+  const Mark = marks[state]
+  const minutes = Math.ceil((Date.parse(scheduledAt) - Date.parse(now)) / 60000)
+  const detail = state === 'scheduled'
+    ? minutes <= 0 ? t('schedule.due') : t('schedule.in', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+    : state === 'paused' ? event.host : t('schedule.records', { count: recordsCount })
+  return <Link className={'event ' + state} to={sourceUrl(event.collectorId) + '?section=config'}>
+    <i><Mark/></i><time dateTime={scheduledAt}>{day(now) !== day(scheduledAt) && <small>{day(scheduledAt)}</small>}{time(scheduledAt)}</time>
+    <span title={event.name + ' · ' + event.host}><b>{collectorDisplayName(event.name)}</b><small>{detail}</small></span>
+    <span className={'tag ' + state}>{t('state.' + state)}</span>
+  </Link>
+}
+
+function Schedule({ data }: { data: OverviewSummary }) {
+  const { t } = useTranslation('home')
+  const first = data.attention[0]
+  return <section className="monitor schedule">
+    <header><CalendarDays/><h2>{t('schedule.title')}</h2><small>{t('schedule.zone')}</small></header>
+    {data.incidentCount > 0 && first && <Link className="incident" to={data.incidentCount > 1 ? '/collectors' : sourceUrl(first.collectorId) + (first.reason === 'run_failed' ? '' : '?section=config')}>
+      <CircleAlert/>{t('schedule.incidents', { count: data.incidentCount })} · {t('reasons.' + first.reason)}<ArrowRight/>
+    </Link>}
+    {data.dailySchedule.length ? <div className="events">{data.dailySchedule.map(event =>
+      <Event key={event.collectorId + event.scheduledAt + event.state} event={event} now={data.generatedAt}/>)}</div> : <p>{t('schedule.empty')}</p>}
+  </section>
 }
 
 export function HomePage() {
   const { t, i18n } = useTranslation('home')
   const { user } = useAuth()
-  const [granularity, setGranularity] = useState<WindowKey>('runs24h')
-  const overviewQuery = useQuery({ queryKey: ['overview', 'summary'], queryFn: () => api.overviewSummary(), refetchInterval: 60000 })
-  const { data: overview, isLoading, isError: hasError } = overviewQuery
-  const attentionItems = overview?.attention ?? []
-  const week = overview?.runs7d
-  const weekCompleted = week && week.successful + week.partial + week.failed
-  const weekSuccessRate = week && weekCompleted ? Math.round(week.successful / weekCompleted * 100) : null
-  const trendRange = t('range.' + granularity)
-  const { total: trendRuns, successful: successfulRuns, partial: partialRuns, failed: failedRuns, trend: trendBuckets } =
-    overview?.[granularity] ?? { total: 0, successful: 0, partial: 0, failed: 0, trend: [] }
-  const completedRuns = successfulRuns + partialRuns + failedRuns
-  const activeRuns = trendRuns - completedRuns
-  const trendSuccessRate = completedRuns ? Math.round((successfulRuns / completedRuns) * 100) : null
-  const maxRunVolume = Math.max(1, ...trendBuckets.map(bucket => bucket.total))
-  const unavailable = t(overviewQuery.isLoading ? 'common:state.loading' : 'common:state.unavailable')
-
-  function refresh() {
-    void overviewQuery.refetch()
-  }
-
-  return (
-    <div className="page-frame dashboard-page overview-dashboard overview-dashboard-board">
-      <div className="overview-board-actions">
-        <h1>{t('common:nav.overview')}</h1>
-        <span className="overview-snapshot">{overview ? t('snapshot', { timezone: 'UTC', time: new Date(overview.generatedAt).toLocaleTimeString(i18n.language === 'en' ? 'en-GB' : 'zh-CN', {timeZone:'UTC',hour:'2-digit',minute:'2-digit'}) }) : unavailable}</span>
-        <Button variant="outline" size="icon-sm" aria-label={t('common:action.refresh')} title={t('common:action.refresh')} disabled={overviewQuery.isFetching} onClick={refresh}><RefreshCw /></Button>
-        {(user.role === 'administrator' || user.role === 'engineer') && <Button asChild><Link to="/collectors/new"><Plus />{t('action.newCollector')}</Link></Button>}
+  const canManage = user.role === 'administrator' || user.role === 'engineer'
+  const [range, setRange] = useState<WindowKey>('runs24h')
+  const query = useQuery({ queryKey: ['overview', 'summary'], queryFn: ({ signal }) => api.overviewSummary(50, signal), refetchInterval: 60000 })
+  const runtime = useQuery({ queryKey: ['runtime', user.id, user.role], queryFn: api.runtime, enabled: canManage, refetchInterval: 60000, retry: false })
+  const slots = runtime.data?.slots
+  const data = query.data
+  const points = data?.throughputSeries?.[range]
+  const counts = data?.[range]
+  const format = (n: number) => n.toLocaleString(i18n.language)
+  return <div className="page-frame operations">
+    <div className="board-actions">
+      <div role="group" aria-label={t('trend.periodAria')}>
+        {(['runs24h','runs7d'] as const).map(key => <button key={key} aria-pressed={range === key} onClick={() => setRange(key)}>{t('range.' + key)}</button>)}
       </div>
-
-      {hasError && <div className="dashboard-error" role="alert"><CircleAlert /><span>{t('error.loadFailed')}</span></div>}
-
-      <section className="overview-kpi-strip" aria-label={t('kpi.ariaLabel')}>
-        <div className="overview-kpi-primary"><span>{t('kpi.day')}</span><strong>{overview?.runs24h.total ?? '—'}</strong><small>{overview ? t('kpi.results', overview.runs24h) : unavailable}</small></div>
-        <div><span>{t('kpi.weekSuccessRate')}</span><strong>{weekSuccessRate === null ? '—' : `${weekSuccessRate}%`}</strong><small>{week ? t('kpi.results', week) : unavailable}</small></div>
-        <div><span>{t('kpi.active')}</span><strong>{overview ? `${overview.activeCollectorCount}/${overview.collectorCount}` : '—'}</strong><small>{overview ? t('kpi.schedules', overview) : unavailable}</small></div>
-        <div><span>{t('attention.title')}</span><strong className={overview?.totalAttentionCount ? 'warning-text' : ''}>{overview?.totalAttentionCount ?? '—'}</strong><small>{overview ? t('kpi.breakers', overview) : unavailable}</small></div>
-      </section>
-
-      <div className="overview-board-grid">
-        <section className="overview-panel overview-trend-panel" aria-labelledby="run-trend-heading">
-          <header className="overview-panel-header overview-trend-header">
-            <div><h2 id="run-trend-heading">{t('trend.title')}</h2><p>{t('trend.subtitle', { range: trendRange })}</p></div>
-            <div className="overview-trend-actions">
-              <div className="overview-period-control" role="group" aria-label={t('trend.periodAria')}>
-                {(['runs24h', 'runs7d'] as const).map((option) => (
-                  <button aria-pressed={granularity === option} className={granularity === option ? 'active' : ''} key={option} onClick={() => setGranularity(option)} type="button">{t('range.' + option)}</button>
-                ))}
-              </div>
-              <Link to="/runs">{t('trend.viewRuns')} <ArrowRight /></Link>
-            </div>
-          </header>
-          {overviewQuery.isLoading ? <OverviewSkeleton /> : !overview ? <p className="card-empty">{unavailable}</p> : trendRuns > 0 ? (
-            <div className="overview-run-chart" role="group" aria-label={t('trend.chartAria', { range: trendRange, runs: trendRuns })}>
-              <div className={`overview-chart-bars ${granularity}`}>
-                {trendBuckets.map((bucket, index) => {
-                  const height = bucket.total ? Math.max(10, Math.round(bucket.total / maxRunVolume * 100)) : 0
-                  const label = granularity === 'runs24h' ? bucket.start.slice(11, 13) : bucket.start.slice(5, 10)
-                  const title = t('trend.pointTitle', { ...bucket, title: bucket.start.slice(0, 16).replace('T', ' ') + ' UTC' })
-                  return (
-                    <div role="img" tabIndex={0} className="overview-chart-point" key={bucket.start} aria-label={title} title={title}>
-                      <span className="overview-chart-bar" style={{ height: `${height}%` }}>
-                        <i className="accepted" style={{ height: `${bucket.successful / (bucket.total || 1) * 100}%` }} />
-                        <i className="rejected" style={{ height: `${(bucket.failed + bucket.partial) / (bucket.total || 1) * 100}%` }} />
-                      </span>
-                      <small>{granularity === 'runs24h' && index % 3 ? '' : label}</small>
-                    </div>
-                  )
-                })}
-              </div>
-              <div className="overview-chart-legend"><span className="success"><i />{t('trend.success', { count: successfulRuns })}</span><span className="danger"><i />{t('trend.abnormal', { count: failedRuns + partialRuns })}</span></div>
-            </div>
-          ) : <OverviewEmpty title={t('trend.emptyTitle', { range: trendRange })} detail={t('trend.emptyDetail')} />}
-        </section>
-
-        <div className="overview-board-side">
-          <section className="overview-panel overview-quality-panel" aria-labelledby="quality-heading">
-            <header className="overview-panel-header"><div><h2 id="quality-heading">{t('quality.title')}</h2><p>{trendRange}</p></div><strong className={trendSuccessRate !== null && trendSuccessRate < 80 ? 'warning-text' : ''}>{trendSuccessRate === null ? '—' : `${trendSuccessRate}%`}</strong></header>
-            <div className="overview-quality-body">
-              <div role="img" aria-hidden={!overview} className="overview-quality-bar" aria-label={t('quality.barAria', { success: successfulRuns, partial: partialRuns, failed: failedRuns })}>
-                {completedRuns > 0 && <><i className="success" style={{ width: `${(successfulRuns / completedRuns) * 100}%` }} /><i className="warning" style={{ width: `${(partialRuns / completedRuns) * 100}%` }} /><i className="danger" style={{ width: `${(failedRuns / completedRuns) * 100}%` }} /></>}
-              </div>
-              <div className="overview-quality-stats"><span><i className="success" />{t('quality.success')} <strong>{overview ? successfulRuns : '—'}</strong></span><span><i className="warning" />{t('quality.partial')} <strong>{overview ? partialRuns : '—'}</strong></span><span><i className="danger" />{t('quality.failed')} <strong>{overview ? failedRuns : '—'}</strong></span></div>
-              {activeRuns > 0 && <p className="overview-active-runs">{t('quality.active', {count:activeRuns})}</p>}
-              <div className="overview-quality-foot"><span>{t('trend.total')}</span><strong>{overview ? trendRuns : '—'}</strong></div>
-            </div>
-          </section>
-
-          <section className="overview-panel overview-board-attention" aria-labelledby="attention-heading">
-            <header className="overview-panel-header"><div><h2 id="attention-heading">{t('attention.title')}</h2><p>{isLoading ? t('attention.loading') : hasError ? t('common:state.unavailable') : overview?.totalAttentionCount ? t('attention.count', { count: overview.totalAttentionCount }) : t('attention.none')}</p></div><Link to="/collectors">{t('common:nav.collectors')} <ArrowRight /></Link></header>
-            <div className="overview-board-alerts">
-              {isLoading ? <OverviewSkeleton /> : attentionItems.slice(0, 3).map((item) => (
-                <Link className="overview-board-alert" to={attentionTarget(item)} key={item.collectorId}>
-                  <span className={`overview-severity ${item.reason === 'needs_review' ? 'warning' : 'danger'}`}><CircleAlert /></span>
-                  <span><strong>{item.reason === 'delivery_failed' ? t('attention.deliveryFailed', { failures: item.deliveryFailureCount }) : t('reasons.' + item.reason)}</strong><small>{collectorDisplayName(item.name)} · {item.host}</small></span>
-                  <ArrowRight />
-                </Link>
-              ))}
-              {!isLoading && !hasError && attentionItems.length === 0 && <OverviewEmpty title={t('attention.emptyTitle')} detail={t('attention.emptyDetail')} />}
-            </div>
-          </section>
-        </div>
-      </div>
+      <span>{data && t('snapshot', { time: time(data.generatedAt) })}</span>
+      <Button variant="outline" size="icon-sm" aria-label={t('common:action.refresh')} disabled={query.isFetching} onClick={() => {
+        void query.refetch()
+        if (canManage) void runtime.refetch()
+      }}><RefreshCw className={query.isFetching ? 'animate-spin' : ''}/></Button>
+      {canManage && <Button asChild><Link to="/collectors/new"><Plus/>{t('action.newCollector')}</Link></Button>}
     </div>
-  )
-}
-
-function OverviewSkeleton() {
-  return <div className="overview-skeletons">{Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-14 w-full" />)}</div>
-}
-
-function OverviewEmpty({ title, detail }: { title: string; detail: string }) {
-  return <div className="overview-empty"><CheckCircle2 /><span><strong>{title}</strong><small>{detail}</small></span></div>
+    {(query.isError || (data && !points)) && <div className="dashboard-error" role="alert"><CircleAlert/>{t('error.loadFailed')}</div>}
+    {query.isLoading && <Skeleton className="h-28" aria-label={t('common:state.loading')}/>}
+    {data && points && counts && <>
+      <section className="kpis" aria-label={t('kpi.ariaLabel')}>
+        <Link to="/collectors"><h2><Layers3/>{t('kpi.active')}</h2>
+          <strong>{format(data.activeCollectorCount)} <em>/ {format(data.collectorCount)}</em></strong>
+          <small>{t('kpi.rate', { rate: data.collectorCount ? Math.round(data.activeCollectorCount / data.collectorCount * 100) + '%' : '—' })}</small>
+          <Spark values={points.map(p => p.activeSources)} label={t('kpi.sourcesTrend')}/>
+        </Link>
+        <Link to="/items"><h2><ShieldCheck/>{t('kpi.verified')}</h2>
+          <strong>{format(data.verifiedRecordsTotal)}</strong>
+          <small>{data.rulesVerified ? <span className="tag healthy"><Check/>{t('kpi.signed')}</span> : t('kpi.accepted')}</small>
+          <Spark values={points.map(p => p.records)} label={t('trend.records')}/>
+        </Link>
+        <article><h2><ClipboardCheck/>{t('kpi.pending')}</h2>
+          <strong><Link to="/proposals">{format(data.pendingProposalsCount)} <em>{t('kpi.review')} →</em></Link></strong>
+          <small><Link className={data.incidentCount ? 'failed' : ''} to="/collectors">{t('kpi.issues', { count: data.incidentCount })}</Link>
+            <Link className={counts.partial ? 'partial' : ''} to="/runs?status=attention">{t('trend.partial', { count: counts.partial })}</Link></small>
+          <Spark values={points.map(p => p.partialRuns + p.failedRuns)} label={t('kpi.attentionTrend')}/>
+        </article>
+        <article><h2><Database/>DuckDB · {t('kpi.analytics')}</h2>
+          <strong>{t(data.analyticsReady ? 'kpi.ready' : 'kpi.waiting')} <em>{t('kpi.rows', { rows: format(data.analyticsRows) })}</em></strong>
+          <small>{slots ? `HTTP ${slots.http.used}/${slots.http.limit} · Browser ${slots.browser.used}/${slots.browser.limit}` : t('kpi.snapshot')}</small>
+          <Spark values={points.map(p => p.succeededRuns)} label={t('kpi.successTrend')}/>
+        </article>
+      </section>
+      <div className="board-grid">
+        <section className="monitor trend">
+          <header><Activity/><h2>{t('trend.title')}</h2><Link to="/runs">{t('trend.viewRuns')} <ArrowRight/></Link></header>
+          <div className="legend"><span>{t('trend.records')} {format(points.reduce((sum,p) => sum + p.records, 0))}</span>
+            <span>{t('trend.partial', { count: counts.partial })}</span><span>{t('trend.failed', { count: counts.failed })}</span>
+            {!counts.total && <small>{t('trend.empty')}</small>}</div>
+          <Throughput key={range} points={points}/>
+        </section>
+        <Health rows={data.sourceHealth}/>
+        <Schedule data={data}/>
+      </div>
+    </>}
+  </div>
 }

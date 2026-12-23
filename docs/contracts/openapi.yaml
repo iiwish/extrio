@@ -6326,10 +6326,48 @@ components:
               operationId:
                 type: string
                 minLength: 1
+    ThroughputPoint:
+      type: object
+      additionalProperties: false
+      required: [start, end, records, activeSources, succeededRuns, partialRuns, failedRuns]
+      properties:
+        start: {type: string, format: date-time}
+        end: {type: string, format: date-time}
+        records: {type: integer, minimum: 0}
+        activeSources: {type: integer, minimum: 0}
+        succeededRuns: {type: integer, minimum: 0}
+        partialRuns: {type: integer, minimum: 0}
+        failedRuns: {type: integer, minimum: 0}
+    SourceHealth:
+      type: object
+      additionalProperties: false
+      required: [collectorId, name, host, lastRunAt, recentRecords, recentStatuses, healthRate, status, limitReached]
+      properties:
+        collectorId: {type: string}
+        name: {type: string}
+        host: {type: string}
+        lastRunAt: {type: [string, 'null'], format: date-time}
+        recentRecords: {type: integer, minimum: 0}
+        recentStatuses: {type: array, maxItems: 14, description: Oldest first., items: {enum: [succeeded, partial, failed]}}
+        healthRate: {type: [number, 'null'], minimum: 0, maximum: 1, description: Non-failed fraction of recent terminal runs.}
+        status: {enum: [healthy, partial, degraded, auth_expired, idle]}
+        limitReached: {type: boolean}
+    ScheduleEvent:
+      type: object
+      additionalProperties: false
+      required: [collectorId, name, host, scheduledAt, state, recordsCount, nextRunAt]
+      properties:
+        collectorId: {type: string}
+        name: {type: string}
+        host: {type: string}
+        scheduledAt: {type: string, format: date-time}
+        state: {enum: [completed, running, scheduled, failed, paused]}
+        recordsCount: {type: integer, minimum: 0}
+        nextRunAt: {type: [string, 'null'], format: date-time}
     OverviewSummary:
       type: object
       additionalProperties: false
-      required: [generatedAt, collectorCount, activeCollectorCount, activeScheduleCount, pausedScheduleCount, trippedScheduleCount, overdueScheduleCount, runs24h, runs7d, totalAttentionCount, attention]
+      required: [generatedAt, collectorCount, activeCollectorCount, activeScheduleCount, pausedScheduleCount, trippedScheduleCount, overdueScheduleCount, runs24h, runs7d, totalAttentionCount, attention, verifiedRecordsTotal, rulesVerified, analyticsReady, analyticsRows, pendingProposalsCount, incidentCount, throughputSeries, sourceHealth, dailySchedule]
       properties:
         generatedAt: {type: string, format: date-time}
         collectorCount: {type: integer, minimum: 0, description: All non-deleted sources including archived.}
@@ -6340,6 +6378,28 @@ components:
         overdueScheduleCount: {type: integer, minimum: 0}
         runs24h: {$ref: '#/components/schemas/RunWindow'}
         runs7d: {$ref: '#/components/schemas/RunWindow'}
+        verifiedRecordsTotal: {type: integer, minimum: 0, description: Accepted observations across all runs.}
+        rulesVerified: {type: boolean, description: Every contributing run has verified rule integrity and there are accepted observations.}
+        analyticsReady: {type: boolean, description: All collection snapshots are ready.}
+        analyticsRows: {type: integer, minimum: 0}
+        pendingProposalsCount: {type: integer, minimum: 0}
+        incidentCount: {type: integer, minimum: 0, description: Distinct active sources with operational failures or overdue schedules before limiting attention.}
+        throughputSeries:
+          type: object
+          additionalProperties: false
+          required: [runs24h, runs7d]
+          properties:
+            runs24h: {type: array, minItems: 24, maxItems: 24, items: {$ref: '#/components/schemas/ThroughputPoint'}}
+            runs7d: {type: array, minItems: 7, maxItems: 7, items: {$ref: '#/components/schemas/ThroughputPoint'}}
+        sourceHealth:
+          type: array
+          maxItems: 10
+          items: {$ref: '#/components/schemas/SourceHealth'}
+        dailySchedule:
+          type: array
+          maxItems: 60
+          description: Shanghai day occurrences and upcoming or paused schedules.
+          items: {$ref: '#/components/schemas/ScheduleEvent'}
         totalAttentionCount: {type: integer, minimum: 0}
         attention:
           type: array

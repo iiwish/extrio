@@ -1,8 +1,8 @@
 {
-  "snapshot": "{{timezone}} · Updated {{time}}",
+  "snapshot": "Updated {{time}}",
   "range": {
-    "runs24h": "Last 24 hours",
-    "runs7d": "Last 7 days"
+    "runs24h": "24 hours",
+    "runs7d": "7 days"
   },
   "action": {
     "newCollector": "New collection"
@@ -11,34 +11,33 @@
     "loadFailed": "Some operational data failed to load. Refresh and try again."
   },
   "kpi": {
-    "ariaLabel": "Core operational metrics",
-    "day": "Runs in 24 hours",
-    "results": "{{successful}} succeeded · {{partial}} partial · {{failed}} failed",
-    "weekSuccessRate": "7-day success rate",
-    "active": "Active / all sources",
-    "schedules": "Schedules on {{activeScheduleCount}} · Paused {{pausedScheduleCount}}",
-    "breakers": "Overdue {{overdueScheduleCount}} · Tripped {{trippedScheduleCount}}"
+    "ariaLabel": "Operational metrics",
+    "active": "Active sources",
+    "rate": "{{rate}} active",
+    "verified": "Verified records",
+    "signed": "Rules · Ed25519 verified",
+    "accepted": "Quality accepted",
+    "pending": "Pending proposals",
+    "review": "Review",
+    "analytics": "Analytics",
+    "ready": "Ready",
+    "waiting": "Pending",
+    "rows": "{{rows}} rows",
+    "issues": "Issues {{count}}",
+    "snapshot": "Snapshot rows",
+    "sourcesTrend": "Sources with runs per interval",
+    "attentionTrend": "Partial and failed runs",
+    "successTrend": "Successful runs"
   },
   "trend": {
-    "title": "Run trend",
-    "subtitle": "{{range}} · UTC",
-    "periodAria": "Trend aggregation interval",
+    "title": "Collection throughput",
+    "periodAria": "Trend period",
     "viewRuns": "View runs",
-    "chartAria": "{{range}} · {{runs}} runs",
-    "pointTitle": "{{title}} · {{total}} runs, {{successful}} succeeded, {{partial}} partial, {{failed}} failed",
-    "emptyTitle": "No runs in {{range}}",
-    "emptyDetail": "Switch the aggregation interval to view other time ranges.",
-    "success": "Succeeded {{count}}",
-    "abnormal": "Partial and failed {{count}}",
-    "total": "Total runs"
-  },
-  "quality": {
-    "title": "Run quality",
-    "active": "{{count}} in progress, excluded from the success rate",
-    "barAria": "{{success}} succeeded, {{partial}} partially succeeded, {{failed}} failed",
-    "success": "Succeeded",
-    "partial": "Partial",
-    "failed": "Failed"
+    "records": "Records",
+    "partial": "Partial {{count}}",
+    "failed": "Failed {{count}}",
+    "empty": "No runs",
+    "point": "{{from}} – {{to}}\n{{records}} records · {{succeededRuns}} succeeded\n{{partialRuns}} partial · {{failedRuns}} failed"
   },
   "attention": {
     "deliveryFailed": "Failed deliveries · {{failures}}",
@@ -78,6 +77,40 @@
     "overdue": "Schedule overdue",
     "run_failed": "Run failed",
     "partial": "Partial success",
-    "needs_review": "Review required"
+    "needs_review": "Review required",
+    "delivery_failed": "Delivery failed"
+  },
+  "health": {
+    "title": "Source health",
+    "all": "All sources",
+    "source": "Source",
+    "last": "Last run",
+    "records": "Records",
+    "rate": "Last 14 runs",
+    "state": "Status",
+    "empty": "No active sources"
+  },
+  "state": {
+    "healthy": "Healthy",
+    "partial": "Partial",
+    "limited": "Limit hit",
+    "degraded": "Degraded",
+    "auth_expired": "Auth expired",
+    "idle": "Idle",
+    "succeeded": "Succeeded",
+    "failed": "Failed",
+    "completed": "Completed",
+    "running": "Running",
+    "scheduled": "Scheduled",
+    "paused": "Paused"
+  },
+  "schedule": {
+    "title": "Daily schedule",
+    "zone": "Shanghai time",
+    "records": "{{count}} records",
+    "in": "In {{hours}}h {{minutes}}m",
+    "due": "Due",
+    "incidents": "{{count}} sources need attention",
+    "empty": "No scheduled runs"
   }
 }

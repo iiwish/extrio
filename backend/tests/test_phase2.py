@@ -32,6 +32,8 @@ def test_parquet_catalog_and_sandbox(admin, monkeypatch):
     rebuild = API + "/analytics/rebuild"
     assert admin.post(rebuild, headers=agent).status_code == 403
     assert admin.post(rebuild).status_code == 200
+    summary = admin.get(API + "/overview/summary").json()
+    assert summary["analyticsReady"] and summary["analyticsRows"] == 207
     folder = analytics.directory(app.store, cid)
     manifest = json.loads((folder / "manifest.json").read_text())
     assert manifest["rowCount"] == 207 and manifest["pendingQualityCount"] == 1
@@ -151,6 +153,7 @@ def test_proposals_and_signed_review(admin):
     key = propose(admin, agent, source, "publish_rule", {"reviewDecisions": REVIEW_DECISIONS})
     assert admin.post(key + "/approve", headers=agent).status_code == 403
     toggle = propose(admin, agent, source)
+    assert admin.get(API + "/overview/summary").json()["pendingProposalsCount"] == 2
     reviewer = store.create_user(
         username="reviewer", display_name="Reviewer", role="reviewer", password_hash=hash_password("review-fixture")
     )

@@ -416,9 +416,6 @@
 .auth-password-field > div { position: relative; }
 .auth-password-field input { padding-right: 44px; }
 .auth-form .auth-password-field button { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; margin: 0; }
-.overview-snapshot { display: block; color: var(--muted-foreground); font-size: 12px; }
-.overview-active-runs { margin-top: 12px; color: var(--muted-foreground); font-size: 12px; }
-.overview-chart-point:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .collector-list-grid { grid-template-columns: minmax(160px, 1.5fr) minmax(128px, 1.15fr) 100px 144px minmax(140px, 1.1fr) 32px; }
 .collector-row-shell { position: relative; }
 .collector-row-shell > .collector-management-trigger { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
@@ -475,29 +472,16 @@
 .overview-state-icon.warning { color: var(--warning); background: var(--warning-soft); }
 .overview-facts dt, .overview-facts span, .overview-facts code, .overview-state p, .overview-ai-run small { font-size: 12px; line-height: 1.6; }
 .overview-ai-run strong, .overview-facts strong { font-size: 13px; }
-.overview-kpi small, .overview-panel-header p, .overview-board-alert small, .overview-quality-stats span, .overview-quality-stats strong, .overview-quality-foot, .overview-trend-label { font-size: 12px; }
-.overview-board-alert strong { font-size: 13px; }
-.overview-board-alert small { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
 .settings-users, .settings-collection-policy, .collector-overview-summary, .collection-policy-panel { border: 0; border-block: 1px solid var(--border); border-radius: 0; box-shadow: none; }
 .settings-users-toolbar p, .settings-collection-policy-header p, .settings-users-head, .settings-users-updated, .settings-users-identity small { font-size: 12px; line-height: 1.6; }
 .settings-users-head, .settings-users-row { grid-template-columns: minmax(120px, 1fr) 100px 70px 100px 220px; }
 .settings-users-actions { flex-wrap: wrap; }
-.overview-kpi-strip span { font-size: 12px; }
-.overview-kpi-strip small { grid-column: 1 / -1; white-space: normal; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
-.overview-chart-point small { font-size: 11px; color: var(--muted-foreground); }
-.overview-chart-legend { font-size: 12px; }
-.overview-board-actions { gap: 8px; flex-wrap: wrap; }
 .source-preview-header, .source-preview-row { min-width: 812px; }
 .source-row-action, .source-preview-header > span:last-child { position: sticky; right: 0; z-index: 1; min-width: 36px; min-height: 40px; align-items: center; background: var(--card); border-left: 1px solid var(--border); }
 .source-preview-header > span:last-child { min-height: 34px; background: var(--background); }
 .collector-workspace-panel .content-section { border: 0; border-block: 1px solid var(--border); border-radius: 0; box-shadow: none; }
 .settings-users-head { letter-spacing: 0; color: var(--muted-foreground); }
 .settings-users-toolbar p, .settings-collection-policy-header p, .settings-users-updated, .settings-users-identity small { color: var(--muted-foreground); }
-.overview-trend-header { flex-wrap: wrap; gap: 12px; }
-@media (max-width: 1199px) {
-  .overview-board-grid { grid-template-columns: minmax(0, 1fr); }
-  .overview-board-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; align-items: start; }
-}
 .collection-sources-table tbody tr:hover { background: var(--background); }
 .g2-workflow-dialog { width: min(840px, calc(100vw - 64px)); max-width: 840px; max-height: calc(100vh - 64px); overflow-y: auto; gap: 16px; }
 .g2-workflow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }

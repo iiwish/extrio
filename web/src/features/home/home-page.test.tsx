@@ -14,51 +14,83 @@ function renderPage() {
 }
 
 describe('HomePage operational dashboard', () => {
-  beforeEach(() => {
-    function window(hours: number, total: number) {
-      const counts = { total, successful: total - 4, partial: 1, failed: 2 }
-      const step = (hours === 24 ? 1 : 24) * 3600000
-      return { ...counts, trend: Array.from({ length: hours }, (_, index) => ({
-        start: new Date(index * step).toISOString(), end: new Date((index + 1) * step).toISOString(),
-        ...(index ? { total: 0, successful: 0, partial: 0, failed: 0 } : counts),
-      })) }
+  function summary(empty = false) {
+    function series(length: number) {
+      const step = (length === 24 ? 1 : 24) * 3600000
+      return Array.from({ length }, (_, i) => ({
+        start: new Date(i * step).toISOString(), end: new Date((i + 1) * step).toISOString(),
+        records: i || empty ? 0 : 42, activeSources: 1, succeededRuns: 0, partialRuns: i || empty ? 0 : 1, failedRuns: 0,
+      }))
     }
-    vi.stubGlobal('fetch', vi.fn(async () => json({
-      generatedAt: new Date().toISOString(), collectorCount: 820, activeCollectorCount: 700, activeScheduleCount: 300,
-      pausedScheduleCount: 90, trippedScheduleCount: 60, overdueScheduleCount: 25,
-      runs24h: window(24, 2050), runs7d: window(7, 8000), totalAttentionCount: 122,
-      attention: ['delivery_failed', 'overdue', 'consecutive_failures'].map((reason, i) => ({
-        collectorId: 'c' + i, name: 'Source ' + i, host: 'example.org', reason, deliveryFailureCount: i ? 0 : 3,
-      })),
-    })))
-  })
+    const source = { collectorId: 'c1', name: '招标公告', host: 'example.org' }
+    const counts = { total: empty ? 0 : 1, partial: empty ? 0 : 1, failed: 0 }
+    return {
+      generatedAt: '2026-01-01T07:34:00Z', collectorCount: 11, activeCollectorCount: 8,
+      runs24h: counts, runs7d: counts, throughputSeries: { runs24h: series(24), runs7d: series(7) },
+      verifiedRecordsTotal: 42, rulesVerified: true, pendingProposalsCount: 2, analyticsReady: true, analyticsRows: 56,
+      incidentCount: 0, totalAttentionCount: 8, attention: [{ ...source, reason: 'partial' }],
+      sourceHealth: empty ? [] : [{ ...source, status: 'partial', limitReached: true, recentStatuses: ['partial'], healthRate: 1, recentRecords: 42 }],
+      dailySchedule: empty ? [] : [
+        { ...source, state: 'completed', scheduledAt: '2026-01-01T07:00:00Z', recordsCount: 42 },
+        { ...source, state: 'scheduled', scheduledAt: '2026-01-02T00:54:00Z', recordsCount: 0 },
+      ],
+    }
+  }
+
+  function respond(data: object) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => json(url.endsWith('/runtime')
+      ? { slots: { http: { used: 0, limit: 8 }, browser: { used: 1, limit: 2 } } } : data)))
+  }
+
+  beforeEach(() => respond(summary()))
 
   afterEach(() => {
     cleanup()
     vi.unstubAllGlobals()
   })
 
-  it('uses the full aggregate even when the attention sample is shorter', async () => {
+  it('shows snapshot metrics, live slots and links without turning truncations into incidents', async () => {
     renderPage()
-    expect(await screen.findByText('700/820')).toBeVisible()
-    expect(screen.getByText('122 个来源需要关注')).toBeVisible()
-    expect(screen.getByText('启用调度 300 · 暂停 90')).toBeVisible()
-    expect(screen.getByText('调度逾期 25 · 熔断 60')).toBeVisible()
-    expect(screen.getByText('交付失败 3 笔').closest('a')).toHaveAttribute('href', '/collectors/c0?section=config')
-    expect(screen.getByText('连败熔断')).toBeVisible()
-    expect(screen.getByText('调度逾期')).toBeVisible()
+    expect(await screen.findByText('更新于 15:34')).toBeVisible()
+    expect(screen.getByText('/ 11').parentElement).toHaveTextContent('8 / 11')
+    expect(screen.getByText('规则 Ed25519 已验签')).toBeVisible()
+    expect(screen.getByText('56 行')).toBeVisible()
+    expect(screen.getByText('HTTP 0/8 · Browser 1/2')).toBeVisible()
+    expect(screen.getByText('审核 →').closest('a')).toHaveAttribute('href', '/proposals')
+    expect(screen.getByText('限额截断').closest('tr')?.querySelectorAll('i')).toHaveLength(14)
+    expect(screen.getByText('100%')).toBeVisible()
+    expect(screen.getByText('example.org').closest('a')).toHaveAttribute('href', '/collectors/c1')
+    expect(screen.getByText('采得 42 条')).toBeVisible()
+    expect(screen.getByText('17h 20m 后')).toBeVisible()
+    expect(screen.queryByText(/个来源异常/)).toBeNull()
     expect(screen.getByRole('link', { name: '新建采集' })).toHaveAttribute('href', '/collectors/new')
-    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([expect.stringMatching(/overview\/summary\?limit=50$/)])
   })
 
-  it('switches between hourly and daily UTC buckets while preserving the KPIs', async () => {
+  it('uses Shanghai time for both ranges and shows exact counts on hover', async () => {
     renderPage()
-    const day = await screen.findByRole('group', { name: /最近 24 小时 2050 次运行/ })
-    expect(day.querySelectorAll('.overview-chart-point')).toHaveLength(24)
-    expect(screen.getByRole('img', { name: '2046 成功，1 部分成功，2 失败' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: '最近 7 天' }))
-    expect(screen.getByRole('group', { name: /最近 7 天 8000 次运行/ }).querySelectorAll('.overview-chart-point')).toHaveLength(7)
-    expect(screen.getByText('2050')).toBeVisible()
+    const chart = await screen.findByRole('group', { name: '采集吞吐与运行趋势' })
+    expect(chart.querySelectorAll('linearGradient')).toHaveLength(1)
+    expect(chart.querySelectorAll('.sample')).toHaveLength(24)
+    fireEvent.mouseEnter(chart.querySelector('.sample')!)
+    expect(screen.getByRole('tooltip')).toHaveTextContent('01/01 08:00 – 09:00 采得 42 条')
+    fireEvent.click(screen.getByRole('button', { name: '7 天' }))
+    expect(screen.getByRole('group', { name: '采集吞吐与运行趋势' }).querySelectorAll('.sample')).toHaveLength(7)
+  })
+
+  it('separates empty state and unverified rules from successful verification', async () => {
+    respond({ ...summary(true), rulesVerified: false, analyticsReady: false })
+    renderPage()
+    expect(await screen.findByText('暂无运行')).toBeVisible()
+    expect(screen.getByText('暂无活跃来源')).toBeVisible()
+    expect(screen.getByText('暂无调度计划')).toBeVisible()
+    expect(screen.getByText('待同步')).toBeVisible()
+    expect(screen.queryByText(/Ed25519/)).toBeNull()
+  })
+
+  it('links a delivery incident directly to its source configuration', async () => {
+    respond({ ...summary(), incidentCount: 1, attention: [{ collectorId: 'c1', reason: 'delivery_failed' }] })
+    renderPage()
+    expect(await screen.findByRole('link', { name: /1 个来源异常.*交付失败/ })).toHaveAttribute('href', '/collectors/c1?section=config')
   })
 
   it('does not report zero or healthy when the overview cannot load and offers retry', async () => {
