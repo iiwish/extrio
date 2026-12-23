@@ -1,14 +1,15 @@
 {
   "resolutionV2": {"originalDate": "原始公告发布日期", "publisherDate": "发布者转载日期", "outcome": "公告结果", "failed": "未成交 / 失败", "awarded": "已成交"},
   "toolbar": {
+    "collection": "全部需求",
     "aria": "数据工具栏",
     "sourceAria": "按站点域名筛选",
-    "allSources": "全部站点域名",
+    "allSources": "全部站点",
     "collectorAria": "按采集来源筛选",
-    "allCollectors": "全部采集来源",
+    "allCollectors": "全部来源",
     "decisionAria": "质量决定筛选",
     "decisionAll": "全部",
-    "searchPlaceholder": "搜索标题、正文、采集来源或 entity key",
+    "searchPlaceholder": "搜索标题或正文",
     "searchAria": "搜索 Item"
   },
   "export": {
@@ -47,6 +48,14 @@
     }
   },
   "detail": {
+    "diagnosis": "拒收原因与质量诊断",
+    "content": "原文与字段",
+    "fields": "结构化字段与技术谱系",
+    "rejected": "已拒收",
+    "pdf": "PDF 缺少可读取的文本层，请核对原文并检查解析规则。",
+    "explanation": "该记录未进入交付集。请核对原文、字段提取规则与质量要求。",
+    "listTitle": "列表标题",
+    "repair": "去来源排查 / 修复",
     "bodyView": "正文视图",
     "readable": "正文",
     "notFound": "Item 不存在",

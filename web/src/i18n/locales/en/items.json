@@ -1,14 +1,15 @@
 {
   "resolutionV2": {"originalDate": "Original publication date", "publisherDate": "Publisher repost date", "outcome": "Notice outcome", "failed": "Not awarded / failed", "awarded": "Awarded"},
   "toolbar": {
+    "collection": "Requirements",
     "aria": "Data toolbar",
     "sourceAria": "Filter by site host",
-    "allSources": "All site hosts",
+    "allSources": "All sites",
     "collectorAria": "Filter by source",
-    "allCollectors": "All sources",
+    "allCollectors": "Sources",
     "decisionAria": "Quality decision filter",
     "decisionAll": "All",
-    "searchPlaceholder": "Search title, content, source, or entity key",
+    "searchPlaceholder": "Search data",
     "searchAria": "Search items"
   },
   "export": {
@@ -49,6 +50,14 @@
     }
   },
   "detail": {
+    "diagnosis": "Rejection and quality diagnosis",
+    "content": "Content and fields",
+    "fields": "Fields and lineage",
+    "rejected": "Rejected",
+    "pdf": "Check the original PDF and parsing rule for missing readable text.",
+    "explanation": "Excluded from delivery. Check the source, field extraction rules and quality requirements.",
+    "listTitle": "List title",
+    "repair": "Inspect or repair source",
     "bodyView": "Content view",
     "readable": "Text",
     "notFound": "Item not found",

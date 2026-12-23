@@ -175,6 +175,14 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
       setError(null)
     },
   })
+  const [wasOpen, setWasOpen] = useState(open)
+  if (wasOpen !== open) {
+    setWasOpen(open)
+    if (open) {
+      setDraft(initialDraft)
+      setError(null)
+    }
+  }
   const pending = saving || reload.isPending
   const [action, setAction] = useState<'save' | 'regenerate' | null>(null)
   const changed = draft.egressPolicy !== undefined || draft.rateLimitOverride !== undefined || draft.name.trim() !== displayName || draft.intent.trim() !== collector.intent || draft.sourceUrl.trim() !== collector.sourceUrl
@@ -186,7 +194,6 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
 
   function handleOpenChange(nextOpen: boolean) {
     if (pending) return
-    if (nextOpen) { setDraft(initialDraft); setError(null) }
     const next = new URLSearchParams(params)
     if (nextOpen) next.set('edit', 'definition')
     else { next.delete('edit'); next.delete('network') }

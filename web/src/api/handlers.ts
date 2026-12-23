@@ -70,6 +70,7 @@ function queryItems(params: URLSearchParams) {
   const q = params.get('q')?.trim().toLowerCase()
   const items = all.filter(item =>
     ['collectorId', 'decision', 'entityKey', 'sourceHost'].every(key => !params.has(key) || item[key as keyof HarvestItem] === params.get(key))
+    && (!params.has('collectionId') || item.collectionAttribution?.collectionId === params.get('collectionId'))
     && (!params.has('runId') || item.lineage.runId === params.get('runId'))
     && (!q || [item.title, item.content, item.collectorName, item.entityKey].some(value => value?.toLowerCase().includes(q))))
   return { items, facets }

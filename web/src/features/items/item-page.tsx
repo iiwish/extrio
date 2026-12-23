@@ -24,9 +24,9 @@ export function ItemPage() {
   const { t } = useTranslation('items')
   const { itemId = '' } = useParams()
   const workspaceLink = useWorkspaceLink()
-  const [section, setSection] = useWorkspaceSection(['content','revisions','quality','lineage'], 'content')
   const [rawContent, setRawContent] = useState(false)
   const query = useQuery({ queryKey: ['item', itemId], queryFn: () => api.item(itemId) })
+  const [section, setSection] = useWorkspaceSection(['content','revisions','quality','lineage'], query.data?.decision === 'rejected' ? 'quality' : 'content')
   const body = useMemo(() => readableContent(query.data?.content ?? ''), [query.data?.content])
   if (query.isLoading) return <div className="page-frame"><Skeleton className="h-96 w-full" /></div>
   const item = query.data

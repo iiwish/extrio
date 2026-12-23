@@ -7,6 +7,7 @@ import './list-workspace.css'
 type ListWorkspaceProps = {
   label: string
   toolbar: ReactNode
+  preview?: ReactNode
   children: ReactNode
   className?: string
   count?: number
@@ -22,7 +23,7 @@ type ListWorkspaceProps = {
   resetKey?: string
 }
 
-export function ListWorkspace({ label, toolbar, children, className, count, total, partial = false, loading = false, refreshing = false, failed = false, showSummary = true, notices, footer, pagination, resetKey }: ListWorkspaceProps) {
+export function ListWorkspace({ label, toolbar, children, preview, className, count, total, partial = false, loading = false, refreshing = false, failed = false, showSummary = true, notices, footer, pagination, resetKey }: ListWorkspaceProps) {
   const { t } = useTranslation('common')
   const scrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -34,6 +35,9 @@ export function ListWorkspace({ label, toolbar, children, className, count, tota
       ? t('listWorkspace.loadedTotal', { count, total })
       : t(partial ? 'listWorkspace.loaded' : 'listWorkspace.count', { count })
 
+  const scroll = <div className="list-workspace-scroll" ref={scrollRef} role="region" aria-label={label} tabIndex={0}>
+    {children}
+  </div>
   return <div className={cn('list-workspace', className)}>
     <div className="list-workspace-toolbar">{toolbar}</div>
     {showSummary && <div className="list-workspace-summary" role="status" aria-live="polite" aria-atomic="true">
@@ -41,9 +45,7 @@ export function ListWorkspace({ label, toolbar, children, className, count, tota
       {failed && count !== undefined ? <span className="list-workspace-stale">{t('listWorkspace.stale')}</span> : refreshing && !loading && <span>{t('listWorkspace.refreshing')}</span>}
     </div>}
     {notices && <div className="list-workspace-notices">{notices}</div>}
-    <div className="list-workspace-scroll" ref={scrollRef} role="region" aria-label={label} tabIndex={0}>
-      {children}
-    </div>
+    {preview !== undefined ? <div className="workspace-split">{scroll}{preview}</div> : scroll}
     {(pagination || footer) && <div className="list-workspace-footer">{pagination ? <ListPagination {...pagination} /> : footer}</div>}
   </div>
 }

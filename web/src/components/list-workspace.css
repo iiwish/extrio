@@ -89,3 +89,60 @@
 .list-workspace.collectors-page :is(.collector-toolbar, .collector-view-controls) { flex-wrap: nowrap; padding: 0; border: 0; min-height: 32px; }
 .collectors-page .collector-list-fact small:first-child { font-size: 12px; color: var(--foreground); }
 .collectors-page .collector-list-fact .schedule-skip, .collectors-page .collector-list-collection .needs-review { color: var(--warning); }
+
+.workspace-split {
+  display: grid;
+  grid-template-columns: minmax(0, var(--list-width, 42%)) minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+.workspace-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 14px;
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+.workspace-row:hover { background: var(--muted); }
+.workspace-row:is([aria-pressed=true], [aria-current=true]) {
+  background: color-mix(in srgb, var(--primary) 9%, var(--card));
+  box-shadow: inset 3px 0 var(--primary);
+}
+.workspace-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.workspace-row strong { font-weight: 600; grid-column: 1 / -1; }
+.workspace-row:has(> span) strong { grid-column: 1; }
+.workspace-row small, .workspace-row time { grid-row: 2; color: var(--muted-foreground); font-size: 12px; }
+.workspace-row time { text-align: right; font-variant-numeric: tabular-nums; }
+.workspace-row strong, .workspace-row small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-preview {
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--primary);
+  border-radius: 8px;
+  background: var(--card);
+  padding: clamp(14px, 1.5vw, 24px);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.workspace-preview h2 { font-size: 18px; font-weight: 650; line-height: 1.5; }
+.workspace-preview details { margin-top: 18px; border-top: 1px solid var(--border); }
+.workspace-preview summary { padding-block: 12px; cursor: pointer; font-weight: 550; }
+.workspace-preview pre { white-space: pre-wrap; font-size: 12px; background: var(--muted); padding: 12px; }
+.workspace-preview dt { color: var(--muted-foreground); font-size: 12px; }
+@media (max-width: 1199px) {
+  .workspace-split { gap: 8px; }
+  .workspace-row { padding-inline: 10px; }
+}
+.workspace-split > .list-workspace-scroll:only-child { grid-column: 1 / -1; }
+.list-workspace:is(.items-page, .proposals) .segmented > [aria-pressed=true] {
+  background: var(--card);
+  color: var(--primary);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 10%);
+}

@@ -165,6 +165,9 @@ function requestError(response: Response): ApiRequestError {
   }, response.status)
 }
 
+export type ItemSummary = Pick<HarvestItem, 'id' | 'title' | 'collectorId' | 'collectorName' | 'collectorDeleted'
+  | 'sourceHost' | 'publishedAt' | 'observedAt' | 'decision' | 'collectionAttribution'>
+
 export interface ItemsQuery {
   view?: 'observations' | 'entities' | 'latest_entities' | 'latest_accepted_entities'
   collectorId?: string
@@ -176,6 +179,7 @@ export interface ItemsQuery {
 }
 
 export interface ItemsExportQuery extends ItemsQuery {
+  collectionId?: string
   format: ExportFormat
 }
 
@@ -190,6 +194,7 @@ function itemQueryParams(query: ItemsQuery) {
 
 export async function exportItemsDownload(query: ItemsExportQuery): Promise<Blob> {
   const params = itemQueryParams(query)
+  if (query.collectionId) params.set('collectionId', query.collectionId)
   params.set('format', query.format)
   let response: Response
   try {
@@ -452,6 +457,17 @@ export const api = {
   cancelRecovery: (id: string) => command<RecoveryBatch>(`/recovery-batches/${id}/cancel`, { body: JSON.stringify({}) }),
   aiRunDetail: (id: string) => request<AiRunDetail>(`/ai-runs/${id}`),
   items: () => request<ItemPage>('/items?limit=200').then((result) => result.items),
+  itemSummaries: (query: ItemsQuery, page: number, limit: number, signal: AbortSignal) => {
+    const params = itemQueryParams(query)
+    // Facets are only available on non-compact responses. Skip heavy body
+    // and lineage fields until the user selects a row.
+    params.set('includeRaw', 'false')
+    params.set('includeLineage', 'false')
+    params.set('fields', 'title')
+    params.set('page', String(page))
+    params.set('limit', String(limit))
+    return request<Omit<ItemPage, 'items'> & { items: ItemSummary[] }>(`/items?${params}`, { signal })
+  },
   itemsPage: (query: ItemsQuery & { limit?: number; cursor?: string; page?: number } = {}, signal?: AbortSignal) => {
     const params = itemQueryParams(query)
     params.set('limit', String(query.limit ?? 50))

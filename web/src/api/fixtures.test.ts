@@ -53,6 +53,7 @@ describe('prototype contract fixtures', () => {
     expect(candidate.pagination.type).toBe('next_link')
     expect(candidate.discovery.detailUrlsDiscovered).toBeGreaterThan(candidate.discovery.detailPagesValidated)
     expect(candidate.discovery.detailUrlSamples.every((url) => new URL(url).host === collector.sourceHost)).toBe(true)
+    expect(items.every((item) => item.collectionAttribution?.collectionId === collector.collectionId)).toBe(true)
     expect(items.every((item) => item.sourceHost === collector.sourceHost)).toBe(true)
     expect(items.every((item) => new URL(item.sourceUrl).host === collector.sourceHost)).toBe(true)
     expect(items.every((item) => item.lineage.ruleVersion === 'rule_v9')).toBe(true)
@@ -63,6 +64,7 @@ describe('prototype contract fixtures', () => {
       sourceUrl: 'https://ygp.gdzwfw.gov.cn/',
       sourceHost: 'ygp.gdzwfw.gov.cn',
       collectionId: 'collection_tender',
+      collectionName: '公共资源交易标讯',
       collectionVersion: 'tender_notice_v4',
     }
     expect(createCandidateRule(guangdong).fields[0].sample).toContain('广东')

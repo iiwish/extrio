@@ -410,3 +410,21 @@ it('honors an explicit tab and allows subsequent navigation on a published sourc
   await userEvent.setup().click(screen.getByRole('tab', { name: '运行与结果' }))
   expect(screen.getByRole('tab', { name: '运行与结果' })).toHaveAttribute('aria-selected', 'true')
 })
+
+it('resets a failed definition draft when reopened from the network link', async () => {
+  authUser.role = 'engineer'
+  const source = { ...seedCollectors[0], name: 'Original' }
+  vi.spyOn(api, 'updateCollector').mockRejectedValue(new Error('definition offline'))
+  renderConfiguration(source, true)
+  const user = userEvent.setup()
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(dialog.getByRole('textbox', { name: '采集来源名称' }), ' edited')
+  await user.click(dialog.getByRole('button', { name: '保存信息' }))
+  await dialog.findByText('definition offline')
+  await user.click(dialog.getByRole('button', { name: '取消' }))
+  await user.click(await screen.findByText(/高级配置/))
+  await user.click(screen.getByRole('link', { name: '代理与限流' }))
+  const reopened = within(await screen.findByRole('dialog'))
+  expect(reopened.getByRole('textbox', { name: '采集来源名称' })).toHaveValue('Original')
+  expect(reopened.queryByText('definition offline')).toBeNull()
+})

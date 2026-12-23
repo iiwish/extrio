@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { api } from '@/api/client'
 import { seedRuns } from '@/api/fixtures'
 import { ItemsPage } from './items-page'
 
@@ -23,66 +24,74 @@ function renderPage(initialUrl = '/') {
 
 describe('ItemsPage operational list', () => {
   beforeEach(() => {
+    vi.spyOn(api, 'collections').mockResolvedValue([])
+    vi.spyOn(api, 'item').mockImplementation(async id => ({ ...seedRuns[0].items[0], id, title: 'Full record' }))
     vi.stubGlobal('fetch', vi.fn(async () => json({ items: seedRuns[0].items, page: { nextCursor: null } })))
   })
 
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
     delete (URL as unknown as { createObjectURL?: unknown }).createObjectURL
     delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL
   })
 
-  it('uses a filter-first toolbar and renders fixed-column rows instead of cards', async () => {
+  it('uses a filter-first toolbar and shows compact selectable rows', async () => {
     renderPage()
 
     const toolbar = screen.getByRole('group', { name: '数据工具栏' })
     const list = await screen.findByLabelText('Item 列表')
-    const rows = await within(list).findAllByRole('link')
+    const rows = await within(list).findAllByRole('button')
     expect(screen.getByRole('heading', { name: '数据' })).toHaveClass('sr-only')
     expect(screen.queryByLabelText('数据概览')).not.toBeInTheDocument()
     expect(toolbar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(toolbar).getByRole('combobox', { name: '按站点域名筛选' }).compareDocumentPosition(within(toolbar).getByRole('textbox', { name: '搜索 Item' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(list).getByText('变化 / Revision')).toBeInTheDocument()
-    expect(rows[0]).toHaveClass('object-row')
-    expect(rows[0]).not.toHaveClass('entity-card')
-    const sourceContext = rows[0].querySelector('.object-primary small')?.textContent ?? ''
-    expect(sourceContext.split(seedRuns[0].items[0].sourceHost)).toHaveLength(2)
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(rows[0]).not.toHaveTextContent(seedRuns[0].items[0].entityKey)
+    expect(rows[0].querySelector('small')).toHaveTextContent(seedRuns[0].items[0].sourceHost)
   })
 
-  it('loads the full text on demand and returns to the same list', async () => {
+  it('reads full text in place, preserving scroll and filters while switching to diagnosis', async () => {
     const user = userEvent.setup()
-    const item = { ...seedRuns[0].items[0], content: 'First paragraph' }
-    const content = item.content + '\n' + 'Second paragraph'.repeat(100)
-    vi.stubGlobal('fetch', vi.fn(async () => json({ ...item, content }))
-      .mockResolvedValueOnce(json({ items: [item], page: { nextCursor: null } })))
-    renderPage()
-    await user.click(await screen.findByRole('button', { name: /正文视图/ }))
-    const drawer = await screen.findByRole('dialog')
-    await waitFor(() => expect(drawer.querySelector('p')?.textContent).toBe(content))
-    await user.keyboard('{Escape}')
-    expect(screen.getByText(item.content)).toBeVisible()
+    const first = { ...seedRuns[0].items[0], decision: 'accepted' as const, content: '<script>unsafe()</script><p>采购范围</p>' }
+    const second = { ...first, id: 'rejected', title: 'Missing PDF', decision: 'rejected' as const, content: '', rejectionReason: 'pdf_image_requires_review' }
+    vi.mocked(api.item).mockImplementation(async id => id === first.id ? first : second)
+    vi.stubGlobal('fetch', vi.fn(async () => json({ items: [first, second] })))
+    renderPage('/items?q=PDF')
+    expect(await screen.findByText('采购范围')).toBeVisible()
+    expect(document.querySelector('article script')).toBeNull()
+    expect(screen.getByText('结构化字段与技术谱系').closest('details')).not.toHaveAttribute('open')
+    const list = screen.getByRole('region', { name: 'Item 列表' })
+    list.scrollTop = 130
+    await user.click(within(list).getByRole('button', { name: /Missing PDF/ }))
+    expect(await screen.findByText('pdf_image_requires_review')).toBeVisible()
+    expect(screen.getByRole('tab', { name: '拒收原因与质量诊断' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('link', { name: /去来源排查/ })).toHaveAttribute('href', expect.stringContaining('/collectors/' + second.collectorId))
+    expect(screen.getByRole('link', { name: /数据详情/ })).toHaveAttribute('href', '/items/rejected?returnTo=%2Fitems%3Fq%3DPDF')
+    expect(list.scrollTop).toBe(130)
+    expect(screen.getByRole('textbox')).toHaveValue('PDF')
+    await user.click(screen.getByRole('tab', { name: '原文与字段' }))
+    expect(screen.getByText('结构化字段与技术谱系')).toBeVisible()
   })
 
-  it('previews long plain notices without interpreting email addresses or literal tags', async () => {
+  it('matches frozen collection attribution across pages', async () => {
+    const item = seedRuns[0].items[0]
+    vi.stubGlobal('fetch', vi.fn(async input => {
+      const page = new URL(String(input), 'http://localhost').searchParams.get('page')
+      return json({ total: 201, items: [{ ...item, title: 'From ' + page, collectionAttribution: { collectionId: page } }] })
+    }))
+    renderPage('/items?collection=2')
+    expect(await screen.findByText('From 2')).toBeVisible()
+    expect(screen.queryByText('From 1')).toBeNull()
+  })
+
+  it('preserves long notices, literal tags and addresses as inert text', async () => {
     const content = '联系 <user@example.com>，禁用 <script> 标签。' + '文'.repeat(199_950)
-    const items = seedRuns[0].items.map(item => ({ ...item, content }))
-    vi.stubGlobal('fetch', vi.fn(async () => json({ items, page: { nextCursor: null } })))
+    vi.mocked(api.item).mockResolvedValue({ ...seedRuns[0].items[0], decision: 'accepted', content })
     renderPage()
-    const previews = await screen.findAllByText(content.slice(0, 120) + '…')
-    expect(previews).toHaveLength(items.length)
-    expect(document.querySelector('.item-list-row script')).toBeNull()
-  })
-
-  it('shows a bounded, inert preview without truncating stored text', async () => {
-    const item = { ...seedRuns[0].items[0], content: '<script>unsafe()</script><p>采购范围</p><p>' + '设备'.repeat(100) + '</p>' }
-    vi.stubGlobal('fetch', vi.fn(async () => json({ items: [item], page: { nextCursor: null } })))
-    renderPage()
-    const preview = await screen.findByText(/^采购范围 设备/)
-    expect(preview).toHaveClass('item-body-preview')
-    expect(preview.textContent).toHaveLength(121)
-    expect(preview.textContent).toMatch(/…$/)
-    expect(item.content).toContain('设备'.repeat(100))
+    await waitFor(() => expect(document.querySelector('.preview-body')?.textContent).toBe(content))
+    expect(document.querySelector('article script')).toBeNull()
   })
 
   it('searches the list while leaving source, collector, and decision filters available', async () => {
@@ -90,11 +99,11 @@ describe('ItemsPage operational list', () => {
     renderPage()
 
     const list = await screen.findByLabelText('Item 列表')
-    const rows = await within(list).findAllByRole('link')
+    const rows = await within(list).findAllByRole('button')
     const targetTitle = rows[0].querySelector('strong')?.textContent ?? ''
     await user.type(screen.getByRole('textbox', { name: '搜索 Item' }), targetTitle.slice(0, 5))
 
-    expect(within(list).getAllByRole('link').length).toBeGreaterThanOrEqual(1)
+    expect(within(list).getAllByRole('button').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByRole('combobox', { name: '按站点域名筛选' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '按采集来源筛选' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: '质量决定筛选' })).toBeInTheDocument()
@@ -111,7 +120,7 @@ describe('ItemsPage operational list', () => {
       }
       return json({ items: seedRuns[0].items, page: { nextCursor: null } })
     }))
-    renderPage('/items?collector=collector_shanghai_procurement&decision=accepted&source=example.com&q=KEY-2026&page=3&pageSize=20')
+    renderPage('/items?collection=collection_nationwide_tender&collector=collector_shanghai_procurement&decision=accepted&source=example.com&q=KEY-2026&page=3&pageSize=20')
 
     await user.click(screen.getByRole('button', { name: '导出当前筛选的数据' }))
     await user.click(await screen.findByText('导出 ' + label))
@@ -122,6 +131,7 @@ describe('ItemsPage operational list', () => {
     })
     const exportUrl = new URL(String(vi.mocked(fetch).mock.calls.find(([input]) => String(input).includes('/items/export'))?.[0]), 'http://localhost')
     expect(exportUrl.searchParams.get('format')).toBe(label.toLowerCase())
+    expect(exportUrl.searchParams.get('collectionId')).toBe('collection_nationwide_tender')
     expect(exportUrl.searchParams.get('collectorId')).toBe('collector_shanghai_procurement')
     expect(exportUrl.searchParams.get('decision')).toBe('accepted')
     expect(exportUrl.searchParams.get('q')).toBe('KEY-2026')
@@ -241,7 +251,7 @@ describe('ItemsPage operational list', () => {
     await waitFor(() => expect(String(vi.mocked(fetch).mock.lastCall?.[0])).toContain('page=2'))
     expect(screen.getByRole('spinbutton', { name: '当前页码' })).toHaveValue(2)
     expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled()
-    const item = await screen.findByRole('link', { name: new RegExp(seedRuns[0].items[0].title) })
+    const item = await screen.findByRole('link', { name: /数据详情/ })
     expect(item.getAttribute('href')).toContain('returnTo=%2Fitems%3Fpage%3D2')
   })
 

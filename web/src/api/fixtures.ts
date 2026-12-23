@@ -53,7 +53,7 @@ const fallbackProfile: ScenarioProfile = {
   budgets: ['286 万元', '412 万元', '1,180 万元'],
 }
 
-type CollectorContext = Pick<Collector, 'id' | 'name' | 'sourceUrl' | 'sourceHost' | 'collectionId' | 'collectionVersion'>
+type CollectorContext = Pick<Collector, 'id' | 'name' | 'sourceUrl' | 'sourceHost' | 'collectionId' | 'collectionName' | 'collectionVersion'>
 
 function scenarioFor(collector: Pick<Collector, 'name' | 'sourceUrl' | 'sourceHost'>) {
   const source = `${collector.name} ${collector.sourceUrl} ${collector.sourceHost}`.toLowerCase()
@@ -332,6 +332,8 @@ export function createCandidateRule(collector: Pick<Collector, 'id' | 'name' | '
 export function createItemsForCollector(collector: CollectorContext, runId: string, ruleVersion: string): HarvestItem[] {
   const profile = scenarioFor(collector)
   const origin = new URL(collector.sourceUrl).origin
+  const { collectionId, collectionName, collectionVersion } = collector
+  const collectionAttribution = { collectionId, collectionName, collectionVersion }
   const suffixes = ['4F82', 'A19C', '93D1'] as const
   const observedAt = '2026-08-30 09:43'
   const accepted = suffixes.map((suffix, index): HarvestItem => ({
@@ -350,6 +352,7 @@ export function createItemsForCollector(collector: CollectorContext, runId: stri
     decision: 'accepted',
     changeType: index === 1 ? 'updated' : 'new',
     rejectionReason: null,
+    collectionAttribution,
     entityKey: `${profile.key}:20260830:${suffix.toLowerCase()}`,
     revision: index === 1 ? 2 : 1,
     observedAt,
@@ -379,6 +382,7 @@ export function createItemsForCollector(collector: CollectorContext, runId: stri
       decision: 'rejected',
       changeType: null,
       rejectionReason: '必填字段 buyer 未通过非空质量门',
+      collectionAttribution,
       entityKey: `${profile.key}:20260829:broken`,
       revision: null,
       observedAt,

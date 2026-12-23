@@ -1,15 +1,17 @@
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { ArrowRight, BookOpen, Download, FileText, LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
+import { Download, ExternalLink, LoaderCircle, RefreshCw, Search, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ApiRequestError, api, exportItemsDownload, type ItemsQuery } from '@/api/client'
+import { ApiRequestError, api, exportItemsDownload, type ItemSummary, type ItemsQuery } from '@/api/client'
 import type { ExportFormat, HarvestItem } from '@/api/types'
-import { StatusBadge } from '@/components/status-badge'
+import { filteredPage } from '@/lib/filtered-page'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { QueryError } from '@/components/query-error'
+import './item-preview.css'
 import { ListWorkspace } from '@/components/list-workspace'
 import { useListQuery } from '@/lib/use-list-query'
-import { contentPreview, publishedTimeLabel, readableContent } from '@/lib/content-presentation'
+import { publishedTimeLabel, readableContent } from '@/lib/content-presentation'
 import { collectorDisplayName, collectorSourceLabel } from '@/features/collectors/collector-presentation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -22,7 +24,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { TFunction } from 'i18next'
 import { useWorkspaceLink } from '@/lib/workspace-navigation'
 
 export function ItemsPage() {
@@ -39,15 +40,24 @@ export function ItemsPage() {
     decision: decision === 'all' ? undefined : decision,
     q: search.trim() || undefined,
   }
+  const collection = searchParams.get('collection') ?? 'all'
+  const collections = useQuery({ queryKey: ['collections', 'item-options'], queryFn: api.collections })
+  const [selected, select] = useState('')
   const list = useListQuery({
-    queryKey: ['items', 'entities', filters],
-    queryFn: (page, signal) => api.itemsPage({ ...filters, ...page }, signal),
+    queryKey: ['items', 'entities', filters, collection],
+    queryFn: async ({ page, limit }, signal) => {
+      const load = (index: number, size: number) => api.itemSummaries(filters, index, size, signal)
+      if (collection === 'all') return load(page, limit)
+      return filteredPage<ItemSummary>(page, limit, 200, load, row => row.collectionAttribution?.collectionId === collection)
+    },
   })
   const { query } = list
   const items = query.data?.items ?? []
+  const active = items.find(row => row.id === selected) ?? items[0]
   const firstPage = query.data
-  const sources = firstPage?.facets?.sourceHosts ?? [...new Set(items.map(item => item.sourceHost))]
-  const collectors = firstPage?.facets?.collectors ?? [...new Map(items.map(item => [item.collectorId, item.collectorName])).entries()].map(([id, name]) => ({ id, name }))
+  const facets = firstPage && 'facets' in firstPage ? firstPage.facets : undefined
+  const sources = facets?.sourceHosts ?? [...new Set(items.map(item => item.sourceHost))]
+  const collectors = facets?.collectors ?? [...new Map(items.map(item => [item.collectorId, item.collectorName])).entries()].map(([id, name]) => ({ id, name }))
 
   function updateParam(key: string, value: string, emptyValue = 'all') {
     list.updateParams({ [key]: !value || value === emptyValue ? null : value })
@@ -56,7 +66,7 @@ export function ItemsPage() {
   const exportMutation = useMutation({
     mutationFn: async (format: ExportFormat) => {
       const blob = await exportItemsDownload({
-        ...filters, format,
+        ...filters, format, collectionId: collection === 'all' ? undefined : collection,
       })
       return { blob, format }
     },
@@ -76,14 +86,21 @@ export function ItemsPage() {
     <ListWorkspace className="page-frame entity-page items-page" label={t('list.aria')}
       count={firstPage?.total} loading={query.isLoading} refreshing={query.isFetching} failed={query.isError} resetKey={searchParams.toString()}
       pagination={list.pagination}
+      preview={active ? <ItemPreview key={active.id} id={active.id} /> : null}
       toolbar={<div role="group" className="filter-card items-filter-card" aria-label={t('toolbar.aria')}>
         <div className="filter-cluster">
+          <Select value={collection} onValueChange={value => updateParam('collection', value)}>
+            <SelectTrigger size="sm" aria-label={t('toolbar.collection')}><SelectValue placeholder={t('toolbar.collection')} /></SelectTrigger>
+            <SelectContent><SelectItem value="all">{t('toolbar.collection')}</SelectItem>
+              {collections.data?.map(row => <SelectItem key={row.id} value={row.id}>{row.name}</SelectItem>)}
+            </SelectContent>
+          </Select>
           <Select value={source} onValueChange={(value) => updateParam('source', value)}><SelectTrigger size="sm" aria-label={t('toolbar.sourceAria')}><SelectValue placeholder={t('toolbar.allSources')} /></SelectTrigger><SelectContent><SelectItem value="all">{t('toolbar.allSources')}</SelectItem>{sources.map((host) => <SelectItem key={host} value={host}>{host}</SelectItem>)}</SelectContent></Select>
           <Select value={collector} onValueChange={(value) => updateParam('collector', value)}><SelectTrigger size="sm" aria-label={t('toolbar.collectorAria')}><SelectValue placeholder={t('toolbar.allCollectors')} /></SelectTrigger><SelectContent><SelectItem value="all">{t('toolbar.allCollectors')}</SelectItem>{collectors.map(({ id, name }) => <SelectItem key={id} value={id}>{collectorDisplayName(name)}</SelectItem>)}</SelectContent></Select>
           <div className="segmented" role="group" aria-label={t('toolbar.decisionAria')}>
             <Button aria-pressed={decision === 'all'} variant={decision === 'all' ? 'secondary' : 'ghost'} size="sm" onClick={() => updateParam('decision', 'all')}>{t('toolbar.decisionAll')}</Button>
             <Button aria-pressed={decision === 'accepted'} variant={decision === 'accepted' ? 'secondary' : 'ghost'} size="sm" onClick={() => updateParam('decision', 'accepted')}>{t('common:status.accepted')}</Button>
-            <Button aria-pressed={decision === 'rejected'} variant={decision === 'rejected' ? 'secondary' : 'ghost'} size="sm" onClick={() => updateParam('decision', 'rejected')}>{t('common:status.rejected')}</Button>
+            <Button aria-pressed={decision === 'rejected'} variant={decision === 'rejected' ? 'secondary' : 'ghost'} size="sm" onClick={() => updateParam('decision', 'rejected')}>{t('detail.rejected')}</Button>
           </div>
         </div>
         <div className="items-filter-actions">
@@ -104,7 +121,7 @@ export function ItemsPage() {
           </DropdownMenu>
         </div>
       </div>}
-      notices={<>{exportMutation.error && (
+      notices={<><QueryError error={collections.error} onRetry={() => void collections.refetch()} retrying={collections.isFetching} />{exportMutation.error && (
         <Alert variant="destructive" className="mb-3">
           <AlertTitle>{t('export.title')}</AlertTitle>
           <AlertDescription>
@@ -119,64 +136,66 @@ export function ItemsPage() {
 
       {query.error && <Alert variant="destructive"><AlertTitle>{t('list.loadFailed')}</AlertTitle><AlertDescription>{query.error.message}</AlertDescription><Button variant="outline" size="sm" disabled={query.isFetching} onClick={() => query.refetch()}><RefreshCw />{t('list.retry')}</Button></Alert>}</>}>
       <h1 className="sr-only">{t('common:nav.items')}</h1>
-      <div className="object-list item-object-list">
-        <div className="object-list-head item-list-grid" aria-hidden="true">
-          <span>{t('list.columnItem')}</span><span>{t('list.columnDecision')}</span><span>{t('list.columnChange')}</span><span>{t('list.columnPublished')}</span><span>{t('list.columnObserved')}</span><span>Entity key</span><span />
-        </div>
-        {query.isLoading && Array.from({ length: 6 }, (_, index) => <Skeleton className="item-list-skeleton" key={index} />)}
-        {items.map((item) => <ItemRow item={item} key={item.id} />)}
-        {query.isSuccess && items.length === 0 && <div className="card-empty item-list-empty">{t('list.empty')}</div>}
-      </div>
+      {query.isLoading && Array.from({ length: 6 }, (_, index) => <Skeleton className="item-list-skeleton" key={index} />)}
+      {items.map(item => <button key={item.id} className="workspace-row" aria-pressed={active.id === item.id} onClick={() => select(item.id)}>
+        <strong>{item.title || item.sourceHost}</strong>
+        {item.decision === 'rejected' && <span className="item-rejected">{t('detail.rejected')}</span>}
+        <small>{item.collectorDeleted && <>{t('collectors:management.deleted')} · </>}{collectorSourceLabel(item.collectorName, item.sourceHost)}</small>
+        <time>{publishedTimeLabel(item.publishedAt, item.observedAt)?.slice(0, 10)}</time>
+      </button>)}
+      {query.isSuccess && !items.length && <div className="card-empty">{t('list.empty')}</div>}
     </ListWorkspace>
   )
 }
 
-function ItemRow({ item }: { item: HarvestItem }) {
+function ItemPreview({ id }: { id: string }) {
   const { t } = useTranslation('items')
-  const workspaceLink = useWorkspaceLink()
-  const preview = useMemo(() => contentPreview(item.content ?? ''), [item.content])
-  return (
-    <div className="item-row-shell">
-    <Link className={`object-row item-list-grid item-list-row ${item.decision === 'rejected' ? 'has-error' : ''}`} to={workspaceLink(`/items/${item.id}`)}>
-      <span className="object-primary"><span className="source-icon"><FileText /></span><span><strong>{item.title}</strong><small>{item.collectorDeleted && <>{t('collectors:management.deleted')} · </>}{collectorSourceLabel(item.collectorName, item.sourceHost)}</small>
-        {preview && <span className="item-body-preview">{preview}</span>}
-      </span></span>
-      <StatusBadge status={item.decision} />
-      <span className="item-change-cell"><strong>{item.changeType ? changeTypeLabel(item.changeType, t) : t('list.noChange')}</strong><small>{item.revision === null ? t('list.noRevision') : t('list.revision', { count: item.revision })} · {t('list.observations', { count: item.observationHistory.length })}</small></span>
-      <span className="item-time-cell"><strong>{publishedTimeLabel(item.publishedAt, t('common:dataValue.missing'))}</strong></span>
-      <span className="item-time-cell"><strong>{item.observedAt}</strong></span>
-      <code className="item-key-cell">{item.entityKey}</code>
-      {!preview && <ArrowRight className="row-arrow" />}
-    </Link>
-    {preview && <ItemBodyDrawer item={item} />}
-    </div>
-  )
-}
-
-function ItemBodyDrawer({ item }: { item: HarvestItem }) {
-  const { t } = useTranslation('items')
-  const [open, setOpen] = useState(false)
-  const workspaceLink = useWorkspaceLink()
-  const query = useQuery({ queryKey: ['item', item.id], queryFn: () => api.item(item.id), enabled: open })
-  const body = useMemo(() => readableContent(query.data?.content ?? ''), [query.data?.content])
-
-  return <Sheet open={open} onOpenChange={setOpen}>
-    <SheetTrigger asChild>
-      <Button variant="ghost" size="icon-sm" className="item-read" title={t('detail.bodyView')} aria-label={t('detail.bodyView') + ' · ' + item.title}><BookOpen /></Button>
-    </SheetTrigger>
-    <SheetContent className="item-reader overflow-y-auto p-6" aria-describedby={undefined}>
-      <SheetTitle className="pr-8 break-words">{item.title}</SheetTitle>
-      <Link className="text-primary" to={workspaceLink(`/items/${item.id}`)}>{t('common:subnav.itemDetail')} →</Link>
-      {query.isLoading && <Skeleton className="h-48" />}
-      {query.isError && <Alert variant="destructive"><AlertDescription>{query.error.message}</AlertDescription>
-        <Button variant="outline" onClick={() => void query.refetch()}>{t('list.retry')}</Button></Alert>}
-      {query.data && <div className="item-body-reading"><p>{body.text || t('detail.bodyMissing')}</p></div>}
-    </SheetContent>
-  </Sheet>
-}
-
-function changeTypeLabel(type: NonNullable<HarvestItem['changeType']>, t: TFunction) {
-  return { new: t('list.change.new'), updated: t('list.change.updated'), unchanged: t('list.change.unchanged') }[type]
+  const link = useWorkspaceLink()
+  const query = useQuery({ queryKey: ['item', id], queryFn: () => api.item(id) })
+  const item = query.data
+  const body = useMemo(() => readableContent(item?.content ?? '').text, [item?.content])
+  const resolution = item?.lineage.documentResolution
+  const reason = item?.rejectionReason || (typeof resolution?.error === 'string' && resolution.error)
+  const content = item && <>
+    <p className="preview-body">{body || t('detail.bodyMissing')}</p>
+    <details><summary>{t('detail.fields')}</summary>
+      <dl>
+        {Object.entries(item.extractedData ?? { buyer: item.buyer, region: item.region, budget: item.budget }).map(([key, value]) =>
+          <div key={key}><dt>{key}</dt><dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd></div>)}
+        <div><dt>Run</dt><dd><Link to={link(`/runs/${item.lineage.runId}`)}>{item.lineage.runId}</Link></dd></div>
+        <div><dt>Rule Version</dt><dd>{item.lineage.ruleVersion}</dd></div>
+        <div><dt>Entity key</dt><dd>{item.entityKey}</dd></div>
+      </dl>
+      {resolution && <pre>{JSON.stringify(resolution, null, 2)}</pre>}
+    </details>
+  </>
+  return <article className="workspace-preview item-preview" aria-label={t('detail.bodyView')}>
+    {query.isLoading && <Skeleton className="h-48" />}
+    <QueryError error={query.error} onRetry={() => void query.refetch()} retrying={query.isFetching} />
+    {item && <>
+      <header>
+        <h2>{item.title || item.listTitle || item.sourceHost}</h2>
+        <div>{collectorSourceLabel(item.collectorName, item.sourceHost)} · {t('detail.publishedAt')} {publishedTimeLabel(item.publishedAt, t('common:dataValue.missing'))}</div>
+        <div className="flex gap-4">
+          <a href={item.sourceUrl} target="_blank" rel="noreferrer">{t('detail.openSource')} <ExternalLink size={13} /></a>
+          <Link to={link(`/items/${id}`)}>{t('common:subnav.itemDetail')} →</Link>
+        </div>
+      </header>
+      {item.decision === 'rejected' ? <Tabs defaultValue="quality">
+        <TabsList variant="line"><TabsTrigger value="quality">{t('detail.diagnosis')}</TabsTrigger><TabsTrigger value="content">{t('detail.content')}</TabsTrigger></TabsList>
+        <TabsContent value="quality">
+          <section className="item-diagnosis">
+            <strong>{reason || t('detail.qualityGateRejected')}</strong>
+            <p>{reason === 'pdf_image_requires_review' ? t('detail.pdf') : t('detail.explanation')}</p>
+            {item.listTitle !== item.title && <p>{t('detail.listTitle')} · {item.listTitle}</p>}
+            {item.collectorDeleted ? t('collectors:management.deleted') :
+              <Link to={link(`/collectors/${item.collectorId}?section=rule`)}>{t('detail.repair')} →</Link>}
+          </section>
+        </TabsContent>
+        <TabsContent value="content">{content}</TabsContent>
+      </Tabs> : content}
+    </>}
+  </article>
 }
 
 export function latestEntities(items: HarvestItem[]) {
