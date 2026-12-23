@@ -20,11 +20,11 @@ from test_source_network import public_dns as public_dns
 from test_users import PASSWORDS, login_client, make_user
 from test_users import user_store as user_store
 
-from extrio import access_profiles, alert_queue, app, ops_alerts, proxy_pools
+from extrio import access_profiles, alert_queue, app, operational_reads, ops_alerts, proxy_pools
 from extrio.credentials import CredentialCipher, validate_stored_credentials
 from extrio.delivery import sign_body
 from extrio.source_network import SourceNetwork
-from extrio.store import DEFAULT_COLLECTOR_SCHEDULE
+from extrio.store import DEFAULT_COLLECTOR_SCHEDULE, utc_now
 from extrio.worker import Worker
 
 ROOT = "/api/v1/ops-alerts"
@@ -61,6 +61,14 @@ def test_alert_lifecycle(admin, cipher, public_dns, tmp_path):
     assert admin.delete(url).status_code == 204
     assert admin.get(ROOT).json() == {"items": []}
     assert admin.delete(url).status_code == admin.post(url + "/test").status_code == 404
+
+
+def test_invalid_channel_creation_skips_dns(admin, monkeypatch):
+    def unexpected_dns(*args, **kwargs):
+        pytest.fail("invalid channel must not trigger DNS")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_dns)
+    assert admin.post(ROOT, json=CHANNEL | {"events": []}).status_code == 422
 
 
 def test_public_only_and_dns_recheck(admin, cipher, public_dns, monkeypatch):
@@ -127,6 +135,104 @@ def test_ops_roles(user_store, role):
     for method, path in (("POST", ROOT), ("PATCH", ROOT + "/x"), ("DELETE", ROOT + "/x"), ("POST", ROOT + "/x/test"),
                          ("POST", PROFILES + "/x/verify")):
         assert actor.request(method, path, json={}).status_code == 403
+
+
+def test_requeue_never_sent_slot_preserves_pending_time(admin, cipher, public_dns):
+    store = app.store
+    channel = admin.post(ROOT, json=CHANNEL).json()["id"]
+    with store.transaction() as conn:
+        # A prior worker discarded this incident while the channel was inactive.
+        conn.execute("INSERT INTO ops_alert_dedup(channel_id,event_type,dedup_key) VALUES (?,'auth_expired','old')", (channel,))
+        alert_queue.enqueue(store, conn, "auth_expired", "old")
+        first = conn.execute("SELECT pending_at FROM ops_alert_dedup").fetchone()["pending_at"]
+        assert first
+        alert_queue.enqueue(store, conn, "auth_expired", "old")
+    row, = alert_queue.claim(store)
+    assert row["pending_at"] == first and row["dedup_key"] == "old"
+    assert not alert_queue.claim(store)
+
+
+@pytest.mark.parametrize("patch", [{"enabled": False}, {"events": ["schedule_overdue"]}])
+def test_claim_discards_inactive_first_attempt_and_keeps_cooldown(admin, cipher, public_dns, patch):
+    store = app.store
+    channel = admin.post(ROOT, json=CHANNEL).json()["id"]
+    url = f"{ROOT}/{channel}"
+    assert admin.patch(url, json=patch).status_code == 200
+    stamp = utc_now()
+    with store.transaction() as conn:
+        # Reproduce a writer that read subscriptions before PATCH and committed afterwards.
+        for key, last in (("first", None), ("sent", stamp)):
+            conn.execute("""INSERT INTO ops_alert_dedup(channel_id,event_type,dedup_key,pending_at,last_sent_at)
+                            VALUES (?,'auth_expired',?,?,?)""", (channel, key, stamp, last))
+    assert not alert_queue.claim(store)
+    with store.connect() as conn:
+        row, = conn.execute("SELECT * FROM ops_alert_dedup").fetchall()
+        assert row["dedup_key"] == "sent" and row["pending_at"] is None and row["last_sent_at"] == stamp
+    assert admin.patch(url, json={"enabled": True, "events": EVENTS}).status_code == 200
+    with store.transaction() as conn:
+        for key in ("first", "sent"):
+            alert_queue.enqueue(store, conn, "auth_expired", key)
+    assert [row["dedup_key"] for row in alert_queue.claim(store)] == ["first"]
+
+
+def test_unscheduled_expiry_alerts_once_per_transition_or_new_pause(admin, cipher, public_dns, monkeypatch):
+    store = app.store
+    assert admin.post(ROOT, json=CHANNEL).status_code == 201
+    profile = admin.post(PROFILES, json=SHAPE | {"secret": "source-canary"}).json()
+    source = make_source(admin, "https://example.org/private", profile)
+    assert not store.ensure_schedule(source["id"])["schedule"]["enabled"]
+    alerts = []
+    enqueue = alert_queue.enqueue
+
+    def track(store, conn, event, key):
+        alerts.append((event, key))
+        enqueue(store, conn, event, key)
+
+    monkeypatch.setattr(alert_queue, "enqueue", track)
+
+    def expire(generation):
+        with store.transaction() as conn:
+            access_profiles.expire(store, conn, access_profiles.AuthExpired(profile["id"], generation), source["id"])
+
+    rotated = admin.post(f"{PROFILES}/{profile['id']}/rotate-secret", json={"secret": "next-canary"}).json()
+    expire(profile["generation"])
+    assert not alerts and admin.get(f"{PROFILES}/{profile['id']}").json()["secretState"] == "configured"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(expire, [rotated["generation"]] * 2))
+    expected = ("auth_expired", profile["id"])
+    assert alerts == [expected]
+    row, = alert_queue.claim(store)
+    assert (row["event_type"], row["dedup_key"]) == expected
+    assert admin.get(f"{PROFILES}/{profile['id']}").json()["secretState"] == "expired"
+    with store.transaction() as conn:
+        conn.execute("UPDATE ops_alert_dedup SET last_sent_at='2001-01-01T00:00:00Z'")
+    expire(rotated["generation"])
+    assert not alert_queue.claim(store) and alerts == [expected]
+    store.save_schedule(source["id"], DEFAULT_COLLECTOR_SCHEDULE | {"enabled": True})
+    expire(rotated["generation"])
+    assert store.ensure_schedule(source["id"])["schedule"]["pauseReason"] == "auth_expired"
+    assert [row["dedup_key"] for row in alert_queue.claim(store)] == [profile["id"]]
+
+
+def test_concurrent_last_endpoints_trip_one_pool_alert(admin, cipher, public_dns):
+    store = app.store
+    assert admin.post(ROOT, json=CHANNEL).status_code == 201
+    pool = create_pool(admin)
+    keys = [add(admin, pool, port=port) for port in (8080, 8081)]
+    with store.connect() as conn:
+        nodes = [proxy_pools.lookup(conn, "proxy_endpoints", key) for key in keys]
+
+    def fail(node):
+        return proxy_pools.record_health(store, node, "PROXY_CONNECT_FAILED")["state"]
+
+    for node in nodes:
+        for _ in range(2):
+            assert fail(node) == "degraded"
+    assert not alert_queue.claim(store)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert list(executor.map(fail, nodes)) == ["tripped", "tripped"]
+    row, = alert_queue.claim(store)
+    assert (row["event_type"], row["dedup_key"]) == ("proxy_pool_tripped", pool)
 
 
 def test_all_events_and_transactional_cooldown(admin, cipher, public_dns):
@@ -238,6 +344,11 @@ def test_diagnostics_route_scope_and_frozen_run_owner(admin, cipher):
     assert health["failureClusters"] == []
     assert health["proxyPoolHealth"] == dict(healthy=1, degraded=0, tripped=0, disabled=0, empty=0)
     assert admin.get("/api/v1/operational-diagnostics").json()["proxyPoolHealth"]["empty"] == 1
+    # The projections also enforce the intersection independently of HTTP authorization.
+    other = store.create_collection("Other", "other")["id"]
+    assert not operational_reads.freshness(store, [other], destination["id"], 1, 50)["items"]
+    restricted = operational_reads.diagnostics(store, [other], destination["id"], 24)
+    assert not restricted["abnormalSourceCount"] and not any(restricted["proxyPoolHealth"].values())
 
 
 def test_alert_queue_failure_preserves_pause_and_rollback(admin, public_dns, monkeypatch):

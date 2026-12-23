@@ -10,8 +10,11 @@ from extrio.workspace_pagination import pagination
 def _sources(store, allowed_ids, collection_id):
     field = store.dialect.json_extract_text
     owner = field("c.data", "collectionId")
-    ids = (collection_id,) if collection_id else tuple(allowed_ids)
+    ids = tuple(allowed_ids)
     scope = f"AND {owner} IN ({','.join('?' for _ in ids)})" if ids else ""
+    if collection_id:
+        scope += f" AND {owner}=?"
+        ids += (collection_id,)
     return f"""SELECT c.id,{owner} AS owner,c.egress_policy_json,
         {field('c.data','name')} AS name,COALESCE({field('a.data','name')},{field('c.data','collectionName')}) AS collection_name,
         {field('c.data','sourceHost')} AS host,s.enabled,s.next_run_at,s.pause_reason

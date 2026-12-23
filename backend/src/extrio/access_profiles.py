@@ -219,6 +219,12 @@ def shape_of(data):
     return Shape.model_validate({key: data[key] for key in Shape.model_fields})
 
 
+def _lock_profile(store, conn, identity):
+    # Wait for concurrent expiry or rotation before reading the current credential generation.
+    lock = " FOR UPDATE" if store.dialect.name == "postgresql" else ""
+    return conn.execute("SELECT secret_state FROM access_profiles WHERE id=?" + lock, (identity,)).fetchone()
+
+
 def change(store, cipher, audit, action, body, identity=None, *, allow_localhost=False):
     actor, now = audit["actorId"], utc_now()
     if not isinstance(body, dict):
@@ -230,7 +236,7 @@ def change(store, cipher, audit, action, body, identity=None, *, allow_localhost
             version = 1
             conn.execute("INSERT INTO access_profiles VALUES (?,1,'missing',NULL,?,?)", (identity, actor, now))
         else:
-            conn.execute("SELECT id FROM access_profiles WHERE id=?" + store.dialect.row_lock_clause(), (identity,)).fetchone()
+            _lock_profile(store, conn, identity)
             old = get(store, conn, identity)
             if old["disabledAt"]:
                 raise ProfileError()
@@ -343,6 +349,10 @@ def require_ai_access(db, collector):
 
 
 def expire(store, conn, exc, collector_id):
+    profile = _lock_profile(store, conn, exc.profile_id)
+    if not profile:
+        return
+    was_configured = profile["secret_state"] == "configured"
     changed = conn.execute(
         """UPDATE access_profiles SET secret_state='expired',updated_at=?
         WHERE id=? AND secret_state IN ('configured','expired') AND EXISTS
@@ -360,12 +370,12 @@ def expire(store, conn, exc, collector_id):
         rows = conn.execute(
             f"""SELECT c.id FROM collectors c JOIN collector_schedules s ON c.id=s.collector_id
             WHERE s.enabled={store.dialect.bool_true()} AND {ref_id}=? AND NOT EXISTS
-            (SELECT 1 FROM deleted_collectors d WHERE d.id=c.id) ORDER BY c.id""",
+            (SELECT 1 FROM deleted_collectors d WHERE d.id=c.id) ORDER BY c.id"""
+            + (" FOR UPDATE OF c" if store.dialect.name == "postgresql" else ""),
             (exc.profile_id,),
         ).fetchall()
         for row in rows:
             identity = row["id"]
-            conn.execute("SELECT id FROM collectors WHERE id=?" + store.dialect.row_lock_clause(), (identity,)).fetchone()
             source = store.get_collector(identity, conn)
             if not source or (collector_ref(source) or {}).get("profileId") != exc.profile_id:
                 continue
@@ -374,7 +384,7 @@ def expire(store, conn, exc, collector_id):
                 settings = {key: schedule[key] for key in DEFAULT_COLLECTOR_SCHEDULE}
                 store.save_schedule(identity, {**settings, "enabled": False}, conn, pause_reason="auth_expired")
                 paused.append(identity)
-        if paused:
+        if was_configured or paused:
             alert_queue.enqueue(store, conn, "auth_expired", exc.profile_id)
         store._append_audit_event(
             conn,

@@ -4,6 +4,7 @@ import httpx
 from fastapi import APIRouter, Request, Response
 
 from extrio import ops_alerts as alerts
+from extrio.delivery import DELIVERY_TIMEOUT_SECONDS
 from extrio.routes import dependencies as deps
 from extrio.routes.common import RequestBody, platform_error, read_contract_body, request_audit
 from extrio.source_network import SourceNetworkError
@@ -31,8 +32,11 @@ async def change(request, action, raw_body, key=None):
     try:
         if not body:
             raise ValueError("empty mutation")
+        if action == "create":
+            # Reject invalid configurations before performing any DNS lookup.
+            alerts.Channel.model_validate(body)
         if "url" in body:
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(DELIVERY_TIMEOUT_SECONDS):
                 await alerts.target(body["url"])
         result = await asyncio.to_thread(
             alerts.change, services.store, services.credential_cipher, request_audit(request), action, body, key

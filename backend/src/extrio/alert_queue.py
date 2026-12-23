@@ -38,7 +38,8 @@ def _enqueue(store, conn, event, key):
         cutoff = (now - timedelta(minutes=channel["cooldown_minutes"])).replace(tzinfo=None).isoformat()
         conn.execute(f"""INSERT INTO ops_alert_dedup(channel_id,event_type,dedup_key,pending_at) {sources}
             ON CONFLICT(channel_id,event_type,dedup_key) DO UPDATE SET pending_at=excluded.pending_at
-            WHERE ops_alert_dedup.pending_at IS NULL AND RTRIM(ops_alert_dedup.last_sent_at,'Z')<=?""",
+            WHERE ops_alert_dedup.pending_at IS NULL
+              AND (ops_alert_dedup.last_sent_at IS NULL OR RTRIM(ops_alert_dedup.last_sent_at,'Z')<=?)""",
             (channel["id"], event, *values, cutoff))
 
 
@@ -58,9 +59,14 @@ def claim(store, limit=4):
         now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         for row in rows:
             active = row["enabled"] and row["event_type"] in store.dialect.decode_json(row["events_json"])
+            key = (row["channel_id"], row["event_type"], row["dedup_key"])
+            if not active and row["last_sent_at"] is None:
+                # An enqueue can commit after the channel edit discarded its pending rows.
+                conn.execute("DELETE FROM ops_alert_dedup WHERE channel_id=? AND event_type=? AND dedup_key=?", key)
+                continue
             conn.execute("""UPDATE ops_alert_dedup SET pending_at=NULL,last_sent_at=?
                 WHERE channel_id=? AND event_type=? AND dedup_key=?""",
-                (now if active else row["last_sent_at"], row["channel_id"], row["event_type"], row["dedup_key"]))
+                (now if active else row["last_sent_at"], *key))
             if active:
                 claimed.append(dict(row))
         return claimed
