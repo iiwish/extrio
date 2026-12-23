@@ -15,19 +15,22 @@
 .app-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: 192px minmax(0, 1fr);
+  --sidebar-width: 176px;
+  --topbar-height: 46px;
+  --page-padding: 14px 18px 24px;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
 }
 
 .sidebar {
   position: fixed;
   inset: 0 auto 0 0;
   z-index: 20;
-  width: 192px;
+  width: var(--sidebar-width);
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--border);
   background: var(--card);
-  padding: 18px 14px 14px;
+  padding: 8px 10px 10px;
 }
 
 .brand,
@@ -66,15 +69,16 @@
 .side-nav {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  margin-top: 24px;
+  gap: 2px;
+  margin-top: 14px;
 }
 
 .nav-link {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 38px;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 13px;
   padding: 0 10px;
   border-radius: 6px;
   color: var(--muted-foreground);
@@ -99,29 +103,21 @@
 }
 
 .theme-switch {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
-}
-.theme-switch button {
-  flex: 1;
   display: grid;
   place-items: center;
-  min-height: 30px;
-  border-radius: 5px;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
   color: var(--muted-foreground);
 }
-.theme-switch button:hover { background: var(--muted); }
-.theme-switch button[aria-pressed=true] { background: var(--primary); color: var(--primary-foreground); }
-.theme-switch button:focus-visible { outline: 2px solid var(--ring); }
+.theme-switch:is(:hover, [data-state=open]) { background: var(--muted); color: var(--foreground); }
+.theme-switch:focus-visible { outline: 2px solid var(--ring); }
 
 .sidebar-bottom {
   margin-top: auto;
   display: grid;
-  gap: 8px;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
 }
 
 .health-dot {
@@ -143,12 +139,12 @@
   position: sticky;
   top: 0;
   z-index: 15;
-  height: 58px;
+  height: var(--topbar-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 0 24px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--border);
   background: var(--card);
 }
@@ -298,7 +294,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--card);
-  padding: 28px;
+  padding: 22px;
   box-shadow: 0 14px 42px rgba(20, 35, 42, 0.08);
 }
 
@@ -314,7 +310,7 @@
   grid-template-columns: 36px 1fr;
   align-items: center;
   gap: 12px;
-  margin: 30px 0 22px;
+  margin: 20px 0 16px;
 }
 
 .auth-heading > svg {
@@ -354,7 +350,7 @@
 }
 
 .auth-form input {
-  height: 38px;
+  height: 34px;
 }
 
 .auth-form button {
@@ -390,7 +386,7 @@
   width: 100%;
   max-width: 1500px;
   margin: 0 auto;
-  padding: 28px 32px 52px;
+  padding: var(--page-padding);
 }
 
 .narrow-page {
@@ -402,11 +398,11 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
+  gap: 14px;
 }
 
 .page-header {
-  margin-bottom: 28px;
+  margin-bottom: 14px;
 }
 
 .page-header p,
@@ -550,7 +546,7 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 8px;
 }
 
 .object-primary > span:last-child {

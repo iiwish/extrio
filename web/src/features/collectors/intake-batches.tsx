@@ -49,7 +49,7 @@ export function IntakeBatches() {
   return <>
     <Button size="sm" variant="outline" onClick={() => show('')}>{t('batch.title')}</Button>
     <Dialog open={id !== null} onOpenChange={open => { if (!open) show(null) }}>
-      <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-[min(920px,92vw)]">
+      <DialogContent className="flex max-h-[85vh] flex-col gap-3 p-4 sm:max-w-[min(920px,92vw)]">
         <DialogHeader>
           <DialogTitle className="truncate pr-8">{batch?.name ?? t('batch.title')}</DialogTitle>
           <DialogDescription>{t('batch.hint')}</DialogDescription>
@@ -63,11 +63,11 @@ export function IntakeBatches() {
         {query.isLoading && <p role="status">{t('batch.loading')}</p>}
         {query.error && <p role="alert">{query.error.message} <Button onClick={() => void query.refetch()}>{t('common:action.refresh')}</Button></p>}
         <div className="divide-y overflow-y-auto text-sm">
-          {!id && list.data?.items.map(item => <button key={item.id} className="flex w-full flex-wrap items-center justify-between gap-2 px-2 py-3 text-left hover:bg-muted" onClick={() => show(item.id)}>
+          {!id && list.data?.items.map(item => <button key={item.id} className="flex w-full flex-wrap items-center justify-between gap-2 px-2 py-2 text-left hover:bg-muted" onClick={() => show(item.id)}>
             <span className="min-w-0 truncate">{item.name} · {new Date(item.createdAt).toLocaleString(i18n.language)}</span><Counts counts={item.counts} />
           </button>)}
           {!id && list.data?.items.length === 0 && <p>{t('batch.empty')}</p>}
-          {batch?.items.map(item => <div className="grid grid-cols-[minmax(0,1fr)_9rem_8rem] items-center gap-2 py-3" key={item.id}>
+          {batch?.items.map(item => <div className="grid grid-cols-[minmax(0,1fr)_9rem_8rem] items-center gap-2 py-2" key={item.id}>
             <div className="break-all">{item.sourceUrl || '—'}{item.errorMessage && <p className="text-destructive">{item.errorMessage}</p>}</div>
             <Badge variant="secondary">{t('batch.' + (item.status === 'ready_for_review' ? 'readyForReview' : item.status))}</Badge>
             {item.collectorId && <Link className="text-primary hover:underline" to={'/collectors/' + encodeURIComponent(item.collectorId) + '?section=rule'}>{t('batch.review')}</Link>}

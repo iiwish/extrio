@@ -105,7 +105,7 @@
 
 .overview-facts > div {
   min-width: 0;
-  padding: 14px 16px;
+  padding: 9px 12px;
   border-left: 1px solid var(--border);
 }
 
@@ -182,7 +182,7 @@
 
 .recent-results .section-heading {
   min-height: 76px;
-  padding: 14px 16px;
+  padding: 9px 12px;
 }
 
 .recent-results .section-heading p {
@@ -254,7 +254,7 @@
   grid-template-columns: 38px minmax(0, 1fr) auto;
   align-items: center;
   gap: 13px;
-  padding: 14px 16px;
+  padding: 9px 12px;
   border: 1px solid var(--warning-border);
   border-left: 3px solid var(--warning);
   border-radius: 6px;
@@ -349,7 +349,7 @@
 }
 
 .review-summary-strip {
-  min-height: 58px;
+  min-height: 44px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--border);
@@ -362,7 +362,7 @@
   display: flex;
   align-items: baseline;
   gap: 7px;
-  padding: 14px 16px;
+  padding: 9px 12px;
   border-left: 1px solid var(--border);
 }
 
@@ -411,8 +411,8 @@
 
 .review-field-section .section-heading,
 .review-sample-section .section-heading {
-  min-height: 72px;
-  padding: 0 16px;
+  min-height: 48px;
+  padding: 0 12px;
 }
 
 .review-field-section .section-heading h2,
@@ -422,14 +422,14 @@
 
 .review-field-table .field-table-head,
 .review-field-table .field-row {
-  min-width: 760px;
-  grid-template-columns: minmax(150px, 1fr) minmax(220px, 1.6fr) 86px 142px 32px;
-  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(130px, 1fr) minmax(140px, 1.6fr) 86px 142px 32px;
+  gap: 10px;
   padding-inline: 16px;
 }
 
 .review-field-table .field-row {
-  min-height: 66px;
+  min-height: 46px;
 }
 
 .review-field-table .field-name-button {

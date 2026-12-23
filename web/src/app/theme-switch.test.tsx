@@ -22,12 +22,19 @@ it('persists manual choices and resumes live system changes', async () => {
   render(<Providers><ThemeSwitch /></Providers>)
   const root = document.documentElement
   expect(root).toHaveClass('dark')
-  await user.click(screen.getByRole('button', { name: '亮色' }))
+  const trigger = screen.getByRole('button', { name: '主题 · 跟随系统' })
+  expect(screen.getAllByRole('button')).toHaveLength(1)
+  async function choose(name: string) {
+    await user.click(trigger)
+    await user.click(await screen.findByRole('menuitemradio', { name }))
+    expect(trigger).toHaveAccessibleName('主题 · ' + name)
+  }
+  await choose('亮色')
   expect(root.dataset.theme).toBe('light')
   expect(localStorage.getItem('extrio.theme')).toBe('light')
-  await user.click(screen.getByRole('button', { name: '暗色' }))
+  await choose('暗色')
   expect(root).toHaveClass('dark')
-  await user.click(screen.getByRole('button', { name: '跟随系统' }))
+  await choose('跟随系统')
   media.matches = false
   media.dispatchEvent(new Event('change'))
   expect(root.dataset.theme).toBe('light')

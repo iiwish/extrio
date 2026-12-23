@@ -1,9 +1,9 @@
-.agent-tokens { margin-top: 16px; padding: 0 18px 14px; overflow: auto; }
-.agent-tokens .settings-users-toolbar { padding: 16px 0; background: transparent; }
+.agent-tokens { margin-top: 8px; padding: 0 18px 14px; overflow: auto; }
+.agent-tokens .settings-users-toolbar { padding: 10px 0; background: transparent; }
 .agent-tokens .settings-users-toolbar h2 { font-size: 14px; }
 .agent-tokens .settings-users-toolbar p, .agent-tokens table { font-size: 12px; }
 .agent-tokens table { width: 100%; table-layout: fixed; text-align: left; }
-.agent-tokens th, .agent-tokens td { padding: 12px 4px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.agent-tokens th, .agent-tokens td { padding: 7px 4px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .agent-tokens th { font-weight: 500; color: var(--muted-foreground); }
 .agent-tokens th:first-child { width: 19%; }
 .agent-tokens th:nth-child(3) { width: 21%; }

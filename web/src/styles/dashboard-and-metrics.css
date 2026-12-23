@@ -134,7 +134,7 @@
 
 .evidence-rail {
   min-width: 0;
-  min-height: calc(100vh - 58px);
+  min-height: calc(100vh - var(--topbar-height));
   padding: 24px 20px;
   border-left: 1px solid var(--border);
   background: var(--card);
@@ -1137,7 +1137,7 @@
 }
 
 .empty-state {
-  min-height: calc(100vh - 58px);
+  min-height: calc(100vh - var(--topbar-height));
   display: grid;
   place-content: center;
   justify-items: center;
@@ -1190,61 +1190,31 @@
 
 @media (max-width: 1023px) {
   .app-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    --nav-height: 45px;
+    grid-template-rows: var(--nav-height) 1fr;
   }
 
   .sidebar {
-    display: none;
-  }
-
-  .app-column {
-    grid-column: 1;
-  }
-
-  .mobile-brand {
-    display: flex;
-    padding: 0;
-  }
-
-  .mobile-nav {
-    position: sticky;
-    top: 58px;
-    z-index: 14;
-    height: 44px;
-    display: flex;
+    position: static;
+    width: auto;
+    flex-direction: row;
     align-items: center;
-    gap: 3px;
-    padding: 0 18px;
+    padding: 4px 10px;
+    gap: 8px;
+    border: 0;
     border-bottom: 1px solid var(--border);
-    background: var(--card);
   }
 
-  .mobile-nav .nav-link {
-    min-height: 32px;
-    padding: 0 10px;
-  }
-
-  .page-frame,
-  .workbench-main {
-    padding-inline: 24px;
-  }
+  .sidebar .brand span:last-child { display: none; }
+  .sidebar .side-nav { flex-direction: row; margin: 0; }
+  .sidebar .nav-link { gap: 4px; padding-inline: 6px; }
+  .sidebar-bottom { margin: 0 0 0 auto; }
+  .app-column { grid-column: 1; }
 
   .stage-rail {
     margin-inline: -24px;
     padding-inline: 24px;
-  }
-
-  .role-pill {
-    display: none;
-  }
-
-  .run-grid {
-    grid-template-columns: minmax(230px, 1.8fr) 120px 70px 130px 20px;
-  }
-
-  .run-grid > :nth-child(4),
-  .run-grid > :nth-child(6) {
-    display: none;
   }
 
   .field-table-head,
@@ -1252,8 +1222,8 @@
     grid-template-columns: 34px minmax(120px, .8fr) minmax(150px, 1fr) 90px;
   }
 
-  .field-table-head > :last-child,
-  .field-row > :last-child {
+  .field-table:not(.review-field-table) .field-table-head > :last-child,
+  .field-table:not(.review-field-table) .field-row > :last-child {
     display: none;
   }
 

@@ -1,11 +1,11 @@
 .collection-detail-page {
-  gap: 20px;
-  padding-top: 28px;
+  gap: 12px;
+  padding-top: 14px;
 }
 
-.collection-detail-page .collection-detail-header { gap: 24px; }
+.collection-detail-page .collection-detail-header { gap: 14px; }
 .collection-detail-page .requirement-title-row { gap: 12px; }
-.collection-detail-page .requirement-title-row h1 { font-size: 22px; line-height: 30px; font-weight: 600; }
+.collection-detail-page .requirement-title-row h1 { font-size: 19px; line-height: 30px; font-weight: 600; }
 .collection-detail-page .requirement-header-meta { margin-top: 6px; font-size: 12px; line-height: 18px; }
 .collection-detail-page .collection-detail-actions { padding-top: 2px; }
 
@@ -19,7 +19,7 @@
 .collection-detail-page .requirement-goal-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 0; border: 0; }
 .collection-detail-page .requirement-goal-summary > span { font-size: 12px; line-height: 18px; }
 .collection-detail-page .requirement-goal-summary p { color: var(--foreground); line-height: 22px; }
-.requirement-overview-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 0; }
+.requirement-overview-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 0; }
 .requirement-overview-facts dt { font-size: 12px; line-height: 18px; color: var(--muted-foreground); margin-bottom: 7px; }
 .requirement-overview-facts dd { font-size: 20px; line-height: 26px; font-weight: 600; margin: 0; }
 .requirement-overview-facts dd span { font-size: 13px; color: var(--muted-foreground); font-weight: 400; }
@@ -73,6 +73,6 @@
 .collection-detail-page .requirement-fields-toolbar.is-editing { padding-top: 12px; }
 
 @media (max-width: 1199px) {
-  .requirement-overview { grid-template-columns: minmax(0, 1fr) 220px; gap: 24px; }
+  .requirement-overview { grid-template-columns: minmax(0, 1fr) 220px; gap: 14px; }
   .collection-detail-page .collection-detail-actions { gap: 6px; }
 }

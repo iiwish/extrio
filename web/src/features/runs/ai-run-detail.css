@@ -1,6 +1,6 @@
 .ai-run-workbench .ai-run-page-header > a { flex-shrink: 0; }
 .ai-run-workbench .ai-run-summary { grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr); }
-.ai-run-workbench .ai-result-grid { padding: 4px 20px 20px; gap: 20px 24px; background: transparent; }
+.ai-run-workbench .ai-result-grid { padding: 4px 20px 20px; gap: 12px 24px; background: transparent; }
 .ai-run-workbench .ai-result-section .ai-result-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ai-run-workbench .ai-result-grid > div { min-width: 0; padding: 0; border: 0; }
 .ai-run-workbench .ai-result-grid dt { color: var(--muted-foreground); font-size: 12px; line-height: 18px; font-weight: 400; }
@@ -9,7 +9,7 @@
 .ai-run-workbench .ai-activity-timeline { padding: 0 20px 12px; }
 .ai-run-workbench .ai-attempt-list article { grid-template-columns: 28px minmax(0, 1fr) 100px 120px; }
 .ai-run-workbench .ai-attempt-list article,
-.ai-run-workbench .ai-activity-timeline li { border: 0; padding: 12px 0; gap: 12px; }
+.ai-run-workbench .ai-activity-timeline li { border: 0; padding: 6px 0; gap: 12px; }
 .ai-run-workbench .ai-activity-timeline li { grid-template-columns: 28px minmax(0, 1fr) 100px; }
 .ai-run-workbench .ai-activity-copy strong,
 .ai-run-workbench .ai-attempt-list strong { font-size: 13px; line-height: 20px; }
@@ -23,9 +23,9 @@
 .ai-run-workbench .ai-run-guidance small { font-size: 12px; line-height: 18px; }
 .ai-run-workbench .ai-model-table { overflow-x: auto; padding: 0 20px 12px; }
 .ai-run-workbench .ai-model-head,
-.ai-run-workbench .ai-model-row { grid-template-columns: minmax(120px, 1fr) minmax(150px, 1.3fr) 76px minmax(135px, 1fr) 130px; gap: 16px; padding-inline: 0; }
+.ai-run-workbench .ai-model-row { grid-template-columns: minmax(120px, 1fr) minmax(150px, 1.3fr) 76px minmax(135px, 1fr) 130px; gap: 10px; padding-inline: 0; }
 .ai-run-workbench .ai-model-head { font-size: 12px; padding-block: 8px; background: transparent; }
-.ai-run-workbench .ai-model-row { min-height: 76px; padding-block: 12px; }
+.ai-run-workbench .ai-model-row { min-height: 48px; padding-block: 12px; }
 .ai-run-workbench .ai-model-row strong { white-space: normal; overflow-wrap: anywhere; font-size: 13px; line-height: 20px; }
 .ai-run-workbench .ai-model-row small { font-size: 12px; line-height: 18px; }
 .ai-run-workbench .adaptive-context { padding: 8px 20px 16px; font-size: 12px; }

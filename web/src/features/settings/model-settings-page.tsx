@@ -513,11 +513,11 @@ function UsersSection({ currentUserId }: { currentUserId: string }) {
         <span className={`settings-status ${row.enabled ? 'success' : 'muted'}`}>{row.enabled ? t('users.enabled') : t('users.disabled')}</span>
         <span className="settings-users-updated">{row.updatedAt.slice(0, 10)}</span>
         <span className="settings-users-actions">
-          <Button variant="ghost" size="sm" className="settings-provider-add-model" onClick={() => openEditUser(row)} aria-label={t('users.actions.editAria', { name: row.username })}><Pencil />{t('users.actions.edit')}</Button>
-          <Button variant="ghost" size="sm" className="settings-provider-add-model" onClick={() => openResetPassword(row)} aria-label={t('users.actions.resetAria', { name: row.username })}><KeyRound />{t('users.actions.resetPassword')}</Button>
+          <Button variant="ghost" size="xs" className="settings-provider-add-model" onClick={() => openEditUser(row)} aria-label={t('users.actions.editAria', { name: row.username })}><Pencil />{t('users.actions.edit')}</Button>
+          <Button variant="ghost" size="xs" className="settings-provider-add-model" onClick={() => openResetPassword(row)} aria-label={t('users.actions.resetAria', { name: row.username })}><KeyRound />{t('users.actions.resetPassword')}</Button>
           <Button
             variant="ghost"
-            size="sm"
+            size="xs"
             className="settings-provider-add-model"
             disabled={toggleDisabled}
             title={isSelf(row) ? t('users.selfHint') : rowLocked ? t('users.lastAdminHint') : undefined}

@@ -47,7 +47,7 @@ function Limits({ settings, writable }: { settings: NetworkSettings, writable: b
     } catch (reason) { setError(reason) } finally { setBusy(false) }
   }
   return <form onSubmit={submit} onChange={() => setSaved(false)}>
-    <fieldset disabled={!writable || busy} className="grid grid-cols-5 gap-3">
+    <fieldset disabled={!writable || busy} className="grid grid-cols-5 gap-2">
       {(Object.keys(limits) as (keyof NetworkSettings)[]).map(key => <label key={key} className="flex min-w-0 flex-col justify-between gap-2">
         {t('network.' + key)}
         {key === 'defaultHostMaxRps' ? <RateInput name={key} value={settings[key]} required /> :
@@ -169,8 +169,8 @@ export function NetworkPanel({ writable }: { writable: boolean }) {
       await pools.refetch()
     } catch (reason) { setError(reason) } finally { setTesting('') }
   }
-  return <div className="grid min-w-0 gap-6 text-sm">
-    <section className="rounded-lg border bg-card p-4">
+  return <div className="grid min-w-0 gap-3 text-sm">
+    <section className="rounded-lg border bg-card p-3">
       <h2 className="mb-4 font-semibold">{t('network.limits')}</h2>
       <QueryError error={settings.error} onRetry={() => void settings.refetch()} />
       {settings.data && <Limits settings={settings.data} writable={writable} />}

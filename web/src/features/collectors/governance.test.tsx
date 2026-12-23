@@ -50,6 +50,18 @@ it('blocks pool routes for authenticated hosts and sends explicit clearing only'
   expect(fetcher).toHaveBeenCalledWith(expect.stringMatching(/sites\/example.org\/network-policy$/),expect.objectContaining({method:'POST',body:'{"rateLimitOverride":null}'}))
 })
 
+it('keeps focus when entering a new rate after clearing overrides', async () => {
+  mount('sites')
+  fireEvent.click(await screen.findByText('代理与限流'))
+  const rate = () => screen.getAllByRole('spinbutton').find(input => input.getAttribute('max') === '32')!
+  fireEvent.change(rate(), { target: { value: '4' } })
+  fireEvent.click(screen.getByText('清除全部限流覆盖'))
+  expect(rate()).toHaveValue(null)
+  rate().focus()
+  fireEvent.change(rate(), { target: { value: '1' } })
+  expect(rate()).toHaveFocus()
+})
+
 it('filters failure clusters, links to a sample and pauses the host', async () => {
   const fetcher = mount('clusters')
   expect(await screen.findByText('样本运行')).toHaveAttribute('href','/runs/r1')

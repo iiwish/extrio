@@ -671,7 +671,7 @@
 .result-label.danger { color: var(--destructive); }
 
 .workbench-layout {
-  min-height: calc(100vh - 58px);
+  min-height: calc(100vh - var(--topbar-height));
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;
 }

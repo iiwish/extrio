@@ -107,14 +107,14 @@ export function AccessProfiles() {
   const [action, setAction] = useState<Action>()
   if (!canReadProfiles(authEnabled, user.role)) return null
   const manage = user.role === 'administrator'
-  return <section className="mt-4 rounded-lg border bg-card p-5 text-sm">
+  return <section className="rounded-lg border bg-card p-3 text-sm">
     <header className="flex items-center justify-between"><h2 className="font-semibold">{t('tabs.access')}</h2>
       {manage && <Button onClick={() => setAction({ kind: 'create' })}>{t('access.create')}</Button>}
     </header>
     {query.isLoading && <p role="status">{t('common:state.loading')}</p>}
     {query.isError && <Button variant="outline" onClick={() => void query.refetch()}>{t('common:action.retry')}</Button>}
     {query.data?.length === 0 && <p className="py-6 text-muted-foreground">{t('access.empty')}</p>}
-    {query.data?.map(profile => <div key={profile.id} className="mt-3 flex items-center gap-4 border-t pt-3">
+    {query.data?.map(profile => <div key={profile.id} className="mt-2 flex items-center gap-4 border-t pt-3">
       <div className="min-w-0 flex-1"><strong className="break-all">{profile.name} · v{profile.version}</strong>
         <p className="truncate text-xs text-muted-foreground" title={profile.allowedOrigins.join(', ')}>{t('access.' + profile.authType)} · {profile.allowedOrigins.join(', ')}</p>
       </div>

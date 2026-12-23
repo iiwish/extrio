@@ -165,8 +165,8 @@ export function RequestEditor({draft,onChange,candidate,page,detail=false}: {
     <label>{t('request.' + name)}<Textarea className="font-mono" placeholder={placeholder} value={stage[name]} onChange={e => update({[name]:e.target.value})} /></label>
   return <div className="grid gap-2 text-sm">
     <details>
-      <summary className="cursor-pointer py-2 font-medium">{t(detail ? 'request.detail' : 'request.list')} · {stage.method}</summary>
-      <div className="grid grid-cols-2 gap-3 rounded-md border p-3">
+      <summary className="cursor-pointer py-1.5 font-medium">{t(detail ? 'request.detail' : 'request.list')} · {stage.method}</summary>
+      <div className="grid grid-cols-2 gap-2 border-t py-2">
         <label>{t('request.method')}<select className="block w-full rounded border bg-background p-2" disabled={browser || !!fixed} value={stage.method} onChange={e => update({method:e.target.value as Stage['method']})}><option>GET</option><option>POST</option></select></label>
         {stage.method === 'POST' && <label>{t('request.type')}<select className="block w-full rounded border bg-background p-2" value={stage.contentType} onChange={e => update({contentType:e.target.value as Stage['contentType']})}><option>application/json</option><option>application/x-www-form-urlencoded</option></select></label>}
         <p className="col-span-2 text-xs text-muted-foreground">{t('request.safe')}</p>
@@ -177,7 +177,7 @@ export function RequestEditor({draft,onChange,candidate,page,detail=false}: {
       </div>
     </details>
     {!detail && candidate.mode === 'list_detail' && <details>
-      <summary className="cursor-pointer py-2 font-medium">{t('request.variants')} · {draft.variants.length}/10</summary>
+      <summary className="cursor-pointer py-1.5 font-medium">{t('request.variants')} · {draft.variants.length}/10</summary>
       <p className="text-xs text-muted-foreground">{t('request.overrides')} {browser && t('request.clicks')}</p>
       {draft.variants.map((item,index) => {
         const change = (patch: Partial<typeof item>) => onChange({...draft,variants:draft.variants.map((v,i) => i === index ? {...v,...patch} : v)})

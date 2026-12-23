@@ -656,12 +656,12 @@
 
 /* Collector detail information architecture */
 .collector-workbench {
-  min-height: calc(100vh - 58px);
+  min-height: calc(100vh - var(--topbar-height));
   background: var(--background);
 }
 
 .collector-workbench > .workbench-main {
-  padding: 24px 32px 48px;
+  padding: var(--page-padding);
 }
 
 .collector-workbench .object-header {

@@ -197,10 +197,10 @@
 
 .evidence-rail {
   position: sticky;
-  top: 58px;
+  top: var(--topbar-height);
   align-self: start;
-  min-height: calc(100vh - 58px);
-  max-height: calc(100vh - 58px);
+  min-height: calc(100vh - var(--topbar-height));
+  max-height: calc(100vh - var(--topbar-height));
   display: flex;
   flex-direction: column;
   gap: 12px;

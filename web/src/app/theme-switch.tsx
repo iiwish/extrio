@@ -1,3 +1,4 @@
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Monitor, Moon, Sun } from 'lucide-react'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -50,11 +51,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 export function ThemeSwitch() {
   const { t } = useTranslation('common')
   const { mode, choose } = useContext(ThemeContext)
-  return <div role="group" className="theme-switch" aria-label={t('theme.label')}>
-    {modes.map(([value, Icon]) => <button key={value} type="button"
-      title={t('theme.' + value)} aria-label={t('theme.' + value)}
-      aria-pressed={mode === value} onClick={() => choose(value)}>
-      <Icon size={16} aria-hidden="true" />
-    </button>)}
-  </div>
+  const Icon = modes.find(([value]) => value === mode)?.[1] ?? Monitor
+  const label = `${t('theme.label')} · ${t('theme.' + mode)}`
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <button type="button" className="theme-switch" title={label} aria-label={label}>
+        <Icon size={16} aria-hidden="true" />
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent side="top" align="end" aria-label={t('theme.label')}>
+      <DropdownMenuRadioGroup value={mode} onValueChange={value => choose(value as Mode)}>
+        {modes.map(([value, ModeIcon]) => <DropdownMenuRadioItem key={value} value={value}>
+          <ModeIcon aria-hidden="true" />{t('theme.' + value)}
+        </DropdownMenuRadioItem>)}
+      </DropdownMenuRadioGroup>
+    </DropdownMenuContent>
+  </DropdownMenu>
 }

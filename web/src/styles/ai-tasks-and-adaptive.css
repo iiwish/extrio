@@ -132,7 +132,7 @@
 
 /* Run detail information architecture */
 .run-workbench {
-  min-height: calc(100vh - 58px);
+  min-height: calc(100vh - var(--topbar-height));
   background: var(--background);
 }
 
@@ -140,7 +140,7 @@
   width: 100%;
   max-width: 1240px;
   margin: 0 auto;
-  padding: 24px 32px 52px;
+  padding: var(--page-padding);
 }
 
 .run-page-header {
@@ -204,9 +204,9 @@
 
 :is(.run-workspace-nav, .collector-workspace-nav) {
   position: sticky;
-  top: 58px;
+  top: var(--topbar-height);
   z-index: 8;
-  min-height: 48px;
+  min-height: 38px;
   display: flex;
   align-items: center;
   padding: 0 8px;
@@ -219,7 +219,7 @@
 
 :is(.run-workspace-nav, .collector-workspace-nav) [data-slot="tabs-list"] {
   width: 100%;
-  height: 46px;
+  height: 36px;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
@@ -231,7 +231,7 @@
 :is(.run-workspace-nav, .collector-workspace-nav) [data-slot="tabs-trigger"] {
   width: 100%;
   min-width: 0;
-  height: 46px;
+  height: 36px;
   gap: 7px;
   padding-inline: 10px;
   border-radius: 0;

@@ -15,7 +15,7 @@ import { NetworkFields, validRates } from './source-network'
 
 export function SourceTabs({ active }: { active: 'sources' | 'sites' | 'clusters' }) {
   const { t } = useTranslation('collectors')
-  return <nav className="mb-3 flex gap-1 border-b pb-2" aria-label={t('common:nav.collectors')}>
+  return <nav className="mb-2 flex gap-1 border-b pb-1" aria-label={t('common:nav.collectors')}>
     {(['sources', 'sites', 'clusters'] as const).map(key =>
       <Button asChild key={key} variant={active === key ? 'secondary' : 'ghost'} size="sm">
         <Link aria-current={active === key ? 'page' : undefined} to={key === 'sources' ? '/collectors' : '/collectors?view=' + key}>{t('sites.' + key)}</Link>
@@ -38,6 +38,7 @@ export function Governance({ clusters }: { clusters: boolean }) {
   const [health, setHealth] = useState('all')
   const [errorCode, setError] = useState('')
   const [site, setSite] = useState<Site>()
+  const [rateReset, setRateReset] = useState(0)
   const [draft, setDraft] = useState<SiteNetworkInput>({})
   const filters = { windowHours, host: host.trim() || undefined }
   const list = useListQuery({
@@ -63,18 +64,18 @@ export function Governance({ clusters }: { clusters: boolean }) {
   const status = result && ('pausedCount' in result ? t('sites.paused', result)
     : 'resumedCount' in result ? t('sites.resumed', result) : t('sites.updated', result))
   const view = clusters ? 'clusters' : 'sites'
-  const pause = (host: string, disabled = false) => <Button size="sm" variant="outline" disabled={disabled || action.isPending}
+  const pause = (host: string, disabled = false) => <Button size="xs" variant="outline" disabled={disabled || action.isPending}
     onClick={() => action.mutate({ host, kind: 'pause' })}>{t(clusters ? 'sites.stop' : 'sites.pause')}</Button>
-  const select = 'h-9 rounded-md border bg-card px-2 text-sm'
+  const select = 'h-8 rounded-md border bg-card px-2 text-xs'
   const columns = clusters ? ['host', 'error', 'failures', 'latest', 'actions'] : ['host', 'count', 'schedules', 'runs', 'egress', 'actions']
-  return <ListWorkspace className="page-frame" label={t('sites.' + view)} resetKey={JSON.stringify([filters, health, errorCode, list.resetKey])}
+  return <ListWorkspace className="page-frame governance-page" label={t('sites.' + view)} resetKey={JSON.stringify([filters, health, errorCode, list.resetKey])}
     pagination={clusters ? undefined : list.pagination} count={clusters ? failures.data?.items.length : list.query.data?.pagination.total}
     loading={query.isLoading} refreshing={query.isFetching} failed={query.isError}
     toolbar={<>
       <SourceTabs active={view} />
-      <div className="flex items-center gap-2" onChange={() => list.updateParams({ page: null }, true)}>
-        <Input className="max-w-60" maxLength={253} aria-label={t('sites.host')} placeholder={t(clusters ? 'sites.exact' : 'sites.search')} value={host} onChange={e => setHost(e.target.value)} />
-        {clusters ? <Input className="max-w-52" maxLength={100} aria-label={t('sites.code')} placeholder={t('sites.code')} value={errorCode} onChange={e => setError(e.target.value)} />
+      <div className="flex min-w-0 items-center gap-2" onChange={() => list.updateParams({ page: null }, true)}>
+        <Input className="h-8 max-w-60" maxLength={253} aria-label={t('sites.host')} placeholder={t(clusters ? 'sites.exact' : 'sites.search')} value={host} onChange={e => setHost(e.target.value)} />
+        {clusters ? <Input className="h-8 max-w-52" maxLength={100} aria-label={t('sites.code')} placeholder={t('sites.code')} value={errorCode} onChange={e => setError(e.target.value)} />
           : <select className={select} aria-label={t('sites.health')} value={health} onChange={e => setHealth(e.target.value)}>
             {['all','healthy','degraded','failing','idle'].map(key => <option key={key} value={key}>{t('sites.' + key)}</option>)}
           </select>}
@@ -89,9 +90,9 @@ export function Governance({ clusters }: { clusters: boolean }) {
       {!site && action.error && <p role="alert">{message}</p>}
       {status && <p role="status" className="text-sm">{status}</p>}
     </>}>
-    <table className="w-full table-fixed text-left text-[13px] tabular-nums [&_td]:p-3 [&_td]:wrap-anywhere [&_small]:block [&_small]:text-xs [&_small]:text-muted-foreground">
+    <table className="w-full table-fixed text-left text-[13px] tabular-nums [&_td]:px-2 [&_td]:py-1.5 [&_td]:wrap-anywhere [&_small]:block [&_small]:text-xs [&_small]:text-muted-foreground">
       <thead className="sticky top-0 bg-muted text-xs text-muted-foreground"><tr>{columns.map(key =>
-        <th className="p-3 font-medium" key={key} style={{ width: key === 'actions' ? (clusters ? 154 : 185) : key === 'host' ? '21%' : undefined }}>{t('sites.' + key)}</th>)}</tr></thead>
+        <th className="px-2 py-2 font-medium" key={key} style={{ width: key === 'actions' ? (clusters ? 154 : i18n.language === 'en' ? 260 : 208) : key === 'host' ? '21%' : undefined }}>{t('sites.' + key)}</th>)}</tr></thead>
       <tbody>
         {!clusters && list.query.data?.items.map(row => <tr className="border-b hover:bg-muted/40" key={row.host}>
           <td><strong>{row.host}</strong><small>{t('sites.' + row.health)}</small></td>
@@ -100,8 +101,8 @@ export function Governance({ clusters }: { clusters: boolean }) {
           <td>{row.recentRuns}<small>{row.successRate === null ? '—' : row.successRate.toLocaleString(i18n.language, { style: 'percent', maximumFractionDigits: 1 })}</small></td>
           <td>{['direct','mixed'].includes(row.egressSummary) ? t('sites.' + row.egressSummary) : row.egressSummary}<small>{t('sites.limited', { n: row.rateLimitOverrideCount })}</small></td>
           <td><div className="flex flex-wrap gap-1">{pause(row.host, !row.activeScheduleCount)}
-            <Button size="sm" variant="outline" disabled={action.isPending || !row.pausedScheduleCount} onClick={() => action.mutate({ host: row.host, kind: 'resume' })}>{t('sites.resume')}</Button>
-            <Button size="sm" variant="ghost" disabled={action.isPending} onClick={() => { action.reset(); setDraft({}); setSite(row) }}>{t('sites.network')}</Button>
+            <Button size="xs" variant="outline" disabled={action.isPending || !row.pausedScheduleCount} onClick={() => action.mutate({ host: row.host, kind: 'resume' })}>{t('sites.resume')}</Button>
+            <Button size="xs" variant="ghost" disabled={action.isPending} onClick={() => { action.reset(); setDraft({}); setSite(row) }}>{t('sites.network')}</Button>
           </div></td>
         </tr>)}
         {clusters && failures.data?.items.map(row => <tr className="border-b hover:bg-muted/40" key={JSON.stringify([row.host,row.errorCode])}>
@@ -117,11 +118,11 @@ export function Governance({ clusters }: { clusters: boolean }) {
     {site && <Dialog open onOpenChange={open => { if (!open && !action.isPending) { action.reset(); setSite(undefined) } }}>
       <DialogContent>
         <DialogHeader><DialogTitle>{t('sites.network')}</DialogTitle><DialogDescription className="wrap-anywhere">{t('sites.scope', site)}</DialogDescription></DialogHeader>
-        <NetworkFields key={String(draft.rateLimitOverride === null)} bound={site.authenticatedCollectorCount > 0} keep={t('sites.keep')} disabled={action.isPending}
+        <NetworkFields key={rateReset} bound={site.authenticatedCollectorCount > 0} keep={t('sites.keep')} disabled={action.isPending}
           policy={draft.egressPolicy} rates={draft.rateLimitOverride} change={patch => setDraft({ ...draft, ...patch, ...(
             patch.rateLimitOverride === null ? { rateLimitOverride: undefined } : {}
           ) })} />
-        <Button variant="outline" disabled={action.isPending} onClick={() => setDraft({ ...draft, rateLimitOverride: null })}>{t('sites.clear')}</Button>
+        <Button variant="outline" disabled={action.isPending} onClick={() => { setRateReset(n => n + 1); setDraft({ ...draft, rateLimitOverride: null }) }}>{t('sites.clear')}</Button>
         {action.error && <p role="alert">{message}</p>}
         <Button disabled={action.isPending || (!draft.egressPolicy && draft.rateLimitOverride === undefined) || !validRates(draft.rateLimitOverride)}
           onClick={() => action.mutate({ host: site.host, kind: 'network', input: draft })}>{t(draft.rateLimitOverride === null ? 'sites.applyClear' : 'sites.apply')}</Button>

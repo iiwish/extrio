@@ -205,7 +205,6 @@
 
 /* One desktop console: wide operational tables scroll inside their own surface. */
 .sidebar { background: var(--background); }
-.topbar { height: 56px; }
 .settings-preferences {
   display: flex;
   align-items: center;
@@ -230,7 +229,7 @@
 .collections-table-scroll { overflow-x: auto; }
 .collections-table { width: 100%; min-width: 680px; border-collapse: collapse; table-layout: fixed; text-align: left; }
 .collections-table th { background: var(--background); font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
-.collections-table th, .collections-table td { padding: 14px 16px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; vertical-align: top; }
+.collections-table th, .collections-table td { padding: 7px 12px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; vertical-align: top; }
 .collections-table th:first-child { width: 48%; }
 .collections-table th:nth-child(2) { width: 20%; }
 .collections-table th:nth-child(3) { width: 16%; }
@@ -269,8 +268,8 @@
 .settings-account { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .settings-account > span, .settings-environment { font-size: 11px; color: var(--muted-foreground); }
 .settings-account strong { font-weight: 550; }
-.settings-tabs { margin-bottom: 20px; border-bottom: 1px solid var(--border); width: 100%; justify-content: flex-start; padding: 0 0 8px; }
-.settings-tabs [data-slot="tabs-trigger"] { flex: none; padding-inline: 16px; }
+.settings-tabs { margin-bottom: 2px; border-bottom: 1px solid var(--border); width: 100%; justify-content: flex-start; padding: 0 0 8px; }
+.settings-tabs [data-slot="tabs-trigger"] { flex: none; padding-inline: 12px; }
 .settings-tabs [data-state="active"] { color: var(--primary); }
 .settings-tabs [data-state="active"]::after { opacity: 1; background: var(--primary); }
 .collection-detail-page { display: flex; flex-direction: column; gap: 24px; }
@@ -399,7 +398,7 @@
 .collection-goals p + p { margin-top: 12px; }
 .collection-section-title { display: flex; align-items: center; gap: 8px; }
 .collection-sources-table { width: 100%; min-width: 680px; table-layout: fixed; border-collapse: collapse; text-align: left; }
-.collection-sources-table th, .collection-sources-table td { padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 13px; overflow-wrap: anywhere; }
+.collection-sources-table th, .collection-sources-table td { padding: 7px 12px; border-bottom: 1px solid var(--border); font-size: 13px; overflow-wrap: anywhere; }
 .collection-sources-table th { font-weight: 500; color: var(--muted-foreground); background: var(--background); font-size: 12px; }
 .collection-sources-table th:nth-child(1) { width: 65%; }
 .collection-sources-table th:nth-child(2) { width: 20%; }
@@ -455,7 +454,7 @@
 .history-attribution code { font-size: 11px; }
 .collector-list-fact strong, .collector-list-collection strong, .collector-action-cell strong { font-size: 12px; }
 .collector-list-fact small, .collector-list-collection small, .collector-action-cell small { font-size: 11px; line-height: 18px; }
-.source-list-search { width: 220px; }
+.source-list-search { width: clamp(140px, 14vw, 200px); }
 .toolbar-search { position: relative; }
 .toolbar-search > input { padding-right: 32px; }
 .toolbar-search > button { position: absolute; right: 2px; top: 50%; transform: translateY(-50%); flex-shrink: 0; }
@@ -479,18 +478,12 @@
 .overview-kpi small, .overview-panel-header p, .overview-board-alert small, .overview-quality-stats span, .overview-quality-stats strong, .overview-quality-foot, .overview-trend-label { font-size: 12px; }
 .overview-board-alert strong { font-size: 13px; }
 .overview-board-alert small { white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
-.overview-board-alert { min-height: 78px; }
-.overview-quality-stats { grid-template-columns: 1fr; gap: 10px; }
 .settings-users, .settings-collection-policy, .collector-overview-summary, .collection-policy-panel { border: 0; border-block: 1px solid var(--border); border-radius: 0; box-shadow: none; }
 .settings-users-toolbar p, .settings-collection-policy-header p, .settings-users-head, .settings-users-updated, .settings-users-identity small { font-size: 12px; line-height: 1.6; }
 .settings-users-head, .settings-users-row { grid-template-columns: minmax(120px, 1fr) 100px 70px 100px 220px; }
 .settings-users-actions { flex-wrap: wrap; }
-.overview-kpi-strip > div { grid-template-columns: minmax(0, 1fr); min-height: 112px; gap: 8px; }
 .overview-kpi-strip span { font-size: 12px; }
-.overview-kpi-strip strong { grid-column: 1; grid-row: 2; }
-.overview-kpi-strip small { grid-row: 3; white-space: normal; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
-.overview-board-grid { grid-template-columns: minmax(0, 1fr) 300px; }
-.overview-board-side { grid-template-rows: auto 1fr; align-content: start; }
+.overview-kpi-strip small { grid-column: 1 / -1; white-space: normal; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
 .overview-chart-point small { font-size: 11px; color: var(--muted-foreground); }
 .overview-chart-legend { font-size: 12px; }
 .overview-board-actions { gap: 8px; flex-wrap: wrap; }
@@ -501,7 +494,7 @@
 .settings-users-head { letter-spacing: 0; color: var(--muted-foreground); }
 .settings-users-toolbar p, .settings-collection-policy-header p, .settings-users-updated, .settings-users-identity small { color: var(--muted-foreground); }
 .overview-trend-header { flex-wrap: wrap; gap: 12px; }
-@media (min-width: 1024px) and (max-width: 1199px) {
+@media (max-width: 1199px) {
   .overview-board-grid { grid-template-columns: minmax(0, 1fr); }
   .overview-board-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; align-items: start; }
 }
@@ -539,7 +532,6 @@
 .requirement-field-actions { flex-wrap: wrap; }
 .collector-object-list, .run-object-list, .item-object-list { overflow-x: auto; }
 @media (min-width: 1024px) and (max-width: 1199px) {
-  .page-frame { padding-inline: 24px; }
   .collector-toolbar, .run-toolbar, .item-toolbar { flex-wrap: wrap; gap: 12px; }
   .settings-provider-row { grid-template-columns: 24px 28px minmax(130px, 1fr) auto auto auto 30px; gap: 6px; }
   .settings-provider-count { display: none; }
