@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, Eye, EyeOff, Inbox, KeyRound, LoaderCircle, MoreHorizontal, Pencil, Plus, RefreshCw, Save, Send, Trash2, Webhook } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
@@ -101,11 +102,11 @@ export function WebhookPushPanel({ collectorId }: { collectorId: string }) {
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon-sm" disabled={readOnly || (user.role !== 'administrator' && sink.type !== 'webhook')} aria-label={t('webhook.actionsAria', { url: sink.url })}><MoreHorizontal /></Button>
+              <Button variant="ghost" size="icon-sm" disabled={readOnly || (user.role !== 'administrator' && sink.type !== 'webhook' && !sink.deliveryTargetId)} aria-label={t('webhook.actionsAria', { url: sink.url })}><MoreHorizontal /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => setEditing(sink)}><Pencil />{t('webhook.edit')}</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setDeleting(sink)}><Trash2 />{t('webhook.delete')}</DropdownMenuItem>
+              {(user.role === 'administrator' || sink.type === 'webhook') && <DropdownMenuItem onSelect={() => setDeleting(sink)}><Trash2 />{t('webhook.delete')}</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -116,7 +117,7 @@ export function WebhookPushPanel({ collectorId }: { collectorId: string }) {
   )
 }
 
-const sinkKinds: Sink['type'][] = ['webhook', 'postgres_sink', 'parquet_directory_sink', 'duckdb_snapshot_sink', 's3_parquet_sink']
+const sinkKinds: Sink['type'][] = ['webhook', 'postgres_sink', 'mysql_sink', 'parquet_directory_sink', 'duckdb_snapshot_sink', 's3_parquet_sink']
 
 function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink: 'new' | Sink; onClose: () => void }) {
   const { t } = useTranslation('collectors')
@@ -126,14 +127,32 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
   const [kind, setKind] = useState<Sink['type']>(isEdit ? sink.type : 'webhook')
   const local = kind === 'parquet_directory_sink' || kind === 'duckdb_snapshot_sink'
   const webhook = kind === 'webhook'
-  const hint = webhook ? t('webhook.urlPlaceholder') : local ? 'warehouse/notices' : kind === 'postgres_sink' ? 'public.extrio_' : 'https://storage.example.com/bucket/notices'
-  const credential = kind === 'postgres_sink' ? t('webhook.pgUri') : kind === 's3_parquet_sink' ? t('webhook.s3Key') : t('webhook.secret')
+  const database = kind === 'postgres_sink' || kind === 'mysql_sink'
+  const admin = user.role === 'administrator'
+  const [inline, setInline] = useState(isEdit && !sink.deliveryTargetId)
+  const binding = database && !inline
+  const [targetId, setTargetId] = useState(isEdit ? sink.deliveryTargetId ?? '' : '')
+  const [tableName, setTableName] = useState(isEdit ? sink.tableName ?? '' : '')
+  const [schemaName, setSchemaName] = useState(isEdit ? sink.schemaName ?? '' : '')
+  const targets = useQuery({ queryKey: ['delivery-targets'], queryFn: api.deliveryTargets, enabled: binding })
+  const available = targets.data?.filter(target => target.enabled && target.kind + '_sink' === kind) ?? []
+  const hint = kind === 'mysql_sink' ? 'notices' : webhook ? t('webhook.urlPlaceholder') : local ? 'warehouse/notices' : kind === 'postgres_sink' ? 'public.extrio_' : 'https://storage.example.com/bucket/notices'
+  const credential = kind === 'mysql_sink' ? t('webhook.mysqlUri') : kind === 'postgres_sink' ? t('webhook.pgUri') : kind === 's3_parquet_sink' ? t('webhook.s3Key') : t('webhook.secret')
   const [url, setUrl] = useState(isEdit ? sink.url : '')
   const [secret, setSecret] = useState('')
   const [enabled, setEnabled] = useState(isEdit ? sink.enabled : true)
   const [showSecret, setShowSecret] = useState(false)
+  const disableOnly = isEdit && sink.deliveryTargetId && !enabled && targetId === sink.deliveryTargetId &&
+    tableName === sink.tableName && schemaName === (sink.schemaName ?? '')
+  const validBinding = disableOnly || (available.some(target => target.id === targetId) && tableName.trim())
   const save = useMutation({
     mutationFn: () => {
+      if (binding) {
+        const fields = { deliveryTargetId: targetId, tableName, enabled, ...(kind === 'postgres_sink' ? { schemaName } : {}) }
+        return isEdit
+          ? api.updateSink(collectorId, sink.id, disableOnly ? { enabled } : fields)
+          : api.createSink(collectorId, { type: kind, ...fields })
+      }
       const trimmedUrl = url.trim()
       const trimmedSecret = secret.trim()
       if (isEdit) {
@@ -157,23 +176,46 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
-      <DialogContent className="webhook-dialog">
+      <DialogContent className="webhook-dialog sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{isEdit ? t('webhook.dialogEditTitle') : t('webhook.dialogAddTitle')}</DialogTitle>
-          <DialogDescription>{t(`webhook.help.${kind}`)}</DialogDescription>
+          <DialogDescription>{database && inline ? t('webhook.inlineHelp', { destination: hint }) : t(`webhook.help.${kind}`)}</DialogDescription>
         </DialogHeader>
         <form id="sink-settings-form" className="definition-form" onSubmit={(event) => { event.preventDefault(); save.mutate() }}>
-          {user.role === 'administrator' && <label>
+          {(admin || !isEdit || database) && <label>
             <span>{t('webhook.kind')}</span>
             <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" disabled={isEdit} value={kind} onChange={(event) => {
               setKind(event.target.value as Sink['type'])
+              setInline(false)
+              setTargetId('')
+              setSchemaName('')
+              setTableName('')
+              save.reset()
               setUrl('')
               setSecret('')
               setShowSecret(false)
             }}>
-              {sinkKinds.map((value) => <option key={value} value={value}>{t(`webhook.types.${value}`)}</option>)}
+              {sinkKinds.filter(value => admin || value === 'webhook' || value === 'postgres_sink' || value === 'mysql_sink').map((value) => <option key={value} value={value}>{t(`webhook.types.${value}`)}</option>)}
             </select>
           </label>}
+          {database && admin && !(isEdit && sink.deliveryTargetId) && <label className="grid-flow-col items-center justify-start gap-2 text-sm">
+            <Checkbox checked={inline} onCheckedChange={value => { setInline(value === true); setSecret(''); setShowSecret(false); save.reset() }} />
+            <span>{t('webhook.inline')}</span>
+          </label>}
+          {binding ? <>
+            {isEdit && !sink.deliveryTargetId && <p className="text-xs text-warning">{t('webhook.convert')}</p>}
+            <label><span>{t('webhook.target')}</span>
+              <select className="h-9 w-full min-w-0 rounded-md border bg-background px-3 text-sm" value={targetId} disabled={!available.length}
+                required={!disableOnly} onChange={event => setTargetId(event.target.value)}>
+                <option value="">{t('webhook.choose')}</option>
+                {available.map(target => <option value={target.id} key={target.id}>{target.name} · {target.host}:{target.port} / {target.databaseName}{target.schemaName && '.' + target.schemaName}</option>)}
+              </select>
+            </label>
+            {targets.error && <p role="alert" className="text-destructive">{targets.error.message}</p>}
+            {targets.isSuccess && !available.length && <p className="text-sm">{t('webhook.none')} · <Link className="text-primary underline" to="/settings?tab=destinations">{t('webhook.setup')}</Link></p>}
+            <label><span>{t('webhook.table')}</span><Input value={tableName} required pattern="[A-Za-z_][A-Za-z0-9_]{0,62}" title={t('webhook.identifier')} onChange={event => setTableName(event.target.value)} /></label>
+            {kind === 'postgres_sink' && <label><span>{t('webhook.schema')}</span><Input value={schemaName} pattern="[A-Za-z_][A-Za-z0-9_]{0,62}" title={t('webhook.identifier')} onChange={event => setSchemaName(event.target.value)} /></label>}
+          </> : <>
           <label><span>{webhook ? t('webhook.url') : t('webhook.destination')}</span><Input type={webhook || kind === 's3_parquet_sink' ? 'url' : 'text'} value={url} onChange={(event) => setUrl(event.target.value)} placeholder={hint} required /></label>
           {!local && <div className="field-group">
             <label htmlFor="sink-secret">{credential}</label>
@@ -194,12 +236,13 @@ function SinkDialog({ collectorId, sink, onClose }: { collectorId: string; sink:
             </div>
             <small className="credential-help">{isEdit && sink.credentialConfigured ? t('webhook.secretKeep') : webhook ? t('webhook.secretHelp') : t('webhook.private')}</small>
           </div>}
-          <label className="flex items-center gap-2 text-sm"><Checkbox checked={enabled} onCheckedChange={(checked) => setEnabled(checked === true)} /><span>{t('webhook.enabled')}</span></label>
+          </>}
+          <label className="grid-flow-col items-center justify-start gap-2 text-sm"><Checkbox checked={enabled} onCheckedChange={(checked) => setEnabled(checked === true)} /><span>{t('webhook.enabled')}</span></label>
         </form>
         {save.error && <Alert variant="destructive"><AlertTitle>{t('webhook.saveFailed', { message: errorMessage })}</AlertTitle></Alert>}
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={save.isPending}>{t('common:action.cancel')}</Button>
-          <Button type="submit" form="sink-settings-form" disabled={!url.trim() || save.isPending}>{save.isPending ? <LoaderCircle className="animate-spin" /> : <Save />}{save.isPending ? t('webhook.saving') : t('webhook.save')}</Button>
+          <Button type="submit" form="sink-settings-form" disabled={(binding ? !validBinding : !url.trim()) || save.isPending}>{save.isPending ? <LoaderCircle className="animate-spin" /> : <Save />}{save.isPending ? t('webhook.saving') : t('webhook.save')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

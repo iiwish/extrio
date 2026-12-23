@@ -145,6 +145,13 @@ export type ModelProviderConfiguration = Schemas['ModelProviderConfiguration']
 export type ModelProviderConfigurationInput = Schemas['ModelProviderConfigurationInput']
 export type ModelConfigurationItem = Schemas['ModelConfigurationItem']
 export type ModelConfigurationItemInput = Schemas['ModelConfigurationItemInput']
+export type DeliveryTarget = Schemas['DeliveryTarget']
+export type DeliveryTargetTestResult = Schemas['DeliveryTargetTestResult']
+// The generator treats the required-only allOf branch as Record<string, never>
+// and properties with defaults as required, including for PATCH.
+export type DeliveryTargetUpdateInput = Partial<Schemas['DeliveryTargetUpdateInput']>
+export type DeliveryTargetInput = DeliveryTargetUpdateInput &
+  Pick<DeliveryTarget, 'name' | 'kind' | 'host' | 'databaseName' | 'username'>
 export type Sink = Schemas['Sink']
 export type SinkPage = Schemas['SinkPage']
 export type SinkInput = Schemas['SinkInput']

@@ -1322,7 +1322,7 @@ export const handlers = [
     if (input.type !== undefined && input.type !== 'webhook') {
       return errorResponse('INTERNAL_ERROR', '配置存储目标需要连接实际 API', 503)
     }
-    const url = parseWebhookUrl(input.url)
+    const url = parseWebhookUrl(input.url ?? '')
     if (!url) return errorResponse('INVALID_URL', 'Sink URL 仅支持 HTTP 或 HTTPS 且不能嵌入凭据', 400)
     const now = new Date().toISOString()
     const sink: Sink = {

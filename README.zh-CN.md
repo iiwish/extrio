@@ -218,7 +218,7 @@ with duckdb.connect("notices.duckdb", read_only=True) as db:
 PY
 ```
 
-导出单表时，将示例中的 `--format duckdb` 和输出文件参数换成 `--format parquet --view latest_accepted_entities --output notices.parquet`。也支持 CSV 和 JSONL。需要持续交付时，管理员可配置存储目标（`postgres_sink`、`s3_parquet_sink`、`parquet_directory_sink`、`duckdb_snapshot_sink`）或 Webhook。
+导出单表时，将示例中的 `--format duckdb` 和输出文件参数换成 `--format parquet --view latest_accepted_entities --output notices.parquet`。也支持 CSV 和 JSONL。需要持续交付时，管理员可配置存储目标（`postgres_sink`、`mysql_sink`、`s3_parquet_sink`、`parquet_directory_sink`、`duckdb_snapshot_sink`）或 Webhook。管理员可在「设置 → 数据交付目标」配置可复用的 PostgreSQL / MySQL 业务库。管理员和工程师在来源中选择目标并填写表名即可绑定。
 
 ---
 
@@ -299,7 +299,8 @@ uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 881
 | `EXTRIO_DATABASE_POOL_MAX_SIZE` | `28` | 每个进程的 PostgreSQL 连接池上限（`>= 2 * (http + browser + ai slots) + 4`） |
 | `EXTRIO_HTTP_SLOTS` / `EXTRIO_BROWSER_SLOTS` / `EXTRIO_AI_SLOTS` | `8` / `2` / `2` | Worker 各类任务独立的并发槽位 |
 | `EXTRIO_DEFAULT_HOST_MAX_CONCURRENCY` / `EXTRIO_DEFAULT_HOST_MAX_RPS` | `4` / `4` | 每台目标主机的默认并发上限和每秒请求数上限 |
-| `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | 使用 `postgres_sink` 须显式配置 `host:port` 白名单 |
+| `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | 使用 `postgres_sink` 须显式配置 `host:port` 白名单（API 和 Worker） |
+| `EXTRIO_MYSQL_SINK_HOSTS` | `""` | 使用 `mysql_sink` 须显式配置 `host:port` 白名单（API 和 Worker） |
 | `EXTRIO_AUTH_ENABLED` / `EXTRIO_AUTH_COOKIE_SECURE` | `true` / `true` | 生产环境在 TLS 代理后保持两项开启 |
 | `EXTRIO_SIGNING_PRIVATE_KEY_PATH` | `data/keys/dev-rule-signing-key.pem` | Ed25519 签名密钥，生产环境禁止复用开发密钥 |
 | `EXTRIO_CREDENTIAL_ENCRYPTION_KEY_PATH` | `data/keys/dev-credential-encryption.key` | 加密存储的凭据和 Webhook 密钥 |

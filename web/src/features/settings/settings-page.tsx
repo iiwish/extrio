@@ -1,5 +1,6 @@
 import { OpsAlerts } from './ops-alerts'
-import { Bell, Network, Shield, Bot, KeyRound, Settings2 } from 'lucide-react'
+import { DeliveryTargets } from './delivery-targets'
+import { Database, Bell, Network, Shield, Bot, KeyRound, Settings2 } from 'lucide-react'
 import { NetworkPanel } from './network-panel'
 import { AccessProfiles, canReadProfiles } from './access-profiles'
 import { useSearchParams } from 'react-router-dom'
@@ -17,7 +18,7 @@ export function SettingsPage() {
   const access = canReadProfiles(authEnabled, user.role)
   const operations = ['administrator', 'engineer'].includes(user.role)
   const requested = params.get('tab')
-  const allowed = ((requested === 'alerts' || requested === 'network') && operations) ||
+  const allowed = ((requested === 'destinations' || requested === 'alerts' || requested === 'network') && operations) ||
     requested === 'models' || (requested === 'tokens' && manageTokens) || (requested === 'access' && access)
   const tab = allowed ? requested : 'diagnostics'
   return <div className="page-frame settings-root">
@@ -31,6 +32,7 @@ export function SettingsPage() {
         <TabsTrigger value="diagnostics"><Settings2 />{t('tabs.diagnostics')}</TabsTrigger>
         {operations && <TabsTrigger value="alerts"><Bell />{t('alerts.title')}</TabsTrigger>}
         {operations && <TabsTrigger value="network"><Network />{t('network.title')}</TabsTrigger>}
+        {operations && <TabsTrigger value="destinations"><Database />{t('destinations.title')}</TabsTrigger>}
         {access && <TabsTrigger value="access"><Shield />{t('tabs.access')}</TabsTrigger>}
         <TabsTrigger value="models"><Bot />{t('tabs.models')}</TabsTrigger>
         {manageTokens && <TabsTrigger value="tokens"><KeyRound />{t('tabs.tokens')}</TabsTrigger>}
@@ -38,6 +40,7 @@ export function SettingsPage() {
       <TabsContent value="diagnostics"><SystemSettingsPage /></TabsContent>
       {operations && <TabsContent value="alerts"><OpsAlerts writable={user.role === 'administrator'} /></TabsContent>}
       {operations && <TabsContent value="network"><NetworkPanel writable={user.role === 'administrator'} /></TabsContent>}
+      {operations && <TabsContent value="destinations"><DeliveryTargets writable={user.role === 'administrator'} /></TabsContent>}
       {access && <TabsContent value="access"><AccessProfiles /></TabsContent>}
       <TabsContent value="models"><ModelSettingsPage /></TabsContent>
       {manageTokens && <TabsContent value="tokens"><AgentTokens /></TabsContent>}

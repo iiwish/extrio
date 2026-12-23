@@ -1535,6 +1535,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/delivery-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List reusable databases for administrator and engineer sessions. */
+        get: operations["listDeliveryTargets"];
+        put?: never;
+        /** Register an allowlisted database as an administrator with authentication within 15 minutes. */
+        post: operations["createDeliveryTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/delivery-targets/{targetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["DeliveryTargetId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete an unused database configuration as a recently authenticated administrator. */
+        delete: operations["deleteDeliveryTarget"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a database as a recently authenticated administrator.
+         * @description Changing host, port, databaseName, username, kind or sslMode requires a replacement password or an explicit null or empty password.
+         */
+        patch: operations["updateDeliveryTarget"];
+        trace?: never;
+    };
+    "/delivery-targets/{targetId}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe an enabled database with SELECT 1 as a recently authenticated administrator. */
+        post: operations["testDeliveryTarget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/collectors/{collectorId}/sinks": {
         parameters: {
             query?: never;
@@ -1545,7 +1603,10 @@ export interface paths {
         /** List the output sinks configured for one collector. */
         get: operations["listSinks"];
         put?: never;
-        /** Register a webhook or administrator-managed storage sink for the collector. */
+        /**
+         * Register a webhook, database binding or administrator-managed storage sink.
+         * @description Administrator and engineer sessions may bind an enabled delivery target after step-up. Inline storage configuration requires an administrator after step-up.
+         */
         post: operations["createSink"];
         delete?: never;
         options?: never;
@@ -1563,7 +1624,7 @@ export interface paths {
         get?: never;
         /**
          * Partially update a sink; every update bumps its version.
-         * @description Omitted fields keep their stored values. A storage sink requires an administrator session. Disabling it with only enabled=false skips target validation.
+         * @description Omitted fields keep their stored values. Engineers and administrators may update existing database bindings after step-up. Other storage changes require an administrator after step-up. Disabling it with only enabled=false skips target validation.
          */
         put: operations["updateSink"];
         post?: never;
@@ -2668,7 +2729,7 @@ export interface components {
          * @description Stable v1 error taxonomy. New codes may be added without changing existing meanings.
          * @enum {string}
          */
-        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "OPS_ALERT_NOT_FOUND" | "ACCESS_PROFILE_NOT_FOUND" | "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "SITE_NOT_FOUND" | "NETWORK_CONFIG_INVALID" | "NETWORK_DATABASE_CAPACITY" | "PROXY_ADDRESS_BLOCKED" | "PROXY_AUTH_REQUIRED" | "PROXY_IN_USE" | "PROXY_NOT_FOUND" | "PROXY_UNAVAILABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
+        ErrorCode: "AUTH_REQUIRED" | "ACCESS_PROFILE_UNAVAILABLE" | "OPS_ALERT_NOT_FOUND" | "ACCESS_PROFILE_NOT_FOUND" | "ACCESS_PROFILE_REQUIRES_STATIC_ENDPOINT" | "AUTH_EXPIRED_REQUIRES_CREDENTIAL" | "MODEL_EXPOSURE_DENIED" | "INVALID_CREDENTIALS" | "SETUP_ALREADY_COMPLETED" | "RATE_LIMITED" | "FORBIDDEN" | "STEP_UP_REQUIRED" | "AGENT_TOKEN_NOT_FOUND" | "TOKEN_NOT_ROTATABLE" | "VALIDATION_FAILED" | "INVALID_URL" | "HTTPS_REQUIRED" | "DUPLICATE_IN_BATCH" | "EXACT_ENTRY_REQUIRED" | "UNSUPPORTED_SOURCE_MODE" | "SOURCE_ALREADY_EXISTS" | "SOURCE_UNREACHABLE" | "SITE_NOT_FOUND" | "NETWORK_CONFIG_INVALID" | "NETWORK_DATABASE_CAPACITY" | "PROXY_ADDRESS_BLOCKED" | "PROXY_AUTH_REQUIRED" | "PROXY_IN_USE" | "PROXY_NOT_FOUND" | "PROXY_UNAVAILABLE" | "COLLECTION_NOT_FOUND" | "INTAKE_BATCH_NOT_FOUND" | "COLLECTION_CONFLICT" | "COLLECTION_HAS_SOURCES" | "COLLECTION_ARCHIVED" | "COLLECTOR_NOT_FOUND" | "OPERATION_NOT_FOUND" | "AI_RUN_NOT_FOUND" | "RUN_NOT_FOUND" | "ITEM_NOT_FOUND" | "IDEMPOTENCY_KEY_REQUIRED" | "IDEMPOTENCY_KEY_REUSED" | "OPERATION_ALREADY_ACTIVE" | "REPAIR_NOT_APPLICABLE" | "RUN_ALREADY_ACTIVE" | "RULE_NOT_PUBLISHED" | "CANDIDATE_RULE_NOT_FOUND" | "CANDIDATE_VALIDATION_FAILED" | "RULE_ATTESTATION_INVALID" | "REVIEW_DECISION_INVALID" | "ANALYTICS_BUSY" | "ANALYTICS_NOT_READY" | "ANALYTICS_TIMEOUT" | "INVALID_ANALYTICS_QUERY" | "INVALID_PROPOSAL" | "PROPOSAL_TOO_LARGE" | "TARGET_NOT_FOUND" | "PROPOSAL_NOT_FOUND" | "PROPOSAL_CONFLICT" | "PROPOSAL_NOT_PENDING" | "DECISION_NOTE_REQUIRED" | "PAYLOAD_DIGEST_MISMATCH" | "REVISION_CONFLICT" | "OPERATION_CANCELLED" | "OPERATION_TIMED_OUT" | "JOB_CANCELLED" | "JOB_TIMED_OUT" | "JOB_LEASE_LOST" | "JOB_ATTEMPTS_EXHAUSTED" | "SOURCE_NETWORK_REJECTED" | "KEY_MATERIAL_UNAVAILABLE" | "INVALID_CURSOR" | "EXPORT_TOO_LARGE" | "EXPORT_BUSY" | "EVIDENCE_BUNDLE_ERROR" | "DELIVERY_TARGET_NOT_FOUND" | "DELIVERY_TARGET_IN_USE" | "DELIVERY_TARGET_CHANGED" | "SINK_NOT_FOUND" | "USER_NOT_FOUND" | "USERNAME_TAKEN" | "LAST_ADMINISTRATOR" | "SELF_DISABLE" | "DELIVERY_NOT_FOUND" | "DELIVERY_IN_FLIGHT" | "INTERNAL_ERROR" | "UNEXPECTED_RESPONSE";
         OperationMetrics: {
             listPagesFetched: number;
             detailUrlsDiscovered: number;
@@ -3733,12 +3794,70 @@ export interface components {
             /** @description Opaque continuation token for the next page in deterministic output-loop order; null on the last page. */
             nextCursor: string | null;
         };
+        DeliveryTargetUpdateInput: {
+            name?: string;
+            /** @enum {string} */
+            kind?: "postgres" | "mysql";
+            /** @description Exact host and port must be allowlisted for this engine. */
+            host?: string;
+            /** @description Defaults to 5432 for PostgreSQL or 3306 for MySQL on creation. */
+            port?: number;
+            databaseName?: string;
+            /** @description Defaults to public for PostgreSQL and empty for MySQL. */
+            schemaName?: string;
+            username?: string;
+            /** @description Omit to retain only when host, port, databaseName, username, kind and sslMode are unchanged. Empty or null clears the credential and prevents connections until replaced. */
+            password?: string | null;
+            /**
+             * @description For MySQL, require verifies the certificate chain and hostname, prefer attempts TLS without identity verification and permits plaintext fallback, and disable uses plaintext. PostgreSQL uses libpq sslmode semantics.
+             * @default require
+             * @enum {string}
+             */
+            sslMode: "require" | "prefer" | "disable";
+            /** @default true */
+            enabled: boolean;
+        };
+        DeliveryTargetInput: components["schemas"]["DeliveryTargetUpdateInput"] & Record<string, never>;
+        DeliveryTarget: {
+            id: string;
+            name: string;
+            /** @enum {string} */
+            kind: "postgres" | "mysql";
+            host: string;
+            port: number;
+            databaseName: string;
+            schemaName: string;
+            username: string;
+            hasPassword: boolean;
+            /** @enum {string} */
+            sslMode: "require" | "prefer" | "disable";
+            enabled: boolean;
+            /** Format: date-time */
+            lastTestedAt: string | null;
+            lastTestOk: boolean | null;
+            lastTestError: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        DeliveryTargetTestResult: {
+            ok: boolean;
+            latencyMs: number;
+            error: string | null;
+            /** Format: date-time */
+            testedAt: string;
+        };
         Sink: {
             id: string;
             collectorId: string;
             /** @enum {string} */
-            type: "webhook" | "postgres_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
-            /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
+            type: "webhook" | "postgres_sink" | "mysql_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
+            deliveryTargetId?: string;
+            tableName?: string;
+            /** @description Empty inherits the PostgreSQL target schema. MySQL uses empty only. */
+            schemaName?: string;
+            /** @description Public webhook URL, PostgreSQL schema.prefix, MySQL table, directory, S3 URL or public table label for a binding. */
             url: string;
             enabled: boolean;
             /** @description Bumped on every successful update. */
@@ -3752,21 +3871,34 @@ export interface components {
             items: components["schemas"]["Sink"][];
             page: components["schemas"]["PageMeta"];
         };
+        /** @description Database bindings upsert the latest accepted record per collection, collector and entity in the exact named table. Inline PostgreSQL uses its two prefixed tables. */
         SinkInput: {
             /**
              * @default webhook
              * @enum {string}
              */
-            type: "webhook" | "postgres_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
-            /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
-            url: string;
-            /** @description Write-only webhook key, PostgreSQL URI with a non-empty password or S3 accessKey:secretKey. Required for remote storage. */
+            type: "webhook" | "postgres_sink" | "mysql_sink" | "parquet_directory_sink" | "duckdb_snapshot_sink" | "s3_parquet_sink";
+            deliveryTargetId?: string;
+            tableName?: string;
+            /** @description Empty inherits the PostgreSQL target schema. MySQL uses empty only. */
+            schemaName?: string;
+            /** @description Public webhook URL, PostgreSQL schema.prefix, MySQL table, directory, S3 URL or public table label for a binding. */
+            url?: string;
+            /** @description Write-only webhook key, PostgreSQL or MySQL URI with a non-empty password or S3 accessKey:secretKey. Required for inline remote storage. */
             secret?: string;
             /** @default true */
             enabled: boolean;
-        };
+        } & (unknown | {
+            /** @enum {unknown} */
+            type: "postgres_sink" | "mysql_sink";
+        });
+        /** @description For bound sinks use deliveryTargetId, tableName, schemaName or enabled. Binding an inline database sink requires both deliveryTargetId and tableName and clears its inline secret. */
         SinkUpdateInput: {
-            /** @description Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL. */
+            deliveryTargetId?: string;
+            tableName?: string;
+            /** @description Empty inherits the PostgreSQL target schema. MySQL uses empty only. */
+            schemaName?: string;
+            /** @description Public webhook URL, PostgreSQL schema.prefix, MySQL table, directory, S3 URL or public table label for a binding. */
             url?: string;
             /** @description Non-empty value replaces the stored credential; omitting the field keeps it. */
             secret?: string;
@@ -4530,6 +4662,7 @@ export interface components {
         AiRunId: string;
         RunId: string;
         ItemId: string;
+        DeliveryTargetId: string;
         SinkId: string;
         DeliveryId: string;
         /** @description Stable UUID or equivalent token for one logical mutation. Retries reuse the same value. */
@@ -7693,6 +7826,135 @@ export interface operations {
             };
             404: components["responses"]["PlatformError"];
             422: components["responses"]["PlatformError"];
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    listDeliveryTargets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Includes disabled targets. Passwords and connection strings are never returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["DeliveryTarget"][];
+                    };
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    createDeliveryTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryTargetInput"];
+            };
+        };
+        responses: {
+            /** @description Database registered. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryTarget"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    deleteDeliveryTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["DeliveryTargetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configuration removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description DELIVERY_TARGET_IN_USE includes details.referenceCount for all referencing sinks including disabled ones. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformError"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    updateDeliveryTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["DeliveryTargetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeliveryTargetUpdateInput"];
+            };
+        };
+        responses: {
+            /** @description Updated database. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryTarget"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    testDeliveryTarget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                targetId: components["parameters"]["DeliveryTargetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Probe completed. Check ok for success. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryTargetTestResult"];
+                };
+            };
+            409: components["responses"]["PlatformError"];
             default: components["responses"]["PlatformError"];
         };
     };

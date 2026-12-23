@@ -218,7 +218,7 @@ with duckdb.connect("notices.duckdb", read_only=True) as db:
 PY
 ```
 
-For single-table exports, replace `--format duckdb` with `--format parquet --view latest_accepted_entities --output notices.parquet` (CSV and JSONL are also supported). For continuous downstream pipelines, configure administrator storage sinks (`postgres_sink`, `s3_parquet_sink`, `parquet_directory_sink`, `duckdb_snapshot_sink`) or webhooks.
+For single-table exports, replace `--format duckdb` with `--format parquet --view latest_accepted_entities --output notices.parquet` (CSV and JSONL are also supported). For continuous downstream pipelines, configure storage sinks (`postgres_sink`, `mysql_sink`, `s3_parquet_sink`, `parquet_directory_sink`, `duckdb_snapshot_sink`) or webhooks. Administrators can configure reusable PostgreSQL and MySQL databases in Settings → Data delivery targets. Administrators and engineers can bind a source by selecting a target and entering a table name.
 
 ---
 
@@ -299,7 +299,8 @@ With `data:read` and `analytics:query` granted:
 | `EXTRIO_DATABASE_POOL_MAX_SIZE` | `28` | Per-process PG pool size (`>= 2 * (http + browser + ai slots) + 4`) |
 | `EXTRIO_HTTP_SLOTS` / `EXTRIO_BROWSER_SLOTS` / `EXTRIO_AI_SLOTS` | `8` / `2` / `2` | Isolated worker concurrency lanes |
 | `EXTRIO_DEFAULT_HOST_MAX_CONCURRENCY` / `EXTRIO_DEFAULT_HOST_MAX_RPS` | `4` / `4` | Default per-host concurrency and rate caps |
-| `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | Explicit `host:port` allowlist required for `postgres_sink` |
+| `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | Explicit `host:port` allowlist required for `postgres_sink` on API and Worker |
+| `EXTRIO_MYSQL_SINK_HOSTS` | `""` | Explicit `host:port` allowlist required for `mysql_sink` on API and Worker |
 | `EXTRIO_AUTH_ENABLED` / `EXTRIO_AUTH_COOKIE_SECURE` | `true` / `true` | Keep both enabled behind TLS in production |
 | `EXTRIO_SIGNING_PRIVATE_KEY_PATH` | `data/keys/dev-rule-signing-key.pem` | Ed25519 signing key (never reuse dev keys in production) |
 | `EXTRIO_CREDENTIAL_ENCRYPTION_KEY_PATH` | `data/keys/dev-credential-encryption.key` | Encryption key for stored credentials and webhook secrets |

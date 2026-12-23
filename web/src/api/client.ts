@@ -70,6 +70,10 @@ import type {
   Run,
   RecoveryBatch,
   RunPage,
+  DeliveryTarget,
+  DeliveryTargetInput,
+  DeliveryTargetUpdateInput,
+  DeliveryTargetTestResult,
   Sink,
   SinkInput,
   SinkPage,
@@ -91,10 +95,12 @@ export class ApiRequestError extends Error {
   requestId: string
   retryable: boolean
   pointer?: string | null
+  readonly details?: PlatformError['details']
   readonly status?: number
 
   constructor(error: PlatformError, status?: number) {
     super(error.message)
+    this.details = error.details
     this.status = status
     this.name = 'ApiRequestError'
     this.code = error.code
@@ -477,6 +483,13 @@ export const api = {
     return request<ItemPage>(`/items?${params.toString()}`, { signal })
   },
   item: (id: string) => request<HarvestItem>(`/items/${id}`),
+  deliveryTargets: () => request<{ items: DeliveryTarget[] }>('/delivery-targets').then(result => result.items),
+  createDeliveryTarget: (input: DeliveryTargetInput) =>
+    request<DeliveryTarget>('/delivery-targets', { method: 'POST', body: JSON.stringify(input) }),
+  updateDeliveryTarget: (id: string, input: DeliveryTargetUpdateInput) =>
+    request<DeliveryTarget>(`/delivery-targets/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteDeliveryTarget: (id: string) => request<void>(`/delivery-targets/${id}`, { method: 'DELETE' }),
+  testDeliveryTarget: (id: string) => request<DeliveryTargetTestResult>(`/delivery-targets/${id}/test`, { method: 'POST' }),
   sinks: (collectorId: string) =>
     request<SinkPage>(`/collectors/${collectorId}/sinks`).then((result) => result.items),
   createSink: (collectorId: string, input: SinkInput) =>

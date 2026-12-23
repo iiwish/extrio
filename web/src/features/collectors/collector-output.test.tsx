@@ -116,10 +116,11 @@ function json(data: unknown, status = 200) {
 
 let commandCalls: Array<{ path: string; method: string; body?: unknown; headers?: Record<string, string> }>
 
-function stubApi(options: { invalidSink?: boolean; initiallyEmpty?: boolean; kind?: Sink['type']; event?: string } = {}) {
+function stubApi(options: { invalidSink?: boolean; bound?: boolean; conflict?: boolean; emptyTargets?: boolean; initiallyEmpty?: boolean; kind?: Sink['type']; event?: string } = {}) {
   const sinks = structuredClone(seedSinks)
   const deliveries = structuredClone(seedDeliveries)
   if (options.kind) sinks[0].type = options.kind
+  if (options.bound) Object.assign(sinks[0], { deliveryTargetId: 'postgres', tableName: 'orders', url: 'orders' })
   if (options.event) deliveries[2].itemEventId = options.event
   commandCalls = []
   let deliveryReads = 0
@@ -129,17 +130,23 @@ function stubApi(options: { invalidSink?: boolean; initiallyEmpty?: boolean; kin
     const method = init?.method ?? 'GET'
     const headers = (init?.headers ?? {}) as Record<string, string>
     if (path === `/api/v1/collectors/${collectorId}`) return json(seedCollectors[0])
+    if (path === '/api/v1/delivery-targets') return json({ items: options.emptyTargets ? [] : [
+      { id: 'postgres', kind: 'postgres', name: 'Warehouse', enabled: true },
+      { id: 'off', kind: 'postgres', name: 'Off', enabled: false },
+      { id: 'mysql', kind: 'mysql', name: 'Archive', enabled: true },
+    ] })
     if (path === '/api/v1/ai-runs') return json({ items: [], page: { nextCursor: null } })
     if (path.endsWith('/sinks') && method === 'GET') return json({ items: sinks, page: { nextCursor: null } })
     if (path.endsWith('/sinks') && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as SinkInput
       commandCalls.push({ path, method, body, headers })
+      if (options.conflict) return json({ code: 'IDEMPOTENCY_KEY_REUSED', message: '请求冲突', retryable: false }, 409)
       if (options.invalidSink) return json({ code: 'INVALID_URL', message: 'invalid webhook url', requestId: 'req_sink_url', retryable: false }, 400)
       const sink: Sink = {
         id: `sink_created_${sinks.length}`,
         collectorId,
         type: body.type ?? 'webhook',
-        url: body.url,
+        url: body.url ?? body.tableName!,
         enabled: body.enabled ?? true,
         version: 1,
         credentialConfigured: Boolean(body.secret?.trim()),
@@ -264,6 +271,62 @@ describe('Collector output loop surfaces', () => {
     expect(await screen.findByText('https://hooks.example.com/extrio/new')).toBeInTheDocument()
   })
 
+  it.each(['postgres', 'mysql'])('binds an enabled %s target as engineer without inline credentials', async kind => {
+    auth.role = 'engineer'
+    const user = userEvent.setup()
+    renderCollectorPage()
+    await openDeliveryTab(user)
+    await user.click(screen.getByText('添加投递目标'))
+    await user.selectOptions(screen.getByLabelText('目标类型'), kind + '_sink')
+    const select = screen.getByRole('combobox', { name: '业务库目标' })
+    await waitFor(() => expect(within(select).getAllByRole('option')).toHaveLength(2))
+    expect(screen.queryByText('使用内联连接串')).toBeNull()
+    await user.selectOptions(select, kind)
+    await user.type(screen.getByLabelText('目标表名'), 'Orders')
+    await user.click(screen.getByText('保存'))
+    await waitFor(() => expect(commandCalls[0]?.body).toEqual({
+      type: kind + '_sink', deliveryTargetId: kind, tableName: 'Orders', enabled: true,
+      ...(kind === 'postgres' ? { schemaName: '' } : {}),
+    }))
+    expect(commandCalls[0].headers?.['Idempotency-Key']).toBeTruthy()
+  })
+
+  it('permits engineer edits to bindings but blocks storage tests and deletion', async () => {
+    auth.role = 'engineer'
+    stubApi({ kind: 'postgres_sink', bound: true })
+    const user = userEvent.setup()
+    renderCollectorPage()
+    await openDeliveryTab(user)
+    expect(screen.getByRole('button', { name: /测试.*orders|orders.*测试/ })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'orders 的操作' }))
+    expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull()
+    await user.click(await screen.findByRole('menuitem', { name: '编辑' }))
+    await user.type(screen.getByLabelText('目标表名'), '_2')
+    await user.click(screen.getByText('保存'))
+    await waitFor(() => expect(commandCalls[0]).toMatchObject({ method: 'PUT', body: {
+      tableName: 'orders_2', deliveryTargetId: 'postgres', enabled: true, schemaName: '',
+    } }))
+  })
+
+  it('links empty targets to settings and surfaces binding conflicts', async () => {
+    stubApi({ emptyTargets: true })
+    const user = userEvent.setup()
+    renderCollectorPage()
+    await openDeliveryTab(user)
+    await user.click(screen.getByText('添加投递目标'))
+    await user.selectOptions(screen.getByLabelText('目标类型'), 'mysql_sink')
+    expect(await screen.findByText('设置 → 数据交付目标')).toHaveAttribute('href', '/settings?tab=destinations')
+    expect(screen.getByText('保存')).toBeDisabled()
+    stubApi({ conflict: true })
+    await user.selectOptions(screen.getByLabelText('目标类型'), 'webhook')
+    await user.selectOptions(screen.getByLabelText('目标类型'), 'mysql_sink')
+    await screen.findByRole('option', { name: /Archive/ })
+    await user.selectOptions(screen.getByRole('combobox', { name: '业务库目标' }), 'mysql')
+    await user.type(screen.getByLabelText('目标表名'), 'Orders')
+    await user.click(screen.getByText('保存'))
+    expect(await screen.findByText(/保存失败：请求冲突/)).toBeVisible()
+  })
+
   it('masks remote credentials and clears them when switching target types', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
@@ -271,6 +334,7 @@ describe('Collector output loop surfaces', () => {
     await user.click(screen.getByRole('button', { name: '添加投递目标' }))
     const kind = screen.getByRole('combobox', { name: '目标类型' })
     await user.selectOptions(kind, 'postgres_sink')
+    await user.click(screen.getByRole('checkbox', { name: '使用内联连接串' }))
     const secret = screen.getByLabelText('PostgreSQL 连接串')
     expect(secret).toHaveAttribute('type', 'password')
     await user.type(secret, 'postgresql://fixture')
