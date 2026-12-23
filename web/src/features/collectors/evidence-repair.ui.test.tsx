@@ -143,7 +143,7 @@ describe('Collector evidence bundle and AI repair', () => {
     await user.click(screen.getByRole('button', { name: '查看执行日志' }))
     expect(screen.getByText('op_previous')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '收起' }))
-    await user.click(screen.getByRole('button', { name: '生成候选规则' }))
+    await user.click(screen.getByRole('button', { name: '开始 AI 探索' }))
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '开始生成' }))
     await screen.findByRole('dialog', { name: '执行日志' })
     expect(screen.getByText(operationQueued.id)).toBeInTheDocument()
@@ -270,7 +270,7 @@ describe('Collector evidence bundle and AI repair', () => {
 
     renderPage()
     const user = userEvent.setup()
-    await user.click(await screen.findByRole('button', { name: '生成候选规则' }))
+    await user.click(await screen.findByRole('button', { name: '开始 AI 探索' }))
 
     expect(await screen.findByRole('dialog')).toHaveTextContent('结果必须经过人工审核才能发布')
     await user.type(screen.getByLabelText('本次希望 AI 重点关注什么（可选）'), '标题在公告名称列。')

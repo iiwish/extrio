@@ -2,14 +2,14 @@ import { FrequencyFields, cronForDraft, scheduleDraft, scheduleLabel } from './f
 import { boundProfile, EffectiveRate, SourceNetwork, validRates } from './source-network'
 import type { TFunction } from 'i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CalendarRange, CalendarClock, Copy, ExternalLink, Globe2, Layers3, LockKeyhole, LoaderCircle, Pencil, RefreshCw, Save, WandSparkles } from 'lucide-react'
+import { CalendarRange, CalendarClock, Copy, ExternalLink, Globe2, ChevronDown, Settings2, LockKeyhole, LoaderCircle, Pencil, RefreshCw, Save, WandSparkles } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiRequestError, api } from '@/api/client'
 import { useAuth } from '@/features/auth/auth-gate'
 import { canReadProfiles, useProfiles } from '@/features/settings/access-profiles'
-import { candidateInput } from './collector-rule-workspace'
+import { candidateInput, RuleEditorDialog } from './collector-rule-workspace'
 import type { CandidateRuleEditInput, CollectionPolicy, CollectionPolicyInput, CollectorDetail, CollectorSchedule, CollectorScheduleInput, ExplorationInput, UpdateCollectorInput } from '@/api/types'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,6 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { collectorDisplayName } from './collector-presentation'
-import { useWorkspaceLink } from '@/lib/workspace-navigation'
 import { ManagementError } from './collector-management'
 
 type Translator = TFunction<'collectorDetail', undefined>
@@ -30,6 +29,8 @@ export function CollectorConfiguration({
   definitionPending,
   onBind,
   binding,
+  children,
+  onSaveRule,
   onSaveDefinition,
   onRegenerate,
 }: {
@@ -37,15 +38,29 @@ export function CollectorConfiguration({
   disabled: boolean
   definitionPending: boolean
   binding: boolean
+  children: React.ReactNode
+  onSaveRule: (input: CandidateRuleEditInput) => Promise<CollectorDetail>
   onBind: (input: CandidateRuleEditInput) => void
   onSaveDefinition: (input: UpdateCollectorInput, key: string) => Promise<CollectorDetail>
   onRegenerate: (input?: ExplorationInput) => Promise<void>
 }) {
-  const workspaceLink = useWorkspaceLink()
+  const [params] = useSearchParams()
+  const networkParams = new URLSearchParams(params)
+  networkParams.set('section', 'config')
+  networkParams.set('edit', 'definition')
+  networkParams.set('network', '1')
   const { t } = useTranslation('collectorDetail')
   const { user, authEnabled } = useAuth()
   const profiles = useProfiles()
   const ref = collector.accessProfileRef
+  const stages = collector.candidate?.gatherSpec?.collect
+  const summary = [
+    collector.egressPolicy && collector.egressPolicy.mode !== 'direct' && t('settings:network.' + collector.egressPolicy.mode),
+    collector.rateLimitOverride && t('config.limits'),
+    stages && [stages.list.request, stages.detail?.request].some(request => request?.method === 'POST') && 'POST',
+    !!stages?.list.filterVariants?.length && t('config.filters'),
+    boundProfile(collector) && t('settings:tabs.access'),
+  ].filter(Boolean).join(' · ')
   const [selection, setSelection] = useState('')
   const selected = profiles.data?.find(item => item.id === selection && item.secretState === 'configured')
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -65,6 +80,7 @@ export function CollectorConfiguration({
   }
 
   return (
+    <>
     <section className="collector-configuration-grid" aria-label={t('config.entryAria')}>
       <article className="configuration-card definition-card">
         <div className="configuration-heading">
@@ -88,7 +104,17 @@ export function CollectorConfiguration({
         <p className="source-copy-feedback" role="status">{copyState === 'idle' ? '' : t(copyState === 'copied' ? 'config.urlCopied' : 'config.urlCopyFailed')}</p>
         <dl className="configuration-facts">
           <div><dt>{t('config.definition.intent')}</dt><dd>{collector.intent}</dd></div>
-          <div><dt>{t('config.definition.requirement')}</dt><dd><Link className="configuration-collection-link" to={workspaceLink(`/collections/${encodeURIComponent(collector.collectionId)}`)}><Layers3 />{collector.collectionName}</Link></dd></div>
+        </dl>
+      </article>
+    </section>
+    {children}
+    <details className="source-output-details source-advanced">
+      <summary><Settings2 size={16} />{t('config.advanced')}<span className="text-xs text-muted-foreground">{summary}</span><ChevronDown size={16} /></summary>
+      <div className="flex flex-wrap gap-2">
+        {!disabled && <Button size="sm" variant="outline" asChild><Link to={'?' + networkParams}>{t('collectors:sites.network')}</Link></Button>}
+        {collector.candidate && <RuleEditorDialog candidate={collector.candidate} disabled={disabled || binding} pending={binding} onSave={onSaveRule} />}
+      </div>
+      <dl className="configuration-facts">
           {canReadProfiles(authEnabled, user.role) && <div>
             <dt>{t('settings:tabs.access')}</dt>
             <dd>{ref ? <span className="break-all">{profiles.data?.find(item => item.id === ref.profileId)?.name ?? ref.profileId} · v{ref.version}</span> : t('settings:access.none')}
@@ -115,8 +141,11 @@ export function CollectorConfiguration({
           rps: collector.rateLimitOverride?.requestsPerSecond ?? t('settings:network.inherit'),
         })}<EffectiveRate limit={collector.effectiveRateLimit} /></p>}
         <details className="source-contract-details"><summary><LockKeyhole size={14} />{t('config.definition.dataContract')}</summary><code>{collector.collectionVersion}</code></details>
-      </article>
-    </section>
+        <details className="source-contract-details"><summary>{t('config.technical')}</summary>
+          <code>{collector.id} · {collector.collectionId} · {collector.activeRuleVersion} · {collector.candidate?.digest}</code>
+        </details>
+    </details>
+    </>
   )
 }
 
@@ -160,7 +189,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
     if (nextOpen) { setDraft(initialDraft); setError(null) }
     const next = new URLSearchParams(params)
     if (nextOpen) next.set('edit', 'definition')
-    else next.delete('edit')
+    else { next.delete('edit'); next.delete('network') }
     setParams(next, { replace: true })
   }
 
@@ -173,7 +202,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
       const body = JSON.stringify(input)
       if (submission.current?.body !== body) submission.current = { body, key: crypto.randomUUID() }
       await onSave(input, submission.current.key)
-      const next = new URLSearchParams(params); next.delete('edit'); setParams(next, { replace: true })
+      const next = new URLSearchParams(params); next.delete('edit'); next.delete('network'); setParams(next, { replace: true })
       if (regenerate) await onRegenerate({})
     } catch (reason) {
       setError(reason instanceof Error ? reason : new Error(String(reason)))
@@ -190,7 +219,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
         <label><span>{t('overview.facts.sourceUrl')}</span><Input disabled={pending} type="url" className="selector-input" value={draft.sourceUrl} onChange={event => setDraft(current => ({ ...current, sourceUrl: event.target.value }))} /></label>
         <label><span>{t('config.definition.name')}</span><Input disabled={pending} value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></label>
         <label><span>{t('config.definition.intent')}</span><Textarea disabled={pending} rows={5} value={draft.intent} onChange={event => setDraft(current => ({ ...current, intent: event.target.value }))} /></label>
-        {network && open && <SourceNetwork key={draft.managementRevision} collector={collector} draft={draft} disabled={pending} change={patch => setDraft(current => ({ ...current, ...patch }))} />}
+        {network && open && <details open={params.has('network')}><summary className="cursor-pointer text-sm">{t('collectors:sites.network')}</summary><SourceNetwork key={draft.managementRevision} collector={collector} draft={draft} disabled={pending} change={patch => setDraft(current => ({ ...current, ...patch }))} /></details>}
       </div>
       {ruleInputChanged && <Alert><RefreshCw /><AlertTitle>{t('config.definition.newRuleTitle')}</AlertTitle><AlertDescription>{t('config.definition.newRuleDescription')}</AlertDescription></Alert>}
       <ManagementError error={error} />
@@ -201,9 +230,9 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
   </Dialog>
 }
 
-function scheduleTime(value: string | null, t: Translator) {
+function scheduleTime(value: string | null, t: Translator, language: string) {
   if (!value) return t('schedule.pendingCalculation')
-  return new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }).format(new Date(value))
+  return new Intl.DateTimeFormat(language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' }).format(new Date(value))
 }
 
 export function SchedulePanel({ schedule, disabled, pending, onSave }: {
@@ -212,7 +241,7 @@ export function SchedulePanel({ schedule, disabled, pending, onSave }: {
   pending: boolean
   onSave: (input: CollectorScheduleInput) => void
 }) {
-  const { t } = useTranslation('collectorDetail')
+  const { t, i18n } = useTranslation('collectorDetail')
   const initial = scheduleDraft(schedule)
   const [draft, setDraft] = useState(initial)
   const [open, setOpen] = useState(false)
@@ -236,7 +265,7 @@ export function SchedulePanel({ schedule, disabled, pending, onSave }: {
   return <section className="schedule-panel" aria-label={t('schedule.panelAria')}>
     <div className="collection-policy-heading">
       <span className="policy-icon schedule-icon"><CalendarClock /></span>
-      <div><h2>{t('schedule.title')}</h2><p>{t('schedule.description')}</p></div>
+      <div><h2>{t('schedule.title')}</h2></div>
       <Dialog open={open} onOpenChange={setDialogOpen}><DialogTrigger asChild><Button variant="outline" size="sm" disabled={disabled}><Pencil />{t('schedule.configure')}</Button></DialogTrigger><DialogContent className="schedule-dialog"><DialogHeader><DialogTitle>{t('schedule.dialogTitle')}</DialogTitle><DialogDescription>{t('schedule.dialogDescription')}</DialogDescription></DialogHeader>
         <div className="schedule-controls">
           <label className="schedule-enabled"><Checkbox checked={draft.enabled} onCheckedChange={(checked) => setDraft((currentDraft) => ({ ...currentDraft, enabled: checked === true }))} /><span><strong>{t('schedule.enableAuto')}</strong><small>{t('schedule.enableAutoHint')}</small></span></label>
@@ -247,10 +276,8 @@ export function SchedulePanel({ schedule, disabled, pending, onSave }: {
       </DialogContent></Dialog>
     </div>
     <div className="policy-summary-grid schedule-summary-grid">
-      <span><small>{t('schedule.statusLabel')}</small><strong>{schedule.enabled ? t('schedule.autoEnabled') : t('schedule.manualOnly')}</strong></span>
-      <span><small>{t('schedule.frequencyLabel')}</small><strong>{schedule.enabled ? scheduleLabel(schedule.cronExpression, t) : t('schedule.notSet')}</strong></span>
-      <span><small>{t('schedule.nextRun')}</small><strong>{schedule.enabled ? scheduleTime(schedule.nextRunAt, t) : '—'}</strong></span>
-      <span><small>{t('schedule.conflict')}</small><strong>{t('schedule.skipWhenRunning')}</strong></span>
+      <span><small>{t('schedule.frequencyLabel')}</small><strong>{schedule.enabled ? scheduleLabel(schedule.cronExpression, t) : schedule.pauseReason ? t('collectors:pause.' + schedule.pauseReason) : t('schedule.manualOnly')}</strong></span>
+      {schedule.enabled && <span><small>{t('schedule.nextRun')}</small><strong>{scheduleTime(schedule.nextRunAt, t, i18n.language)}</strong></span>}
     </div>
   </section>
 }
@@ -309,7 +336,7 @@ export function CollectionPolicyPanel({
     <section className="collection-policy-panel" aria-label={t('policy.panelAria')}>
       <div className="collection-policy-heading">
         <span className="policy-icon"><CalendarRange /></span>
-        <div><h2>{t('policy.title')}</h2><p>{t('policy.description')}</p></div>
+        <div><h2>{t('policy.title')}</h2></div>
         <div className="policy-heading-actions"><Dialog open={open} onOpenChange={setDialogOpen}><DialogTrigger asChild><Button variant="outline" size="sm" disabled={disabled}><Pencil />{t('policy.edit')}</Button></DialogTrigger><DialogContent className="policy-dialog"><DialogHeader><DialogTitle>{t('policy.dialogTitle')}</DialogTitle><DialogDescription>{t('policy.dialogDescription')}</DialogDescription></DialogHeader><div className="policy-controls">
           <label><span>{t('policy.initialWindow')}</span><Select value={String(draft.initialWindowDays)} onValueChange={(value) => setNumber('initialWindowDays', value)} disabled={disabled}><SelectTrigger size="sm"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="7">{t('policy.recentDays', { days: 7 })}</SelectItem><SelectItem value="30">{t('policy.recentDays', { days: 30 })}</SelectItem><SelectItem value="90">{t('policy.recentDays', { days: 90 })}</SelectItem><SelectItem value="180">{t('policy.recentDays', { days: 180 })}</SelectItem></SelectContent></Select></label>
           <label><span>{t('policy.lookback')}</span><div className="number-control"><Input type="number" min={0} max={90} value={draft.lookbackDays} onChange={(event) => setNumber('lookbackDays', event.target.value)} disabled={disabled} /><small>{t('policy.unit.days')}</small></div></label>

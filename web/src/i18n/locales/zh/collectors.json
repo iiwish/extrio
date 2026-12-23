@@ -58,6 +58,8 @@
     "conflict": "以下来源版本冲突或不可用，未写入。请重新打开并核对后重试。"
   },
   "batch": {
+    "view": "探索批次",
+    "retryAll": "重试全部失败项",
     "title": "批量探索",
     "auto": "导入后自动后台探索",
     "total": "总计",
@@ -68,7 +70,7 @@
     "duplicate": "重复",
     "invalid": "无效",
     "retry": "重跑失败项",
-    "review": "审核来源",
+    "review": "去审核",
     "empty": "暂无导入批次",
     "back": "全部批次",
     "next": "下一页",
@@ -179,6 +181,8 @@
     "aria": "采集来源列表",
     "empty": "当前筛选下没有采集来源。",
     "columns": {
+      "schedule": "定时计划",
+      "delivery": "交付异常",
       "collector": "采集来源",
       "requirement": "所属需求",
       "status": "状态",

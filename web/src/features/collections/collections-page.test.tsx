@@ -23,6 +23,10 @@ function mount(path = '/collections', auth = false, language?: i18n) {
 }
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 beforeEach(() => {
+  vi.spyOn(api, 'datasetSummary').mockResolvedValue({
+    collectionId: 'collection_nationwide_tender', name: 'Test', versionId: null, fields: [], identityFields: [],
+    observationCount: 90, latestAcceptedEntityCount: 84, pendingQualityCount: 1, latestRun: null,
+  })
   vi.spyOn(api, 'collectionsPage').mockImplementation(async query => mockCollectionPage(new URLSearchParams(Object.entries(query).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)])), await api.collections()))
 })
 describe('live requirement navigation', () => {
@@ -117,9 +121,9 @@ describe('live requirement navigation', () => {
     ])
     mount()
     const table = await screen.findByRole('table')
-    expect(within(table).getByText('尚无来源')).toBeInTheDocument()
-    expect(within(table).getByText('2 个来源待发布')).toBeInTheDocument()
-    expect(within(table).getByRole('columnheader', { name: '合同引用' })).toBeInTheDocument()
+    expect(within(table).getByTitle('来源发布 0 / 0')).toHaveTextContent('0')
+    expect(within(table).getByTitle('来源发布 1 / 3')).toHaveTextContent('3')
+    expect(within(table).getByRole('columnheader', { name: '统一字段数' })).toBeInTheDocument()
     expect(within(table).queryByRole('columnheader', { name: '字段版本' })).not.toBeInTheDocument()
     expect(within(table).queryByText('运行正常')).not.toBeInTheDocument()
   })
@@ -162,7 +166,7 @@ describe('live requirement navigation', () => {
     expect(screen.getByRole('status')).toHaveTextContent('1 条记录')
   })
 
-  it('renders English controls and preserves long source content and technical identifiers', async () => {
+  it('renders English controls and keeps the business name and hides technical identifiers', async () => {
     const language = initI18n(createInstance())
     await language.changeLanguage('en')
     const name = '跨地区公共采购 / Cross-regional procurement requirements and contract notices'
@@ -172,9 +176,10 @@ describe('live requirement navigation', () => {
     mount('/collections', false, language)
     const table = await screen.findByRole('table', { name: 'Requirements' })
     expect(within(table).getByRole('link', { name })).toBeInTheDocument()
-    expect(within(table).getByTitle(intent, { normalizer: value => value }).textContent).toBe(intent)
-    expect(within(table).getByText(contract)).toBeInTheDocument()
-    expect(within(table).getByText('2 sources awaiting publication')).toBeInTheDocument()
+    expect(within(table).queryByTitle(intent)).toBeNull()
+    expect(within(table).queryByText(contract)).toBeNull()
+    expect(await within(table).findByText('84')).toBeVisible()
+    expect(within(table).getByText('3')).toBeVisible()
     expect(screen.getByRole('button', { name: 'Refresh requirements' })).toBeInTheDocument()
     expect(screen.getByRole('columnheader', { name: 'Last updated' })).toHaveAttribute('aria-sort', 'descending')
     await userEvent.setup().click(screen.getByRole('button', { name: /Archived/ }))

@@ -58,6 +58,9 @@ describe('CollectorsPage operational list', () => {
     expect(within(toolbar).queryByText('采集需求')).not.toBeInTheDocument()
     expect(within(list).getByText('所属需求')).toBeInTheDocument()
     expect(within(list).getAllByRole('link')).toHaveLength(2)
+    expect(within(list).queryByText(/直连|交付已启用|运行健康/)).toBeNull()
+    expect(within(list).queryByText(seedCollectors[0].collectionVersion)).toBeNull()
+    expect(within(list).getByText('定时计划')).toBeVisible()
     expect(within(list).getAllByRole('link')[0]).toHaveClass('object-row')
     expect(within(list).getAllByRole('link')[0]).not.toHaveClass('entity-card')
   })
@@ -118,7 +121,7 @@ describe('CollectorsPage operational list', () => {
       const list = screen.getByLabelText('采集来源列表')
       const row = await within(list).findByRole('link')
       expect(within(row).queryByText('运行健康')).not.toBeInTheDocument()
-      expect(row).toHaveTextContent(status === 'cancelled' || status === 'missing' ? '处理最近运行' : '查看运行进度')
+      expect(row).toHaveTextContent(status === 'cancelled' ? '已取消' : status === 'missing' ? '处理最近运行' : '查看运行进度')
     },
   )
 })
@@ -135,7 +138,8 @@ it('shows the schedule, last skip, overdue status and distinct pause reasons', a
     renderPage()
     expect(await screen.findByText('最近跳过 · 代理不可用')).toBeVisible()
     expect(screen.getByText(/下次 .*08:00/)).toBeVisible()
-    expect(screen.getAllByText(/自定义 Cron · \*\/15/)).toHaveLength(4)
+    expect(screen.getAllByText(/每 15 分钟/)).toHaveLength(4)
+    expect(screen.queryByText(/\*\/15/)).toBeNull()
     for (const label of ['逾期', '手动暂停', '连败熔断', '鉴权失效']) expect(screen.getByText(label)).toBeVisible()
   } finally {
     cleanup()

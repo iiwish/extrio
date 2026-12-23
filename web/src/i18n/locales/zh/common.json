@@ -302,6 +302,9 @@
     "lineageChainAria": "谱系链"
   },
   "collections": {
+    "records": "有效记录数",
+    "fieldCount": "统一字段数",
+    "contract": "统一字段合同",
     "alignmentPending": "{{count}} 个采集来源尚未应用最新字段要求",
     "alignmentDetail": "需求字段已发布为 v{{version}}，这些来源仍按原规则采集，不会自动更新。",
     "alignmentCount": "已应用字段要求 v{{version}} 的来源：{{count}}/{{total}}",

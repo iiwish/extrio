@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { RefreshCw } from 'lucide-react'
+import { Plus, RefreshCw } from 'lucide-react'
 import { api, ApiRequestError } from '@/api/client'
 import type { Site, SiteNetworkInput } from '@/api/types'
 import { ListWorkspace } from '@/components/list-workspace'
@@ -15,13 +15,14 @@ import { SiteScheduleDialog } from './site-schedule'
 import { scheduleLabel } from './frequency'
 import { EffectiveRate, NetworkFields, validRates } from './source-network'
 
-export function SourceTabs({ active }: { active: 'sources' | 'sites' | 'clusters' }) {
+export function SourceTabs({ active, createPath = '/collectors/new' }: { active: 'sources' | 'sites' | 'clusters' | 'batches'; createPath?: string }) {
   const { t } = useTranslation('collectors')
-  return <nav className="mb-2 flex gap-1 border-b pb-1" aria-label={t('common:nav.collectors')}>
-    {(['sources', 'sites', 'clusters'] as const).map(key =>
+  return <nav className="mb-2 flex items-center gap-1 border-b pb-2" aria-label={t('common:nav.collectors')}>
+    {(['sources', 'sites', 'clusters', 'batches'] as const).map(key =>
       <Button asChild key={key} variant={active === key ? 'secondary' : 'ghost'} size="sm">
-        <Link aria-current={active === key ? 'page' : undefined} to={key === 'sources' ? '/collectors' : '/collectors?view=' + key}>{t('sites.' + key)}</Link>
+        <Link aria-current={active === key ? 'page' : undefined} to={key === 'sources' ? '/collectors' : '/collectors?view=' + key}>{t(key === 'batches' ? 'batch.view' : 'sites.' + key)}</Link>
       </Button>)}
+    <Button className="ml-auto" asChild size="sm"><Link to={createPath}><Plus />{t('list.create')}</Link></Button>
   </nav>
 }
 
@@ -72,7 +73,7 @@ export function Governance({ clusters }: { clusters: boolean }) {
     onClick={() => action.mutate({ host, kind: 'pause' })}>{t(clusters ? 'sites.stop' : 'sites.pause')}</Button>
   const select = 'h-8 rounded-md border bg-card px-2 text-xs'
   const columns = clusters ? ['host', 'error', 'failures', 'latest', 'actions'] : ['host', 'count', 'schedules', 'runs', 'egress', 'actions']
-  return <ListWorkspace className="page-frame governance-page" label={t('sites.' + view)} resetKey={JSON.stringify([filters, health, errorCode, list.resetKey])}
+  return <ListWorkspace showSummary={false} className="page-frame governance-page" label={t('sites.' + view)} resetKey={JSON.stringify([filters, health, errorCode, list.resetKey])}
     pagination={clusters ? undefined : list.pagination} count={clusters ? failures.data?.items.length : list.query.data?.pagination.total}
     loading={query.isLoading} refreshing={query.isFetching} failed={query.isError}
     toolbar={<>
@@ -103,13 +104,13 @@ export function Governance({ clusters }: { clusters: boolean }) {
           <td>{row.collectorCount}<small>{t('sites.auth', { n: row.authenticatedCollectorCount })}</small></td>
           <td>{row.activeScheduleCount} / {row.pausedScheduleCount}
             {row.scheduleSummary && <>
-              <span className={row.scheduleSummary.overdueCount ? 'ml-2 text-destructive' : 'ml-2'}>{t('sites.overdue', { n: row.scheduleSummary.overdueCount })}</span>
+              {row.scheduleSummary.overdueCount > 0 && <span className="ml-2 text-destructive">{t('sites.overdue', { n: row.scheduleSummary.overdueCount })}</span>}
               <small>{row.scheduleSummary.cronExpression === 'mixed' ? t('sites.mixed') : row.scheduleSummary.cronExpression ? scheduleLabel(row.scheduleSummary.cronExpression, detail) : '—'}</small>
               <small>{t('sites.next', { time: row.scheduleSummary.nextRunAt ? new Date(row.scheduleSummary.nextRunAt).toLocaleString(i18n.language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Shanghai' }) : '—' })}</small>
             </>}
           </td>
           <td>{row.recentRuns}<small>{row.successRate === null ? '—' : row.successRate.toLocaleString(i18n.language, { style: 'percent', maximumFractionDigits: 1 })}</small></td>
-          <td>{['direct','mixed'].includes(row.egressSummary) ? t('sites.' + row.egressSummary) : row.egressSummary}<small>{t('sites.limited', { n: row.rateLimitOverrideCount })}</small><EffectiveRate limit={row.effectiveRateLimit} /></td>
+          <td>{row.egressSummary === 'direct' ? '—' : row.egressSummary === 'mixed' ? t('sites.mixed') : row.egressSummary}{row.rateLimitOverrideCount > 0 && <small>{t('sites.limited', { n: row.rateLimitOverrideCount })}</small>}<EffectiveRate limit={row.effectiveRateLimit} /></td>
           <td><div className="grid grid-cols-2 gap-1">{pause(row.host, !row.activeScheduleCount)}
             <Button size="xs" variant="outline" disabled={action.isPending || !row.pausedScheduleCount} onClick={() => action.mutate({ host: row.host, kind: 'resume' })}>{t('sites.resume')}</Button>
             <Button size="xs" variant="outline" disabled={action.isPending} onClick={() => { action.reset(); setScheduleSite(row) }}>{t('sites.frequency')}</Button>

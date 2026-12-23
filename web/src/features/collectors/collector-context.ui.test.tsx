@@ -15,18 +15,18 @@ const authUser = vi.hoisted(() => ({role: 'viewer', displayName: 'G4 Real Review
 vi.mock('@/features/auth/auth-gate', () => ({useAuth: () => ({user: authUser, authEnabled: authUser.role === "engineer"})}))
 afterEach(() => {cleanup(); setI18n(i18next); vi.restoreAllMocks(); authUser.role = 'viewer'})
 
-function renderConfiguration(source: CollectorDetail, edit = false, section: string = 'config') {
+function renderConfiguration(source: CollectorDetail, edit = false, section: string = 'config', param = 'section') {
   vi.spyOn(api, 'collector').mockResolvedValue(source)
   vi.spyOn(api, 'aiRunsPage').mockResolvedValue({ items: [], page: { nextCursor: null } })
   vi.spyOn(api, 'sinks').mockResolvedValue([])
   vi.spyOn(api, 'deliveries').mockResolvedValue([])
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`/collectors/${source.id}?${section ? `section=${section}` : ''}${edit ? '&edit=definition' : ''}`]}><Routes><Route element={<Outlet context={{ setTopbarBackTarget: vi.fn() }} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><MemoryRouter initialEntries={[`/collectors/${source.id}?${section ? `${param}=${section}` : ''}${edit ? '&edit=definition' : ''}`]}><Routes><Route element={<Outlet context={{ setTopbarBackTarget: vi.fn() }} />}><Route path="/collectors/:collectorId" element={<CollectorPage />} /></Route></Routes></MemoryRouter></QueryClientProvider>)
 }
 
 it.each(['published', 'ready_review'] as const)('selects the appropriate default task for $0 sources', async status => {
   renderConfiguration({ ...seedCollectors[0], status, latestRunId: null }, false, '')
-  expect(await screen.findByRole('tab', { name: status === 'ready_review' ? /规则审核/ : '采集配置' })).toHaveAttribute('data-state', 'active')
+  expect(await screen.findByRole('tab', { name: status === 'ready_review' ? /规则审核/ : '运行与结果' })).toHaveAttribute('data-state', 'active')
 })
 
 it('keeps evidence export reachable when there is no rule tab', async () => {
@@ -319,6 +319,7 @@ it('binds only an active profile version and digest to the candidate', async () 
   const save = vi.spyOn(api, 'updateCandidateRule').mockResolvedValue({ ...source, accessProfileRef })
   renderConfiguration(source)
   const user = userEvent.setup()
+  await user.click(await screen.findByText(/高级配置/))
   const option = await screen.findByRole('option', { name: 'Feed · v3' })
   expect(screen.queryByRole('option', { name: 'Old · v3' })).toBeNull()
   await user.selectOptions(screen.getByLabelText('选择可用配置'), option)
@@ -362,10 +363,50 @@ it('saves source presets independently of the current host cap and reloads that 
   const user = userEvent.setup()
   renderConfiguration(source, true)
   const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByText('代理与限流'))
   await user.click(dialog.getByText('高速'))
   expect(dialog.getByText(/Host 生效上限 · 并发 1 · 0.5 req/)).toBeVisible()
   await user.click(dialog.getByRole('button', { name: '保存信息' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   expect(save).toHaveBeenCalledWith(source.id, expect.objectContaining({ rateLimitOverride }), expect.any(String))
+  await user.click(await screen.findByText(/高级配置/))
   expect(await screen.findByText(/Host 生效上限 · 并发 1 · 0.5 req/)).toBeVisible()
+})
+
+it.each([
+  ['draft', '配置来源', '开始 AI 探索', '采集配置'],
+  ['exploring', 'AI 探索', '探索进行中', '采集配置'],
+  ['ready_review', '审核发布', '审核并发布', '规则审核'],
+  ['published', '定时运行', '立即运行', '运行与结果'],
+] as const)('marks the current step and primary action for %s', async (status, label, action, tab) => {
+  authUser.role = 'administrator'
+  renderConfiguration({ ...seedCollectors[0], status, latestRunId: null,
+    candidate: status === 'draft' || status === 'exploring' ? null : seedCollectors[0].candidate }, false, '')
+  const steps = await screen.findByRole('list', { name: '采集流程' })
+  expect(steps.querySelectorAll('[aria-current="step"]')).toHaveLength(1)
+  expect(steps.querySelector('[aria-current="step"]')).toHaveTextContent(label)
+  expect(within(steps.parentElement!).getByRole('button', { name: action })).toBeVisible()
+  expect(screen.getByRole('tab', { name: new RegExp(tab) })).toHaveAttribute('aria-selected', 'true')
+})
+
+it('summarizes non-default network and request settings while keeping controls collapsed', async () => {
+  authUser.role = 'administrator'
+  const source = structuredClone(seedCollectors[0])
+  source.egressPolicy = { mode: 'pool', poolId: 'pool-secret-id' }
+  source.candidate!.gatherSpec.collect.list.request.method = 'POST'
+  renderConfiguration(source)
+  const summary = await screen.findByText(/代理池 · POST/)
+  const advanced = summary.closest('details')!
+  expect(advanced.open).toBe(false)
+  expect(summary).not.toHaveTextContent('pool-secret-id')
+  await userEvent.setup().click(summary)
+  expect(advanced.open).toBe(true)
+  expect(within(advanced).getByRole('link', { name: '代理与限流' })).toBeVisible()
+})
+
+it('honors an explicit tab and allows subsequent navigation on a published source', async () => {
+  renderConfiguration({ ...seedCollectors[1], latestRunId: null }, false, 'config', 'tab')
+  expect(await screen.findByRole('tab', { name: '采集配置' })).toHaveAttribute('aria-selected', 'true')
+  await userEvent.setup().click(screen.getByRole('tab', { name: '运行与结果' }))
+  expect(screen.getByRole('tab', { name: '运行与结果' })).toHaveAttribute('aria-selected', 'true')
 })

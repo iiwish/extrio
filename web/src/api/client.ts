@@ -310,6 +310,8 @@ export const api = {
   overviewSummary: (limit = 50, signal?: AbortSignal) => request<OverviewSummary>(`/overview/summary?limit=${limit}`, { signal }),
   overview: (timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) => request<Overview>(`/overview?timezone=${encodeURIComponent(timezone)}`),
   collections: () => request<{ items: Collection[]; total: number }>('/collections').then((result) => result.items),
+  datasetSummary: (id: string, signal?: AbortSignal) =>
+    request<import('./types').DatasetSummary>(`/collections/${encodeURIComponent(id)}/summary`, { signal }),
   collectionsPage: (query: Record<string, string | number | undefined>, signal?: AbortSignal) => workspacePage<import('./types').CollectionPage>('collections', query, signal),
   collectorsPage: (query: Record<string, string | number | undefined>, signal?: AbortSignal) => workspacePage<CollectorPage>('collectors', query, signal),
   runsPage: (query: Record<string, string | number | undefined>, signal?: AbortSignal) => workspacePage<RunPage>('runs', query, signal),

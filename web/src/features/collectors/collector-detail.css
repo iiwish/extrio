@@ -49,7 +49,7 @@
 .collector-workbench .source-rule-workspace { margin-bottom: 16px; }
 .collector-workbench .source-evidence-actions { display: flex; justify-content: flex-end; padding-top: 8px; }
 .collector-workbench .source-evidence-actions button { font-size: 12px; height: 32px; background: transparent; }
-.collector-workbench .source-rule-workspace .rule-workspace-card { margin: 0; padding: 12px 14px; }
+.collector-workbench .source-rule-workspace .rule-workspace-card { min-height: 0; gap: 8px; margin: 0; padding: 12px 14px; }
 .collector-workbench .collector-overview,
 .collector-workbench .validation-workspace { gap: 10px; }
 .collector-workbench .overview-facts { padding: 4px; }
@@ -66,3 +66,16 @@
   .collector-workbench .source-settings-grid .collection-policy-heading { grid-template-columns: minmax(0, 1fr) auto; }
   .collector-workbench .source-settings-grid .policy-icon { display: none; }
 }
+
+.source-lifecycle, .source-lifecycle ol { display: flex; align-items: center; gap: 12px; }
+.source-lifecycle { justify-content: space-between; min-height: 48px; border-block: 1px solid var(--border); }
+.source-lifecycle ol { color: var(--muted-foreground); font-size: 12px; }
+.source-lifecycle li + li::before { content: '→'; margin-right: 12px; color: var(--muted-foreground); }
+.source-lifecycle [aria-current] { font-weight: 600; color: var(--primary); }
+.source-lifecycle > button { height: 32px; font-size: 13px; }
+.collector-workbench .source-copy-feedback:empty { display: none; }
+.collector-workbench .source-advanced[open] { padding-bottom: 14px; }
+.source-advanced code { overflow-wrap: anywhere; }
+.source-advanced summary { cursor: pointer; }
+.collector-workbench .definition-card .configuration-facts > div:only-child { grid-column: 1 / -1; }
+.collector-workbench .source-rule-workspace .configuration-actions { margin-top: 8px; padding-top: 0; }

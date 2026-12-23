@@ -8,7 +8,6 @@ import type { CandidateField, CandidateRuleEditInput, CollectionPolicyInput, Col
 import { useAuth } from '@/features/auth/auth-gate'
 import { CollectionMigration } from '@/features/collections/collection-migration'
 import { EvidenceRail } from '@/components/evidence-rail'
-import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -41,7 +40,7 @@ function CollectorWorkspace() {
   const readOnly = user.role !== 'engineer' && user.role !== 'administrator'
   const publishLockReason = user.role === 'reviewer' || user.role === 'administrator' ? null : t('common:roles.publishLocked')
   const query = useQuery({ queryKey: ['collector', collectorId], queryFn: () => api.collector(collectorId) })
-  const [section, setSection] = useWorkspaceSection(['overview','rule','config'], defaultCollectorTab(query.data?.status ?? 'draft'))
+  const [section, setSection] = useWorkspaceSection(['overview','rule','config'], defaultCollectorTab(query.data?.status ?? 'draft'), 'tab')
   const latestRunQuery = useQuery({
     queryKey: ['run', query.data?.latestRunId],
     queryFn: () => api.runDetail(query.data!.latestRunId!),
@@ -265,6 +264,8 @@ function CollectorWorkspace() {
   const displayedOperation = activeOperation ?? previousOperationQuery.data
   const latestAiRun = aiRunsQuery.data
   const persistedRunPending = collector.status === 'published' && Boolean(collector.activeOperationId)
+  const exploring = explore.isPending || repair.isPending || collector.status === 'exploring'
+  const stage = exploring ? 1 : collector.status === 'ready_review' && candidate ? 2 : collector.status === 'published' ? 3 : 0
   const runPending = run.isPending || persistedRunPending
   const hasPendingDecision = candidate?.fields.some((field) => (reviewDecisions[field.key] ?? 'pending') === 'pending') ?? true
   const pendingDecisionCount = candidate?.fields.filter((field) => (reviewDecisions[field.key] ?? 'pending') === 'pending').length ?? 0
@@ -302,29 +303,32 @@ function CollectorWorkspace() {
         <header className="object-header">
           <div className="object-title">
             <span className="source-icon large"><Globe2 /></span>
-            <div><div className="title-line"><h1>{collectorDisplayName(collector.name)}</h1><StatusBadge status={collector.status} /></div><p className="object-subtitle"><Link className="collection-context-link" to={workspaceLink(`/collections/${encodeURIComponent(collector.collectionId)}`)}><Layers3 />{collector.collectionName}</Link><span className="collector-phase">{t('header.currentPhase')}<strong>{t(collectorPhaseLabel(collector.status, explore.isPending || repair.isPending, runPending))}</strong></span></p></div>
+            <div><div className="title-line"><h1>{collectorDisplayName(collector.name)}</h1></div><p className="object-subtitle"><Link className="collection-context-link" to={workspaceLink(`/collections/${encodeURIComponent(collector.collectionId)}`)}><Layers3 />{collector.collectionName}</Link></p></div>
           </div>
           <div className="object-actions">
             {archived && <ArchivedBadge />}
-            {!archived && <>
-            {collector.status === 'draft' && <RegenerateRuleDialog disabled={readOnly || explore.isPending} pending={explore.isPending} hasCandidate={false} prominent onRegenerate={startExploration} />}
-            {collector.status === 'exploring' && <Button size="lg" disabled><LoaderCircle className="animate-spin" />{t('header.exploringInProgress')}</Button>}
-            {collector.status === 'ready_review' && candidate && (
-              <PublishDialog
-                candidate={candidate}
-                decisions={reviewDecisions}
-                pending={publish.isPending}
-                disabled={hasPendingDecision}
-                lockReason={publishLockReason}
-                onPublish={() => publish.mutate()}
-              />
-            )}
-            {collector.status === 'published' && <Button size="lg" onClick={startRun} disabled={readOnly || runPending || explore.isPending}>{runPending ? <><LoaderCircle className="animate-spin" />{t('header.runningNow')}</> : <><Play />{t('header.runNow')}</>}</Button>}
-            </>}
             {displayedOperation && <ExecutionLogDialog key={`${collectorId}:${displayedOperation.id}`} operation={displayedOperation} defaultOpen={Boolean(activeOperation)} queueStalled={queueStalled} singleStage={isSingleStageSource(collector.sourceUrl)} error={repairErrorMessage ?? explore.error?.message ?? run.error?.message ?? operationError?.message} />}
             <CollectorManagement collector={collector} />
           </div>
         </header>
+        {!archived && <div className="source-lifecycle">
+          <ol aria-label={t('header.lifecycle')}>
+            {[0, 1, 2, 3].map(index => <li key={index} aria-current={index === stage ? 'step' : undefined}>{index + 1}. {t('header.steps.' + index)}</li>)}
+          </ol>
+            {stage === 0 && <RegenerateRuleDialog disabled={readOnly || Boolean(collector.activeOperationId)} pending={explore.isPending} hasCandidate={false} prominent onRegenerate={startExploration} />}
+            {stage === 1 && <Button size="lg" disabled><LoaderCircle className="animate-spin" />{t('header.exploringInProgress')}</Button>}
+            {stage === 2 && candidate && (
+              section !== 'rule' ? <Button onClick={() => setSection('rule')}><ClipboardCheck />{t('header.ruleReviewTab')}</Button> : <PublishDialog
+                candidate={candidate}
+                decisions={reviewDecisions}
+                pending={publish.isPending}
+                disabled={hasPendingDecision || Boolean(collector.activeOperationId) || editCandidate.isPending}
+                lockReason={publishLockReason}
+                onPublish={() => publish.mutate()}
+              />
+            )}
+            {stage === 3 && <Button size="lg" onClick={startRun} disabled={readOnly || runPending || explore.isPending}>{runPending ? <><LoaderCircle className="animate-spin" />{t('header.runningNow')}</> : <><Play />{t('header.runNow')}</>}</Button>}
+        </div>}
 
         {archived && <Alert><AlertDescription>{t('collectors:management.archivedNotice')}</AlertDescription></Alert>}
         {collector.pendingCollectionVersion && <div className="g2-source-migration"><span>{t('common:g2.current')}: <code>{collector.collectionVersion}</code></span><CollectionMigration source={collector} canReview={!archived && !publishLockReason} busy={archived || explore.isPending || repair.isPending || runPending} /></div>}
@@ -336,7 +340,7 @@ function CollectorWorkspace() {
             <TabsList variant="line" aria-label={t('header.viewsAria')}>
               <TabsTrigger value="config"><Settings2 />{t('header.configTab')}</TabsTrigger>
               <TabsTrigger value="overview"><LayoutDashboard />{t('header.resultsTab')}</TabsTrigger>
-              {candidate && <TabsTrigger value="rule"><ClipboardCheck />{collector.status === 'ready_review' ? t('header.ruleReviewTab') : t('header.ruleTab')}{pendingDecisionCount > 0 && <span className="tab-count">{pendingDecisionCount}</span>}</TabsTrigger>}
+              {candidate && <TabsTrigger value="rule"><ClipboardCheck />{collector.status === 'ready_review' ? t('header.ruleReviewTab') : t('header.ruleTab')}{collector.status === 'ready_review' && pendingDecisionCount > 0 && <span className="tab-count">{pendingDecisionCount}</span>}</TabsTrigger>}
             </TabsList>
           </div>
 
@@ -362,7 +366,8 @@ function CollectorWorkspace() {
               definitionPending={updateDefinition.isPending}
               onSaveDefinition={(input, key) => updateDefinition.mutateAsync({ input, key })}
               onRegenerate={startExploration}
-            />
+              onSaveRule={input => editCandidate.mutateAsync(input)}
+            >
             <div className="source-settings-grid">
             <SchedulePanel
               key={`${collector.schedule.id}:${collector.schedule.revision}`}
@@ -379,6 +384,7 @@ function CollectorWorkspace() {
               onSave={(input) => savePolicy.mutate(input)}
             />
             </div>
+            </CollectorConfiguration>
             <details className="source-output-details">
               <summary><Webhook size={16} />{t('config.outputDetails')}<ChevronDown size={16} /></summary>
               <WebhookPushPanel collectorId={collector.id} />
@@ -436,15 +442,8 @@ function CollectorWorkspace() {
 
 export function defaultCollectorTab(status: CollectorDetail['status']) {
   if (status === 'ready_review') return 'rule'
+  if (status === 'published') return 'overview'
   return 'config'
-}
-
-function collectorPhaseLabel(status: CollectorDetail['status'], exploring: boolean, running: boolean) {
-  if (exploring || status === 'exploring') return 'common:stage.explore'
-  if (running) return 'common:stage.run'
-  if (status === 'ready_review') return 'common:stage.review'
-  if (status === 'published') return 'common:status.published'
-  return 'common:stage.design'
 }
 
 function CollectorSkeleton() { return <div className="page-frame"><Skeleton className="h-6 w-24" /><Skeleton className="h-20 w-full" /><Skeleton className="h-14 w-full" /><Skeleton className="h-80 w-full" /></div> }

@@ -46,9 +46,11 @@
     "missingCollector": "采集来源不存在"
   },
   "header": {
+    "steps": ["配置来源", "AI 探索", "审核发布", "定时运行"],
+    "lifecycle": "采集流程",
     "currentPhase": "当前阶段：",
     "exploringNow": "正在探索",
-    "generateCandidates": "生成候选规则",
+    "generateCandidates": "开始 AI 探索",
     "exploringInProgress": "探索进行中",
     "runningNow": "正在运行",
     "runNow": "立即运行",
@@ -236,6 +238,10 @@
     "detailUrlSamples": "发现的详情 URL 样本"
   },
   "config": {
+    "advanced": "高级配置（网络、限流与请求）",
+    "technical": "技术信息",
+    "limits": "限流",
+    "filters": "筛选",
     "entryAria": "采集入口配置",
     "entryTitle": "采集入口 URL",
     "copyUrl": "复制采集入口 URL",
@@ -334,6 +340,9 @@
     }
   },
   "schedule": {
+    "everyMinutes": "每 {{n}} 分钟",
+    "everyHours": "每 {{n}} 小时",
+    "other": "自定义计划",
     "panelAria": "定时运行计划",
     "title": "定时运行",
     "description": "控制采集来源何时自动执行；已有运行尚未结束时跳过本次，不并发重复采集。",

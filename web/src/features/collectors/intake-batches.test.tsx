@@ -21,13 +21,12 @@ it('lists, opens and retries failed sources with an idempotent POST', async () =
   vi.stubGlobal('fetch',fetch)
   const user = userEvent.setup()
   render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><IntakeBatches /></MemoryRouter></QueryClientProvider>)
-  await user.click(screen.getByRole('button',{name:'批量探索'}))
   await user.click(await screen.findByText(/Example/))
   expect(await screen.findByText('Timeout')).toBeInTheDocument()
-  expect(screen.getByRole('link')).toHaveAttribute('href','/collectors/s?section=rule')
-  await user.click(screen.getByRole('button',{name:'重跑失败项'}))
-  await screen.findByText('待审核')
-  expect(screen.queryByText('重跑失败项')).toBeNull()
+  expect(screen.queryByRole('link')).toBeNull()
+  await user.click(screen.getByRole('button',{name:'重试'}))
+  expect(await screen.findByRole('link')).toHaveAttribute('href','/collectors/s?section=rule')
+  expect(screen.queryByText('重试')).toBeNull()
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining(['/api/v1/intake-batches?page=1&limit=20','/api/v1/intake-batches/b']))
   expect(fetch).toHaveBeenCalledWith('/api/v1/intake-batches/b/retry-failed',expect.objectContaining({method:'POST',headers:expect.objectContaining({'Idempotency-Key':expect.stringMatching(/^.{16,128}$/)})}))
 })
@@ -37,4 +36,17 @@ it('localizes proxy errors in both languages', () => {
     expect(en.network[key]).toMatch(/proxy/i)
     expect(zh.network[key]).toContain('代理')
   }
+})
+
+it('only offers review for ready sources and scopes retries to the failed set', async () => {
+  const statuses = ['created', 'exploring', 'ready_for_review', 'failed', 'failed', 'duplicate', 'invalid']
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    id: 'b', name: 'Import', counts: { total: 7, failed: 2, exploring: 1, readyForReview: 1 },
+    items: statuses.map((status, index) => ({ id: String(index), collectorId: 'source-' + index, sourceUrl: 'https://example.org/' + index, status })),
+  })))
+  render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/collectors?batch=b']}><IntakeBatches /></MemoryRouter></QueryClientProvider>)
+  expect(await screen.findByRole('link', { name: '去审核' })).toHaveAttribute('href', expect.stringContaining('/collectors/source-2?section=rule'))
+  expect(screen.getAllByRole('link')).toHaveLength(1)
+  expect(screen.getByText('探索中')).toBeVisible()
+  expect(screen.getByRole('button', { name: '重试全部失败项' })).toBeVisible()
 })

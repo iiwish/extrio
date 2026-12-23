@@ -302,6 +302,9 @@
     "lineageChainAria": "Lineage chain"
   },
   "collections": {
+    "records": "Valid records",
+    "fieldCount": "Unified fields",
+    "contract": "Unified field contract",
     "alignmentPending_one": "{{count}} source has not applied the latest field requirements",
     "alignmentPending_other": "{{count}} sources have not applied the latest field requirements",
     "alignmentDetail": "Field requirements are published as v{{version}}. These sources still use their existing rules and are not updated automatically.",

@@ -39,7 +39,11 @@ export function scheduleLabel(cron: string, t: TFunction<'collectorDetail'>) {
   if (preset === 'daily') return t('schedule.dailyAt', { time })
   if (preset === 'weekdays') return t('schedule.weekdaysAt', { time })
   if (preset === 'weekly') return t('schedule.weekdayAt', { weekday: t(`schedule.weekday.${weekday}`), time })
-  return t('schedule.customCron', { cron })
+  const minutes = /^\*\/(\d+) \* \* \* \*$/.exec(cron)
+  const hours = /^0 \*\/(\d+) \* \* \*$/.exec(cron)
+  if (minutes && 60 % Number(minutes[1]) === 0) return t('schedule.everyMinutes', { n: minutes[1] })
+  if (hours && 24 % Number(hours[1]) === 0) return t('schedule.everyHours', { n: hours[1] })
+  return t('schedule.other')
 }
 
 export function FrequencyFields({ draft, setDraft }: { draft: ScheduleDraft; setDraft: Dispatch<SetStateAction<ScheduleDraft>> }) {

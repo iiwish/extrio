@@ -58,6 +58,8 @@
     "conflict": "These sources changed or became unavailable and were skipped. Reopen and review before retrying."
   },
   "batch": {
+    "view": "Exploration batches",
+    "retryAll": "Retry all failed sources",
     "title": "Intake batches",
     "auto": "Explore in the background after import",
     "total": "Total",
@@ -179,6 +181,8 @@
     "aria": "Source list",
     "empty": "No sources match the current filters.",
     "columns": {
+      "schedule": "Schedule",
+      "delivery": "Delivery issues",
       "collector": "Source",
       "requirement": "Requirement",
       "status": "Status",

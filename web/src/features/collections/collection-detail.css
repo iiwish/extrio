@@ -76,3 +76,14 @@
   .requirement-overview { grid-template-columns: minmax(0, 1fr) 220px; gap: 14px; }
   .collection-detail-page .collection-detail-actions { gap: 6px; }
 }
+
+.requirement-section-heading, .requirement-section-heading button, .requirement-section-heading h2 button {
+  display: flex; align-items: center; gap: 8px;
+}
+.requirement-section-heading { justify-content: space-between; min-height: 42px; margin-top: 10px; font-size: 14px; font-weight: 600; }
+.requirement-section-heading button { cursor: pointer; }
+.requirement-sections .collections-table-scroll { max-height: 238px; overflow: auto; }
+.requirement-sections .collection-sources-table th { position: sticky; top: 0; background: var(--background); z-index: 1; }
+.collection-detail-page .requirement-sections .collection-sources-table :is(td,th) { padding-block: 7px; }
+.collection-detail-page .requirement-overview { padding-block: 10px; }
+.collection-detail-page .requirement-overview-facts dd { font-size: 14px; line-height: 20px; }

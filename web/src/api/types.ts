@@ -7,6 +7,7 @@ export type ProposalList = Schemas['ProposalList']
 export type Overview = Schemas['Overview']
 export type OverviewBucket = Schemas['OverviewBucket']
 
+export type DatasetSummary = Schemas['DatasetSummary']
 export type Collection = Schemas['Collection']
 export type CollectionInput = Schemas['CollectionInput']
 export type CollectionField = Schemas['CollectionField']

@@ -46,9 +46,11 @@
     "missingCollector": "Source not found"
   },
   "header": {
+    "steps": ["Configure", "AI exploration", "Review & publish", "Scheduled runs"],
+    "lifecycle": "Source lifecycle",
     "currentPhase": "Current phase: ",
     "exploringNow": "Exploring",
-    "generateCandidates": "Generate candidate rules",
+    "generateCandidates": "Start AI exploration",
     "exploringInProgress": "Exploration in progress",
     "runningNow": "Running",
     "runNow": "Run now",
@@ -236,6 +238,10 @@
     "detailUrlSamples": "Discovered detail URL samples"
   },
   "config": {
+    "advanced": "Advanced settings (network, limits and requests)",
+    "technical": "Technical details",
+    "limits": "Rate limits",
+    "filters": "Filters",
     "entryAria": "Collection entry configuration",
     "entryTitle": "Collection entry URL",
     "copyUrl": "Copy collection entry URL",
@@ -334,6 +340,9 @@
     }
   },
   "schedule": {
+    "everyMinutes": "Every {{n}} minutes",
+    "everyHours": "Every {{n}} hours",
+    "other": "Custom schedule",
     "panelAria": "Scheduled run plan",
     "title": "Scheduled runs",
     "description": "Controls when the source runs automatically; if a previous run is still in progress, this round is skipped and never collected concurrently.",

@@ -3,17 +3,15 @@ import { Archive, ArchiveRestore, Braces, Check, ChevronDown, ChevronRight, File
 import { Link, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useWorkspaceLink } from '@/lib/workspace-navigation'
 import { useTranslation } from 'react-i18next'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, ApiRequestError } from '@/api/client'
 import type { CollectionDetail, CollectionUpdateInput } from '@/api/types'
 import { useAuth } from '@/features/auth/auth-gate'
-import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CollectionForm } from './collection-form'
 import { CollectionFields } from './collection-fields'
 import { CollectionMigration } from './collection-migration'
@@ -46,11 +44,14 @@ function CollectionContent({ requirement, reload, readError }: { requirement: Co
   const [confirmName, setConfirmName] = useState('')
   const [params, setParams] = useSearchParams()
   const workspaceLink = useWorkspaceLink()
-  const section = params.get('section') === 'sources' ? 'sources' : 'fields'
+  const section = params.get('section') === 'fields' ? 'fields' : 'sources'
   const alignment = collectionAlignment(requirement)
+  useEffect(() => {
+    if (params.has('section')) document.getElementById('collection-' + section + '-title')?.scrollIntoView?.({ block: 'nearest' })
+  }, [params, section])
   function selectSection(value: string) {
     const next = new URLSearchParams(params)
-    if (value === 'fields') next.delete('section'); else next.set('section', value)
+    next.set('section', value)
     setParams(next)
   }
   const [goalExpanded, setGoalExpanded] = useState(false)
@@ -87,13 +88,12 @@ function CollectionContent({ requirement, reload, readError }: { requirement: Co
   return <div className="page-frame collection-detail-page">
     <header className="collection-detail-header">
       <div className="requirement-heading">
-        <div className="requirement-title-row"><h1>{requirement.name}</h1><span className={`requirement-lifecycle ${archived ? 'is-archived' : ''}`}>{archived ? <Archive size={13} /> : <Check size={13} />}{t(archived ? 'collections.archived' : 'collections.active')}</span></div>
+        <div className="requirement-title-row"><h1>{requirement.name}</h1>{archived && <span className="requirement-lifecycle is-archived"><Archive size={13} />{t('collections.archived')}</span>}</div>
         <div className="requirement-header-meta"><span>{t('fields.updatedAt')} <time dateTime={requirement.updatedAt}>{new Date(requirement.updatedAt).toLocaleString(i18n.resolvedLanguage)}</time></span></div>
       </div>
       {canEdit && <div className="collection-detail-actions">
         {archived ? <Button variant="outline" disabled={pending} onClick={() => { reset(); update.mutate({ revision: requirement.revision, status: 'active' }) }}><ArchiveRestore />{t('collections.restore')}</Button>
           : <><Button ref={editTrigger} variant="outline" size="sm" disabled={pending || fieldEditing} onClick={() => { reset(); setNotice(''); setEditing(requirement) }}><Pencil />{t('collections.edit')}</Button>
-            <Button ref={sourceTrigger} size="sm" disabled={pending || fieldEditing} onClick={() => setAddingSource(true)}><Plus />{t('collections.addSource')}</Button>
             <Button variant="ghost" size="icon-sm" title={t('collections.archive')} aria-label={t('collections.archive')} disabled={pending || fieldEditing} onClick={() => { reset(); setConfirmation({ type: 'archive', revision: requirement.revision }) }}><Archive /></Button></>}
         {requirement.sourceCount === 0 && !requirement.latestVersionNumber && <Button variant="ghost" size="icon-sm" title={t('collections.delete')} aria-label={t('collections.delete')} disabled={pending || fieldEditing} onClick={() => { reset(); setConfirmation({ type: 'delete', revision: requirement.revision }) }}><Trash2 /></Button>}
       </div>}
@@ -105,7 +105,7 @@ function CollectionContent({ requirement, reload, readError }: { requirement: Co
         <div><dt>{t('collections.versionActive')}</dt><dd title={requirement.activeVersion?.outputContractDigest}>{requirement.activeVersion ? `v${requirement.activeVersion.versionNumber}` : <span>{t('collections.versionDraftOnly')}</span>}</dd></div>
       </dl>
     </div>
-    {requirement.activeVersion && alignment.total > 0 && <section className={`requirement-alignment-summary ${alignment.outdated || alignment.unknown ? 'needs-attention' : ''}`} aria-label={t('collections.versionAlignment')}>
+    {requirement.activeVersion && (alignment.outdated > 0 || alignment.unknown > 0) && <section className={`requirement-alignment-summary ${alignment.outdated || alignment.unknown ? 'needs-attention' : ''}`} aria-label={t('collections.versionAlignment')}>
       <div><strong>{t(alignment.outdated ? 'collections.alignmentPending' : alignment.unknown ? 'collections.alignmentUnknown' : 'collections.alignmentCount', { version: requirement.activeVersion.versionNumber, count: alignment.outdated || alignment.unknown || alignment.aligned, total: alignment.total })}</strong>{alignment.outdated > 0 && <span>{t('collections.alignmentDetail', { version: requirement.activeVersion.versionNumber })}</span>}{alignment.outdated > 0 && alignment.unknown > 0 && <span>{t('collections.alignmentUnknown', { count: alignment.unknown })}</span>}</div>
       <Button variant="outline" size="sm" onClick={() => { selectSection('sources'); requestAnimationFrame(() => sourcesTabRef.current?.focus()) }}>{t('collections.inspectAlignment')}<ChevronRight /></Button>
     </section>}
@@ -113,29 +113,32 @@ function CollectionContent({ requirement, reload, readError }: { requirement: Co
     {notice && <p role="status" className="requirement-save-success"><Check size={14} />{t(notice)}</p>}
     {readError && <Alert variant="destructive"><AlertDescription>{readError.message}<Button variant="outline" size="sm" onClick={reload}><RefreshCw />{t('action.retry')}</Button></AlertDescription></Alert>}
     {!editing && !confirmation && errorNotice}
-    <Tabs ref={tabsRef} value={section} onValueChange={selectSection} className="requirement-detail-tabs">
-      <TabsList variant="line" aria-label={t('fields.detailSections')}><TabsTrigger value="fields"><Braces size={15} />{t('fields.unified')}{fieldEditing && <span className="requirement-unsaved">{t('fields.unsaved')}</span>}</TabsTrigger><TabsTrigger ref={sourcesTabRef} value="sources"><Layers3 size={15} />{t('collections.linkedSources')} · {requirement.sourceCount}</TabsTrigger></TabsList>
-      <TabsContent value="fields" forceMount><CollectionFields requirement={requirement} canEdit={canEdit && !archived} canPublish={!archived && ['administrator', 'reviewer'].includes(user.role)} onEditingChange={setFieldEditing} onSavingChange={setFieldSaving} />{requirement.sourceCount === 0 && <p className="requirement-no-sources">{t('collections.noSources')}</p>}</TabsContent>
-      <TabsContent value="sources">
+    <div ref={tabsRef} className="requirement-sections">
     <section aria-labelledby="collection-sources-title">
-      <h2 id="collection-sources-title" className="sr-only">{t('collections.linkedSources')}</h2>
-      {requirement.sources.length === 0 ? <div className="collections-empty"><Layers3 /><h2>{t('collections.noSources')}</h2></div>
+      <div className="requirement-section-heading">
+        <h2 id="collection-sources-title"><button ref={sourcesTabRef} aria-current={section === 'sources' ? 'location' : undefined} onClick={() => selectSection('sources')}><Layers3 size={15} />{t('collections.linkedSources')} · {requirement.sourceCount}</button></h2>
+        {canEdit && !archived && <Button ref={sourceTrigger} size="sm" disabled={pending || fieldEditing} onClick={() => setAddingSource(true)}><Plus />{t('collections.addSource')}</Button>}
+      </div>
+      {requirement.sources.length === 0 ? <p className="requirement-no-sources">{t('collections.noSources')}</p>
         : <div className="collections-table-scroll"><table className="collection-sources-table">
           <colgroup><col className="requirement-source-name-col" /><col className="requirement-source-status-col" /><col className="requirement-source-alignment-col" /><col className="requirement-source-fields-col" /><col className="requirement-source-actions-col" /></colgroup>
           <thead><tr><th scope="col">{t('nav.collectors')}</th><th scope="col">{t('collections.sourceStatus')}</th><th scope="col">{t('collections.versionAlignment')}</th><th scope="col">{t('fields.executionFields')}</th><th scope="col"><span className="sr-only">{t('collectors:management.edit')}</span></th></tr></thead>
           <tbody>{requirement.sources.map((source) => { const contract = requirement.sourceContracts?.find((item) => item.sourceId === source.id); const alignmentState = sourceAlignment(contract, requirement.activeVersion?.versionNumber); return <tr key={source.id}>
-            <td><Link to={workspaceLink(`/collectors/${encodeURIComponent(source.id)}`)}><Layers3 size={16} /><strong>{source.name}</strong><ChevronRight size={14} /></Link><span className="collection-source-url">{source.sourceUrl}</span></td>
-            <td>{source.lifecycle === 'archived' ? <ArchivedBadge /> : <StatusBadge status={source.status} />}</td>
-            <td>{alignmentState === 'unknown' ? <span className="requirement-lifecycle is-archived">{t(requirement.activeVersion ? 'fields.unknownCount' : 'collections.versionDraftOnly')}</span> : alignmentState === 'aligned' ? <span className="requirement-lifecycle"><Check size={12} />v{contract!.targetVersionNumber} ({t('collections.aligned')})</span> : <span className="requirement-lifecycle is-archived" title={`Source: ${contract!.sourceVersion || 'unbound'}`}>{contract!.sourceVersionNumber ? `v${contract!.sourceVersionNumber}` : t('collections.unboundVersion')} → v{contract!.targetVersionNumber} ({t('collections.outdated')})</span>}<CollectionMigration source={source} targetVersionId={requirement.activeVersionId} canReview={!archived && ['administrator', 'reviewer'].includes(user.role)} /></td>
+            <td><Link to={workspaceLink(`/collectors/${encodeURIComponent(source.id)}`)}><Layers3 size={16} /><strong>{source.name}</strong><ChevronRight size={14} /></Link><span className="collection-source-url" title={source.sourceUrl}>{source.sourceHost}</span></td>
+            <td>{source.lifecycle === 'archived' ? <ArchivedBadge /> : <span className={source.status === 'ready_review' ? 'text-warning' : 'text-muted-foreground'}>{t('status.' + source.status)}</span>}</td>
+            <td>{alignmentState === 'unknown' ? <span className="requirement-lifecycle is-archived">{t(requirement.activeVersion ? 'fields.unknownCount' : 'collections.versionDraftOnly')}</span> : alignmentState === 'aligned' ? <span className="text-muted-foreground">v{contract!.targetVersionNumber} ({t('collections.aligned')})</span> : <span className="requirement-lifecycle is-archived" title={`Source: ${contract!.sourceVersion || 'unbound'}`}>{contract!.sourceVersionNumber ? `v${contract!.sourceVersionNumber}` : t('collections.unboundVersion')} → v{contract!.targetVersionNumber} ({t('collections.outdated')})</span>}<CollectionMigration source={source} targetVersionId={requirement.activeVersionId} canReview={!archived && ['administrator', 'reviewer'].includes(user.role)} /></td>
             <td>{!contract || contract.state === 'unavailable' ? <span className="requirement-field-diff">{t('fields.unknownCount')}</span> : contract.fields.length}</td>
             <td><CollectorManagement collector={source} /></td>
           </tr> })}</tbody>
         </table></div>}
     </section>
-      </TabsContent>
-    </Tabs>
+    <h2 id="collection-fields-title" className="requirement-section-heading">
+      <button aria-current={section === 'fields' ? 'location' : undefined} onClick={() => selectSection('fields')}><Braces size={15} />{t('collections.contract')}{fieldEditing && <span className="requirement-unsaved">{t('fields.unsaved')}</span>}</button>
+    </h2>
+    <CollectionFields requirement={requirement} canEdit={canEdit && !archived} canPublish={!archived && ['administrator', 'reviewer'].includes(user.role)} onEditingChange={setFieldEditing} onSavingChange={setFieldSaving} />
+    </div>
     <Dialog open={blocker.state === 'blocked'} onOpenChange={open => { if (!open && !fieldSaving && blocker.state === 'blocked') blocker.reset() }}>
-      <DialogContent onCloseAutoFocus={event => { event.preventDefault(); tabsRef.current?.querySelector<HTMLButtonElement>('[role="tab"][data-state="active"]')?.focus() }}><DialogHeader><DialogTitle>{t('fields.leaveTitle')}</DialogTitle><DialogDescription>{t('fields.leaveNotice')}</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" disabled={fieldSaving} onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('fields.keepEditing')}</Button><Button variant="destructive" disabled={fieldSaving} onClick={() => blocker.state === 'blocked' && blocker.proceed()}>{t('fields.discardLeave')}</Button></DialogFooter></DialogContent>
+      <DialogContent onCloseAutoFocus={event => { event.preventDefault(); tabsRef.current?.querySelector<HTMLButtonElement>('[aria-current="location"]')?.focus() }}><DialogHeader><DialogTitle>{t('fields.leaveTitle')}</DialogTitle><DialogDescription>{t('fields.leaveNotice')}</DialogDescription></DialogHeader><DialogFooter><Button variant="outline" disabled={fieldSaving} onClick={() => blocker.state === 'blocked' && blocker.reset()}>{t('fields.keepEditing')}</Button><Button variant="destructive" disabled={fieldSaving} onClick={() => blocker.state === 'blocked' && blocker.proceed()}>{t('fields.discardLeave')}</Button></DialogFooter></DialogContent>
     </Dialog>
     {addingSource && <CollectionSourceDialog requirement={requirement} onClose={() => setAddingSource(false)} onRestoreFocus={() => sourceTrigger.current?.focus()} onCreated={() => { const next = new URLSearchParams(params); next.set('section', 'sources'); setParams(next, { replace: true }) }} />}
     <Dialog open={Boolean(editing)} onOpenChange={(open) => { if (!open && !pending) setEditing(null) }}>

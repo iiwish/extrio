@@ -82,7 +82,6 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
   const showRequests = stages && (stages.list.filterVariants?.length || [stages.list.request, stages.detail?.request].some(
     request => request && (request.method === 'POST' || request.queryParams || request.headers || 'pagination' in request),
   ))
-  const ruleState = !candidate ? t('config.ruleState.none') : collector.status === 'published' ? t('config.ruleState.active') : t('config.ruleState.candidate')
   const pagination = candidate?.pagination.type === 'next_link'
     ? t('config.pagination.nextLink', { maxPages: candidate.pagination.maxPages })
     : candidate?.pagination.type === 'page'
@@ -92,11 +91,12 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
         <div className="configuration-heading">
           <span className="configuration-icon blue"><Braces /></span>
           <div><h2>{t('config.rule.workspaceTitle')}</h2></div>
-          <Badge variant={collector.status === 'published' ? 'default' : 'outline'}>{ruleState}</Badge>
+          {candidate && <span className="text-xs text-muted-foreground">
+            {candidate.mode === 'single' ? t('config.rule.modeSingle') : t('config.rule.modeListDetail')} · {t('config.rule.fieldsCount', { total: candidate.fields.length })}
+          </span>}
         </div>
         {candidate ? <>
-          <div className="rule-version-row"><span><small>{t('config.rule.statusLabel')}</small><strong>{collector.status === 'published' ? t('overview.facts.publishedFrozen') : t('config.rule.awaitingReview')}</strong></span><span><small>{t('config.rule.modeLabel')}</small><strong>{candidate.mode === 'single' ? t('config.rule.modeSingle') : t('config.rule.modeListDetail')}</strong></span><span><small>{t('config.rule.fieldsLabel')}</small><strong>{t('config.rule.fieldsCount', { total: candidate.fields.length })}</strong></span></div>
-          <dl className="rule-facts"><div><dt>{t('config.rule.listSelector')}</dt><dd><code>{candidate.listSelector}</code></dd></div><div><dt>{t('config.rule.pagination')}</dt><dd>{pagination}</dd></div></dl>
+          <details><summary className="cursor-pointer text-xs text-muted-foreground">{t('config.technical')}</summary><dl className="rule-facts"><div><dt>{t('config.rule.listSelector')}</dt><dd><code>{candidate.listSelector}</code></dd></div><div><dt>{t('config.rule.pagination')}</dt><dd>{pagination}</dd></div></dl>
           {showRequests && <details className="min-w-0 text-sm">
             <summary className="cursor-pointer">{t('request.list')} · {stages.list.request.method ?? 'GET'}
               {stages.detail && <> · {t('request.detail')} · {stages.detail.request.method ?? 'GET'}</>}
@@ -106,6 +106,7 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
               listRequest: stages.list.request, detailRequest: stages.detail?.request, filterVariants: stages.list.filterVariants,
             }, null, 2)}</pre>
           </details>}
+          </details>
         </> : <div className="rule-empty"><WandSparkles /><div><strong>{t('config.rule.emptyTitle')}</strong><p>{t('config.rule.emptyDescription')}</p></div></div>}
         {collector.status === 'draft' && collector.activeRuleVersion && <p className="rule-rebuild-warning">{t('config.rule.rebuildWarning')}</p>}
         <div className="configuration-actions">
@@ -280,7 +281,7 @@ function RuleFieldEditor({ field, onChange }: { field: RuleFieldDraft; onChange:
   </div>
 }
 
-function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate: CandidateRule; disabled: boolean; pending: boolean; onSave: (input: CandidateRuleEditInput) => Promise<CollectorDetail> }) {
+export function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate: CandidateRule; disabled: boolean; pending: boolean; onSave: (input: CandidateRuleEditInput) => Promise<CollectorDetail> }) {
   const { t } = useTranslation('collectorDetail')
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<RuleEditorDraft>(() => ruleEditorDraft(candidate, t))
@@ -327,7 +328,7 @@ function RuleEditorDialog({ candidate, disabled, pending, onSave }: { candidate:
   }
 
   return <Dialog open={open} onOpenChange={setDialogOpen}>
-    <DialogTrigger asChild><Button disabled={disabled}><Pencil />{t('config.editor.editRule')}</Button></DialogTrigger>
+    <DialogTrigger asChild><Button variant="outline" disabled={disabled}><Pencil />{t('config.editor.editRule')}</Button></DialogTrigger>
     <DialogContent className="rule-editor-dialog">
       <DialogHeader className="rule-editor-header">
         <div><DialogTitle>{t('config.editor.editRule')}</DialogTitle><DialogDescription>{t('config.editor.dialogDescription')}</DialogDescription></div>

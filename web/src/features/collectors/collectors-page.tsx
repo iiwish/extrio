@@ -4,28 +4,20 @@ import { IntakeBatches } from './intake-batches'
 import { useRef, useState } from 'react'
 import { Popover } from 'radix-ui'
 import {
-  Activity,
-  AlertTriangle,
   ArrowRight,
   Check,
-  CheckCircle2,
   ChevronDown,
-  CircleAlert,
-  FileCheck2,
   Globe2,
-  Plus,
   Search,
   RefreshCw,
   X,
 } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import type { TFunction } from 'i18next'
 import { api } from '@/api/client'
 import type { CollectorDetail, Run } from '@/api/types'
 import { useAuth } from '@/features/auth/auth-gate'
-import { StatusBadge } from '@/components/status-badge'
-import { collectorDisplayName, sourceLocationLabel } from './collector-presentation'
+import { collectorDisplayName } from './collector-presentation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -38,24 +30,6 @@ import { activeRunStatuses, attentionRunStatuses, collectorAttention } from './c
 
 type CollectorFilter = 'all' | 'attention' | 'published'
 
-function actionFor(collector: CollectorDetail, latestRun: Run | undefined, t: TFunction<'collectors'>) {
-  if (collector.lifecycle === 'archived') return { label: t('management.archived'), detail: t('management.restoreDescription'), tone: 'warning' as const, icon: Globe2 }
-  if (collector.activeOperationId && collector.status === 'exploring') return { label: t('list.nextStep.explorationProgress'), detail: t('list.nextStep.explorationProgressDetail'), tone: 'primary' as const, icon: Activity }
-  if (collector.activeOperationId || (latestRun && activeRunStatuses.has(latestRun.status))) return { label: t('list.nextStep.runProgress'), detail: t('list.nextStep.runProgressDetail'), tone: 'primary' as const, icon: Activity }
-  const attention = collectorAttention(collector, latestRun)
-  if (attention?.reason === 'migration') return { label: t('home:attention.migration'), detail: t('home:attention.migrationDetail'), tone: 'warning' as const, icon: FileCheck2 }
-  if (attention?.reason === 'generateRule') return { label: t('list.nextStep.startExploration'), detail: t('list.nextStep.startExplorationDetail'), tone: 'warning' as const, icon: Globe2 }
-  if (attention?.reason === 'reviewRule') return { label: t('list.nextStep.finishReview'), detail: t('list.nextStep.finishReviewDetail'), tone: 'warning' as const, icon: FileCheck2 }
-  if (attention?.reason === 'exploreProgress') return { label: t('list.nextStep.explorationProgress'), detail: t('list.nextStep.explorationProgressDetail'), tone: 'primary' as const, icon: Activity }
-  if (attention?.reason === 'checkPublish') return { label: t('list.nextStep.checkPublish'), detail: t('list.nextStep.checkPublishDetail'), tone: 'danger' as const, icon: AlertTriangle }
-  if (attention?.reason === 'inspectRun') return { label: t('list.nextStep.handleLatestRun'), detail: t('common:state.unavailable'), tone: 'warning' as const, icon: CircleAlert }
-  if (!latestRun) return { label: t('list.nextStep.firstRun'), detail: t('list.nextStep.firstRunDetail'), tone: 'primary' as const, icon: Activity }
-  if (attention) {
-    return { label: t('list.nextStep.handleLatestRun'), detail: t('list.run.acceptedRejected', { accepted: latestRun.acceptedCount, rejected: latestRun.rejectedCount }), tone: 'danger' as const, icon: CircleAlert }
-  }
-  return { label: t('list.nextStep.runHealthy'), detail: t('list.nextStep.runHealthyDetail', { accepted: latestRun.acceptedCount, reason: stopReasonLabel(latestRun.paginationStopReason, t) }), tone: 'success' as const, icon: CheckCircle2 }
-}
-
 export function CollectorsPage() {
   const { t } = useTranslation('collectors')
   const { user } = useAuth()
@@ -67,7 +41,8 @@ export function CollectorsPage() {
   const filter: CollectorFilter = requestedView === 'attention' || requestedView === 'published' ? requestedView : 'all'
   const search = searchParams.get('q') ?? ''
   const collectionFilter = searchParams.get('collection') ?? 'all'
-  const list = useListQuery({ enabled: !governance, queryKey: ['collectors', 'list', lifecycle, filter, search, collectionFilter],
+  const batches = canCreateCollector && (requestedView === 'batches' || searchParams.has('batch'))
+  const list = useListQuery({ enabled: !governance && !batches, queryKey: ['collectors', 'list', lifecycle, filter, search, collectionFilter],
     queryFn: (page, signal) => api.collectorsPage({ ...page, lifecycle, view: filter, q: search.trim() || undefined, collectionId: collectionFilter === 'all' ? undefined : collectionFilter }, signal) })
   const { query } = list
   const collectors = query.data?.items ?? []
@@ -90,12 +65,16 @@ export function CollectorsPage() {
     updateParams({ view: next === 'all' ? null : next })
   }
 
+  if (batches) return <ListWorkspace className="page-frame" label={t('batch.view')} showSummary={false}
+    toolbar={<SourceTabs active="batches" />} resetKey={searchParams.get('batch') ?? ''}><IntakeBatches /></ListWorkspace>
   if (governance) return <Governance key={requestedView} clusters={requestedView === 'clusters'} />
   return (
     <ListWorkspace className="page-frame entity-page collectors-page" label={t('list.aria')}
       count={query.data?.total} loading={query.isLoading} refreshing={query.isFetching} failed={query.isError} showSummary={false} resetKey={list.resetKey} pagination={list.pagination}
       notices={<QueryError error={query.error} onRetry={refresh} retrying={query.isFetching} />}
-      toolbar={<>{canCreateCollector && <SourceTabs active="sources" />}<div role="group" className="filter-card collector-toolbar" aria-label={t('list.toolbarAria')}>
+      toolbar={<div role="group" aria-label={t('list.toolbarAria')}>
+        {canCreateCollector && <SourceTabs active="sources" createPath={createCollectorPath} />}
+        <div className="filter-card collector-toolbar">
         <div className="segmented" role="group" aria-label={t('list.filterGroupAria')}>
           <Button aria-pressed={filter === 'all'} variant={filter === 'all' ? 'secondary' : 'ghost'} size="sm" onClick={() => setFilter('all')}>{t('list.filterAll')} <span>{count('all')}</span></Button>
           <Button aria-pressed={filter === 'attention'} variant={filter === 'attention' ? 'secondary' : 'ghost'} size="sm" onClick={() => setFilter('attention')}>{t('list.filterAttention')} <span>{count('attention')}</span></Button>
@@ -106,14 +85,12 @@ export function CollectorsPage() {
           <div className="toolbar-search source-list-search"><Search size={16} /><Input aria-label={t('list.search')} placeholder={t('list.search')} value={search} onChange={event => updateParams({q:event.target.value})} />{search && <Button variant="ghost" size="icon-sm" aria-label={t('common:action.clearSearch')} title={t('common:action.clearSearch')} onClick={() => updateParams({q:null})}><X /></Button>}</div>
           <CollectionCombobox value={collectionFilter} collections={collections} onValueChange={(value) => updateParams({ collection: value === 'all' ? null : value })} />
           <Button size="icon-sm" variant="outline" aria-label={t('common:action.refresh')} title={t('common:action.refresh')} disabled={query.isFetching} onClick={refresh}><RefreshCw /></Button>
-          {canCreateCollector && <IntakeBatches />}
-          {canCreateCollector && <Button asChild size="sm"><Link to={createCollectorPath}><Plus />{t('list.create')}</Link></Button>}
         </div>
-      </div></>}>
+      </div></div>}>
       <h1 className="sr-only">{t('common:nav.collectors')}</h1>
       <div className="object-list collector-object-list">
         <div className="object-list-head collector-list-grid" aria-hidden="true">
-          <span>{t('list.columns.collector')}</span><span>{t('list.columns.requirement')}</span><span>{t('list.columns.status')}</span><span>{t('list.columns.latestRun')}</span><span>{t('list.columns.nextStep')}</span><span />
+          <span>{t('list.columns.collector')}</span><span>{t('list.columns.requirement')}</span><span>{t('list.columns.schedule')}</span><span>{t('list.columns.latestRun')}</span><span>{t('list.columns.delivery')}</span><span />
         </div>
         {query.isLoading && Array.from({ length: 5 }, (_, index) => <Skeleton className="collector-list-skeleton" key={index} />)}
         {!query.isLoading && filtered.map((collector) => <CollectorRow collector={collector} latestRun={latestRunFor(collector)} key={collector.id} />)}
@@ -160,7 +137,7 @@ function CollectionCombobox({ value, collections, onValueChange }: {
         <div className="collection-combobox-search"><Search /><Input ref={inputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('list.requirement.searchPlaceholder')} aria-label={t('list.requirement.searchAria')} /></div>
         <div className="collection-combobox-options" role="listbox" aria-label={t('list.requirement.listAria')}>
           {filteredOptions.map((option) => <button type="button" role="option" aria-selected={option.id === value} className="collection-combobox-option" onClick={() => selectCollection(option.id)} key={option.id}>
-            <span><strong>{option.name}</strong>{option.version && <small>{option.version}</small>}</span>
+            <span><strong>{option.name}</strong></span>
             {option.id === value && <Check />}
           </button>)}
           {filteredOptions.length === 0 && <p className="collection-combobox-empty">{t('list.requirement.empty')}</p>}
@@ -173,35 +150,27 @@ function CollectionCombobox({ value, collections, onValueChange }: {
 function CollectorRow({ collector, latestRun }: { collector: CollectorDetail; latestRun?: Run }) {
   const { t } = useTranslation('collectors')
   const workspaceLink = useWorkspaceLink()
-  const action = actionFor(collector, latestRun, t)
-  const ActionIcon = action.icon
+  const attention = collectorAttention(collector, latestRun)
+  const inProgress = latestRun && activeRunStatuses.has(latestRun.status)
+  const problem = latestRun && !inProgress && (attentionRunStatuses.has(latestRun.status) || latestRun.rejectedCount > 0)
+  const notice = collector.pendingCollectionVersion ? t('home:attention.migration')
+    : collector.status !== 'published' ? t('common:status.' + collector.status)
+    : attention?.reason === 'checkPublish' ? t('list.nextStep.checkPublish') : null
   return <div className="collector-row-shell"><Link className="object-row collector-list-grid collector-list-row" to={workspaceLink(`/collectors/${collector.id}`)}>
-    <span className="object-primary"><span className="source-icon"><Globe2 /></span><span><strong>{collectorDisplayName(collector.name)}</strong><small>{sourceLocationLabel(collector.sourceUrl, collector.sourceHost)}</small>{collector.scheduleSummary && <ScheduleFacts summary={collector.scheduleSummary} />}</span></span>
-    <span className="collector-list-collection"><strong>{collector.collectionName}</strong><small>{collector.collectionVersion}</small>
-      {collector.deliverySummary && <small className={collector.deliverySummary.failures ? 'text-destructive' : ''}>{t(collector.deliverySummary.failures ? 'home:attention.deliveryFailed' : 'home:attention.deliveryEnabled', { ...collector.deliverySummary })}</small>}</span>
-    <span className="collector-list-fact" title={collector.activeRuleVersion ?? t('list.rule.notPublished')}>{collector.lifecycle === 'archived' ? <ArchivedBadge /> : <StatusBadge status={collector.status} />}<small>{collector.collectionPolicy ? t('list.rule.policyVersion', { version: collector.collectionPolicy.version }) : t('list.rule.noPolicy')}</small></span>
-    <span className={`collector-list-fact ${latestRun && (attentionRunStatuses.has(latestRun.status) || latestRun.rejectedCount > 0) ? 'danger' : ''}`}><strong>{latestRun ? <><StatusBadge status={latestRun.status} /> · {latestRun.duration}</> : collector.latestRunId ? t('common:state.unavailable') : t('list.run.none')}</strong><small>{latestRun ? t('list.run.acceptedRejected', { accepted: latestRun.acceptedCount, rejected: latestRun.rejectedCount }) : collector.latestRunId ? '—' : t('list.run.awaitingFirst')}</small></span>
-    <span className={`collector-action-cell ${action.tone}`}><ActionIcon /><span><strong>{action.label}</strong><small>{action.detail}</small></span></span>
+    <span className="object-primary"><span className="source-icon"><Globe2 /></span><span>
+      <strong>{collectorDisplayName(collector.name)}</strong>
+      <small title={collector.sourceUrl}>{collector.sourceHost}{collector.egressPolicy && collector.egressPolicy.mode !== 'direct' && <> · {t('settings:network.' + collector.egressPolicy.mode)}</>}</small>
+    </span></span>
+    <span className="collector-list-collection"><strong title={collector.collectionName}>{collector.collectionName}</strong>
+      {collector.lifecycle === 'archived' ? <ArchivedBadge /> : notice && <small className={collector.status === 'ready_review' || collector.pendingCollectionVersion ? 'needs-review' : ''}>{notice}</small>}
+    </span>
+    <span className="collector-list-fact"><ScheduleFacts summary={collector.scheduleSummary ?? collector.schedule} /></span>
+    <span className={`collector-list-fact ${problem ? 'danger' : ''}`}>
+      <strong>{latestRun ? t('common:status.' + latestRun.status) : collector.latestRunId ? t('common:state.unavailable') : t('list.run.none')}</strong>
+      <small>{inProgress ? t('list.nextStep.runProgress') : latestRun ? t('list.run.acceptedRejected', { accepted: latestRun.acceptedCount, rejected: latestRun.rejectedCount })
+        : collector.latestRunId ? t('list.nextStep.handleLatestRun') : attention?.reason === 'firstRun' ? t('list.nextStep.firstRun') : null}</small>
+    </span>
+    <span className={collector.deliverySummary?.failures ? 'text-destructive' : 'text-muted-foreground'}>{collector.deliverySummary?.failures ? t('home:attention.deliveryFailed', { ...collector.deliverySummary }) : '—'}</span>
     <ArrowRight className="row-arrow" />
   </Link><CollectorManagement collector={collector} /></div>
-}
-
-function stopReasonLabel(reason: Run['paginationStopReason'], t: TFunction<'collectors'>) {
-  return {
-    coverage_date_unknown: t('runs:coverage.dateUnknown'),
-    coverage_order_unverified: t('runs:coverage.orderUnverified'),
-    source_window_truncated: t('runs:coverage.sourceTruncated'),
-    source_rate_limited: t('runs:coverage.rateLimited'),
-    source_structure_mismatch: t('runs:coverage.structureMismatch'),
-    not_applicable: t('list.stopReason.notApplicable'),
-    empty_page: t('list.stopReason.emptyPage'),
-    next_link_exhausted: t('list.stopReason.nextLinkExhausted'),
-    max_pages: t('list.stopReason.maxPages'),
-    max_items: t('list.stopReason.maxItems'),
-    budget_exhausted: t('list.stopReason.budgetExhausted'),
-    cross_host_blocked: t('list.stopReason.crossHostBlocked'),
-    time_window_reached: t('list.stopReason.timeWindowReached'),
-    checkpoint_reached: t('list.stopReason.checkpointReached'),
-    detail_fetch_incomplete: t('list.stopReason.detailFetchIncomplete'),
-  }[reason]
 }
