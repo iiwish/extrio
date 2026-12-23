@@ -25,6 +25,7 @@ const tools = [
   ['SQL', 'analytics:query', 'query_analytics_sql'],
   ['monitor', 'read:all', 'list_collectors · get_collector · get_run · get_run_evidence · list_ai_runs · list_deliveries · get_data_freshness · get_operational_diagnostics'],
   ['status', 'read:all / proposals:create', 'list_proposals · get_proposal'],
+  ['retry', 'runs:trigger', 'reprocess_rejected'],
   ['propose', 'proposals:create', 'create_proposal'],
 ] as const
 

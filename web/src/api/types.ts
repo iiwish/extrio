@@ -75,6 +75,7 @@ export type GatherSpec = Omit<Schemas['gather-spec.schema'], '$defs' | 'collect'
 export type CandidateRule = Omit<Schemas['CandidateRule'], 'gatherSpec'> & { gatherSpec: GatherSpec }
 export type ItemLineage = Schemas['ItemLineage']
 export type HarvestItem = Schemas['HarvestResult']
+export type ItemObservation = HarvestItem['observationHistory'][number]
 export type Run = Schemas['Run']
 export type RecoveryBatch = Schemas['RecoveryBatch']
 export type AiRun = Schemas['AiRun']

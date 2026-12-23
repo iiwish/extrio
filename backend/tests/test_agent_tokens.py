@@ -495,6 +495,11 @@ def test_resource_boundaries_including_moved_sources(admin, tmp_path):
     key = admin.post(base + "proposals", headers=a, json=proposal).json()["id"]
     assert move(admin, source, dest).status_code == 200
     seed_items(store, sid, "current", [output_item("new", sid, "current", "2026-09-02 10:00", "key")])
+    for token, item_id in ((a, "old"), (b, "new")):
+        detail = admin.get(base + "items/" + item_id + "?includeLineage=true", headers=token).json()
+        assert [row["itemId"] for row in detail["observationHistory"]] == [item_id]
+        denied = admin.post(base + "items/old/retry", headers={**token, "Idempotency-Key": "retry-moved-source"})
+        assert denied.status_code == 403
     sink = store.create_sink(sid, cipher=app.credential_cipher, url="https://example.com/hook")
     deliveries = [store.enqueue_delivery(collector_id=sid, sink_id=sink["id"], item_event_id=event)["id"]
                   for event in ("old", "run:current")]

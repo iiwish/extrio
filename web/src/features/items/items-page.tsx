@@ -7,6 +7,7 @@ import { ApiRequestError, api, exportItemsDownload, type ItemSummary, type Items
 import type { ExportFormat, HarvestItem } from '@/api/types'
 import { filteredPage } from '@/lib/filtered-page'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { RetryItem } from './retry-item'
 import { QueryError } from '@/components/query-error'
 import './item-preview.css'
 import { ListWorkspace } from '@/components/list-workspace'
@@ -187,6 +188,7 @@ function ItemPreview({ id }: { id: string }) {
           <section className="item-diagnosis">
             <strong>{reason || t('detail.qualityGateRejected')}</strong>
             <p>{reason === 'pdf_image_requires_review' ? t('detail.pdf') : t('detail.explanation')}</p>
+            <RetryItem key={item.id} item={item} />
             {item.listTitle !== item.title && <p>{t('detail.listTitle')} · {item.listTitle}</p>}
             {item.collectorDeleted ? t('collectors:management.deleted') :
               <Link to={link(`/collectors/${item.collectorId}?section=rule`)}>{t('detail.repair')} →</Link>}

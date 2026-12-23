@@ -31,6 +31,7 @@ it('opens the public landing route without auth and switches languages and stage
 it('links to MCP setup and copies the displayed config and localized prompt', async () => {
   const user = userEvent.setup()
   render(<RouterProvider router={createMemoryRouter(router.routes, { initialEntries: ['/landing'] })} />)
+  expect(await screen.findByText('reprocess_rejected')).toBeInTheDocument()
   expect(await screen.findByRole('link', { name: 'MCP 接入' })).toHaveAttribute('href', '#mcp')
   expect(screen.getByText(/get_data_freshness · get_operational_diagnostics/).parentElement).toHaveTextContent('read:all')
   await user.click(screen.getByRole('button', { name: '复制配置' }))

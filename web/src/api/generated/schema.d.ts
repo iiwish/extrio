@@ -1271,6 +1271,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/items/{itemId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Re-fetch one rejected observation using the active signed rule. Does not advance coverage. */
+        post: operations["retryRejectedItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/operations/{operationId}": {
         parameters: {
             query?: never;
@@ -3377,11 +3394,18 @@ export interface components {
                 before: string;
                 after: string;
             }[];
+            /** @description Item detail includes the latest 50 observations for the frozen collection, collector and entity, newest first. */
             observationHistory: {
                 id: string;
                 runId: string;
                 observedAt: string;
                 outcome: components["schemas"]["ItemDecision"];
+                itemId?: string;
+                decision?: components["schemas"]["ItemDecision"];
+                rejectionReason?: string | null;
+                /** @enum {string|null} */
+                changeType?: "new" | "updated" | "unchanged" | null;
+                revision?: number | null;
             }[];
             lineage: components["schemas"]["ItemLineage"];
         } & (unknown & unknown);
@@ -7134,6 +7158,32 @@ export interface operations {
             };
             path: {
                 collectorId: components["parameters"]["CollectorId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reprocessing accepted for asynchronous execution. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Operation"];
+                };
+            };
+            default: components["responses"]["PlatformError"];
+        };
+    };
+    retryRejectedItem: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Stable UUID or equivalent token for one logical mutation. Retries reuse the same value. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                itemId: components["parameters"]["ItemId"];
             };
             cookie?: never;
         };

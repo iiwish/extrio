@@ -88,6 +88,23 @@ describe('ItemPage information architecture', () => {
     expect(document.querySelector('.item-raw-content')).toHaveTextContent(content)
     expect(document.querySelector('article img')).toBeNull()
   })
+  it('queues a single rejected item and links both outcomes to their records and runs', async () => {
+    const rejected = { ...item, decision: 'rejected', rejectionReason: 'Missing body', observationHistory: [
+      { id: 'a', itemId: 'newer', runId: 'run2', decision: 'accepted', outcome: 'accepted', observedAt: '12/23', revision: 1 },
+      { id: 'b', itemId: item.id, runId: 'run1', decision: 'rejected', outcome: 'rejected', observedAt: '12/22', rejectionReason: 'Missing body' },
+    ] }
+    const fetch = vi.fn(async (path: string) => Response.json(path.endsWith('/retry') ? { resourceId: 'newrun' } : rejected))
+    vi.stubGlobal('fetch', fetch)
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: '重抓此条' }))
+    expect(await screen.findByRole('link', { name: /查看新运行/ })).toHaveAttribute('href', expect.stringContaining('/runs/newrun'))
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining(`/items/${item.id}/retry`), expect.objectContaining({ method: 'POST' }))
+    await userEvent.click(screen.getByRole('tab', { name: /版本与观察/ }))
+    expect(screen.getByText('Missing body')).toBeVisible()
+    expect(screen.getAllByRole('link', { name: '查看记录' })[0]).toHaveAttribute('href', expect.stringContaining('/items/newer'))
+    expect(screen.getAllByRole('link', { name: /查看对应运行/ })[1]).toHaveAttribute('href', expect.stringContaining('/runs/run1'))
+  })
+
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(item), { headers: { 'Content-Type': 'application/json' } })))
   })

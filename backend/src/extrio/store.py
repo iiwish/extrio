@@ -2439,7 +2439,7 @@ class Store:
             return count, [self._decode(row) for row in rows]
 
     def get_item(
-        self, item_id: str, view: str = "observations", *,
+        self, item_id: str, view: str = "observations", *, entity_history: bool = False,
         fields: str | list[str] | None = None,
         compact: bool = False,
         include_raw: bool | None = None,
@@ -2459,9 +2459,30 @@ class Store:
             item = self._decode(connection.execute(
                 f"SELECT data, collection_attribution, collector_deleted_at FROM {source} WHERE id=?", (*scope, item_id)
             ).fetchone())
-        if not item:
-            return None
-        return project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
+            if not item:
+                return None
+            result = project_item(item, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage)
+            if entity_history and "observationHistory" in result:
+                result["observationHistory"] = self._observation_history(connection, item_id)
+            return result
+
+    def _observation_history(self, connection, item_id: str) -> list[dict[str, Any]]:
+        field = self.dialect.json_extract_text
+        observation = ("i.data->'lineage'->>'observationId'" if self.dialect.name == "postgresql"
+                       else "json_extract(i.data, '$.lineage.observationId')")
+        rows = connection.execute(f"""
+            SELECT i.id, i.run_id, i.decision, i.observed_at, {observation} AS observation_id,
+                   {field('i.data', 'rejectionReason')} AS reason, {field('i.data', 'changeType')} AS change_type,
+                   {field('i.data', 'revision')} AS revision
+            FROM items anchor JOIN items i USING (collection_id, collector_id, entity_key)
+            WHERE anchor.id=? ORDER BY i.observed_at DESC, i.created_at DESC, i.id DESC LIMIT 50
+        """, (item_id,))
+        return [{
+            "id": row["observation_id"] or row["id"], "itemId": row["id"], "runId": row["run_id"],
+            "decision": row["decision"], "outcome": row["decision"], "observedAt": row["observed_at"],
+            "rejectionReason": row["reason"], "changeType": row["change_type"],
+            "revision": int(row["revision"]) if row["revision"] is not None else None,
+        } for row in rows]
 
     def _item_filter_clauses(
         self,

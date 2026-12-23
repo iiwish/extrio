@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.25.0
+  version: 1.26.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -1920,9 +1920,29 @@ paths:
   /collectors/{collectorId}/reprocess-rejected:
     post:
       operationId: reprocessCollectorRejected
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['runs:trigger']
       description: Explicit bounded re-fetch of current rejected entities using the active signed rule. Does not advance coverage.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Reprocessing accepted for asynchronous execution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        default:
+          $ref: '#/components/responses/PlatformError'
+  /items/{itemId}/retry:
+    post:
+      operationId: retryRejectedItem
+      security: [{sessionCookie: []}, {agentBearer: []}]
+      x-agent-scopes-any: ['runs:trigger']
+      description: Re-fetch one rejected observation using the active signed rule. Does not advance coverage.
+      parameters:
+        - $ref: '#/components/parameters/ItemId'
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '202':
@@ -6066,6 +6086,7 @@ components:
               after:
                 type: string
         observationHistory:
+          description: Item detail includes the latest 50 observations for the frozen collection, collector and entity, newest first.
           type: array
           items:
             type: object
@@ -6080,6 +6101,18 @@ components:
                 type: string
               outcome:
                 $ref: '#/components/schemas/ItemDecision'
+              itemId:
+                type: string
+              decision:
+                $ref: '#/components/schemas/ItemDecision'
+              rejectionReason:
+                type: [string, 'null']
+              changeType:
+                type: [string, 'null']
+                enum: [new, updated, unchanged, null]
+              revision:
+                type: [integer, 'null']
+                minimum: 1
         lineage:
           $ref: '#/components/schemas/ItemLineage'
       allOf:
@@ -6112,8 +6145,6 @@ components:
               rejectionReason:
                 type: string
                 minLength: 1
-              observationHistory:
-                maxItems: 0
               lineage:
                 properties:
                   observationId:

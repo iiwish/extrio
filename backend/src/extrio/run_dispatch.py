@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from extrio import access_profiles as profiles
@@ -138,6 +139,7 @@ class RunDispatcher:
         *,
         audit: dict | None = None,
         retry_rejected: bool = False,
+        retry_item: dict | None = None,
         recovery_batch_id: str | None = None,
         request_limit: int | None = None,
     ) -> dict[str, Any]:
@@ -173,18 +175,37 @@ class RunDispatcher:
             progress = None
         retry_records = None
         if retry_rejected:
-            _, rejected = store.rejected_entities(
-                collector_id,
-                connection,
-                limit=min(policy["maxItems"], collector["candidate"]["gatherSpec"]["collect"]["budget"]["maxItems"]),
-            )
+            if retry_item is not None:
+                if retry_item["decision"] != "rejected":
+                    raise RunStartError("ITEM_NOT_REJECTED", "仅拒收记录可以重抓")
+                rejected = [retry_item]
+            else:
+                _, rejected = store.rejected_entities(
+                    collector_id,
+                    connection,
+                    limit=min(policy["maxItems"], collector["candidate"]["gatherSpec"]["collect"]["budget"]["maxItems"]),
+                )
             if not rejected:
                 raise RunStartError("NO_REJECTED_ITEMS", "没有待重新处理的拒收项")
             retry_records = [
                 item["lineage"].get("listRecord")
-                or {"detailUrl": item["extractedData"].get("detailUrl") or item["sourceUrl"], "listTitle": item["listTitle"]}
+                or {
+                    "detailUrl": (item.get("extractedData") or {}).get("detailUrl") or item.get("sourceUrl"),
+                    "listTitle": item["listTitle"],
+                }
                 for item in rejected
             ]
+            if retry_item is not None:
+                for url in (retry_item.get("sourceUrl"), retry_records[0].get("detailUrl")):
+                    try:
+                        if not isinstance(url, str):
+                            raise ValueError
+                        parts = urlsplit(url)
+                        if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
+                                or parts.port == 0 or "\\" in url or any(c.isspace() or ord(c) < 32 for c in url)):
+                            raise ValueError
+                    except ValueError as exc:
+                        raise RunStartError("INVALID_SOURCE_URL", "拒收记录缺少有效的来源 URL", 422) from exc
         checkpoint = store.get_checkpoint(collector_id, connection)
         if observed and checkpoint and checkpoint.get("ruleDigest") != integrity["ruleDigest"]:
             checkpoint = None

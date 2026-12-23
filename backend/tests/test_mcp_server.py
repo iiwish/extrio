@@ -105,8 +105,7 @@ def seed_published_collector(store: Store) -> dict[str, Any]:
     return published
 
 
-def seed_run_with_items(store: Store, collector: dict[str, Any]) -> str:
-    run_id = "run_seed_0001"
+def seed_run_with_items(store: Store, collector: dict[str, Any], run_id: str = "run_seed_0001") -> str:
     items = [
         seed_item(run_id, collector["id"], observed_at="2026-08-31 09:00", entity_key="entity_b"),
         seed_item(run_id, collector["id"], observed_at="2026-08-31 08:00", entity_key="entity_a"),
@@ -179,7 +178,7 @@ async def test_governed_tool_catalog(store: Store) -> None:
             "get_collector",
             "query_items",
             "get_item",
-            "trigger_run",
+            "trigger_run", "reprocess_rejected",
             "create_collection",
             "get_run", "list_collections", "get_collection_schema", "dataset_summary", "get_run_evidence",
             "list_ai_runs", "list_deliveries", "query_analytics_sql", "create_collector", "update_collection_draft",
@@ -561,3 +560,40 @@ async def test_freshness_and_diagnostics_are_scoped_and_read_only(store):
         assert sum(item["failureCount"] for item in health["failureClusters"]) == 2
         for private in ("CANARY_SECRET", "/internal/path", "Cookie", hidden["id"], "outside.test"):
             assert private not in str([fresh, health])
+
+
+@pytest.mark.parametrize("target", ["item_id", "collector_id"])
+async def test_reprocess_rejected(store, target):
+    source = seed_published_collector(store)
+    run_id = seed_run_with_items(store, source)
+    args = {"item_id": f"item_{run_id}_entity_r", "collector_id": source["id"]}
+    audit = {"actorId": store.list_users()[0]["id"], "tenantId": "default", "requestId": "test_retry"}
+    for role, scope in (("viewer", "runs:trigger"), ("engineer", "data:read")):
+        token = issue(store, TokenRequest(name=role, role=role, scopes=[scope]), audit)
+        async with create_connected_server_and_client_session(server(token=token["token"])) as session:
+            assert "FORBIDDEN" in error_text(await call_tool(session, "reprocess_rejected", {target: args[target]}))
+    async with create_connected_server_and_client_session(server()) as session:
+        for invalid in ({}, args):
+            assert "exactly one" in error_text(await call_tool(session, "reprocess_rejected", invalid))
+        op = result_payload(await call_tool(session, "reprocess_rejected", {target: args[target]}))
+        run = store.get_run(op["runId"])
+        assert run["runPurpose"] == "retry_rejected" and run["operationId"] == op["operationId"]
+        assert run["actorType"] == "agent"
+
+
+async def test_retry_rejects_invalid_targets(store):
+    draft = store.create_collector("Draft", "Collect notices", "https://example.com/draft", "example.com")
+    source = seed_published_collector(store)
+    run_id = seed_run_with_items(store, source)
+    async with create_connected_server_and_client_session(server()) as session:
+        async def rejected(item_id, code):
+            assert code in error_text(await call_tool(session, "reprocess_rejected", {"item_id": item_id}))
+
+        await rejected("missing", "ITEM_NOT_FOUND")
+        await rejected(f"item_{run_id}_entity_a", "ITEM_NOT_REJECTED")
+        item = seed_item(run_id, source["id"], observed_at="2026-08-31 10:00", entity_key="bad", decision="rejected")
+        item["sourceUrl"] = "file:///bad"
+        store.save_items(run_id, [item])
+        await rejected(item["id"], "INVALID_SOURCE_URL")
+        run_id = seed_run_with_items(store, draft, "run_draft")
+        await rejected(f"item_{run_id}_entity_r", "RULE_NOT_PUBLISHED")

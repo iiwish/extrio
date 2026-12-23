@@ -58,7 +58,8 @@ def test_item_classification_distinguishes_new_updated_and_unchanged() -> None:
 
     changed = accepted_item(run_id="changed", title="Notice A revised")
     changed["collectorId"] = "collector_demo"
-    metrics = classify_items([changed], [previous], "collector_demo")
+    rejected = {**previous, "decision": "rejected", "title": "Invalid", "revision": None}
+    metrics = classify_items([changed], [rejected, previous], "collector_demo")
     assert metrics["updatedItems"] == 1
     assert changed["changeType"] == "updated"
     assert changed["revision"] == 2
@@ -362,6 +363,16 @@ async def test_worker_advances_checkpoint_only_after_successful_finalization(tmp
             assert second_run["items"][0]["changeType"] == "unchanged"
             assert second_run["items"][0]["revision"] == 1
             assert len(second_run["items"][0]["observationHistory"]) == 2
+            rejected = accepted_item(run_id="bad")
+            rejected.update(collectorId=collector["id"], decision="rejected", revision=None, changeType=None,
+                            rejectionReason="missing body", observationHistory=[])
+            app_module.store.save_items(second_run["id"], [*second_run["items"], rejected])
+            checkpoint = app_module.store.get_checkpoint(collector["id"])
+            retry = client.post(f"/api/v1/items/{rejected['id']}/retry", headers={"Idempotency-Key": "retry-default-mode"})
+            assert retry.status_code == 202
+            await worker.process(app_module.store.claim_job(60))
+            assert app_module.store.get_run(retry.json()["resourceId"])["checkpointAfter"] is None
+            assert app_module.store.get_checkpoint(collector["id"]) == checkpoint
             assert len(app_module.store.list_deliveries_for_collector(collector["id"])) == 1
     finally:
         app_module.store = original

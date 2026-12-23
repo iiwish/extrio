@@ -109,14 +109,41 @@ def reprocess_rejected(
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
+    return dispatch_retry(collector_id, request, response, idempotency_key)
+
+
+@router.post("/api/v1/items/{item_id}/retry", status_code=202)
+def retry_item(item_id: str, request: Request, response: Response, idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
+    if error := require_idempotency(request, idempotency_key):
+        return error
+    item = deps.services.store.get_item(item_id)
+    if not item:
+        return platform_error(request, "ITEM_NOT_FOUND", "Item 不存在", 404)
+    return dispatch_retry(item["collectorId"], request, response, idempotency_key, item)
+
+
+def dispatch_retry(collector_id, request, response, idempotency_key, item=None):
+    path = f"/items/{item['id']}/retry" if item else f"/collectors/{collector_id}/reprocess-rejected"
+    scope = principal_scope(request, f"POST:{path}")
+    body = {"itemId": item["id"]} if item else {"collectorId": collector_id}
     with deps.services.store.command(collector_id, source_work=True) as db:
-        scope, body = f"POST:/collectors/{collector_id}/reprocess-rejected", {"collectorId": collector_id}
+        if request.state.allowed_ids:
+            check_owner(request, (db.get_collector(collector_id) or {}).get("collectionId"))
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
         try:
-            operation = create_run_operation(collector_id, db.conn, retry_rejected=True)
+            operation = create_run_operation(
+                collector_id, db.conn, retry_rejected=True, retry_item=item, audit=request_audit(request)
+            )
         except RunStartError as exc:
             return platform_error(request, exc.code, str(exc), exc.status_code)
+        if item:
+            audit = request_audit(request)
+            deps.services.store._append_audit_event(
+                db.conn, tenant_id=audit["tenantId"], target_type="item", target_id=item["id"],
+                audit={**audit, "action": "item.retry", "details": {"runId": operation["resourceId"]}},
+                before_digest=None, after_digest=None,
+            )
         response.headers["Location"] = operation["statusUrl"]
         db.record(scope, idempotency_key, body, 202, operation)
         return operation

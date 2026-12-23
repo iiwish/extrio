@@ -449,6 +449,7 @@ export const api = {
   publish: (id: string, reviewDecisions: Record<string, FieldReviewDecision>) =>
     command<CollectorDetail>(`/collectors/${id}/publish`, { body: JSON.stringify({ reviewDecisions }) }),
   startRun: (id: string) => command<Operation>(`/collectors/${id}/runs`),
+  retryItem: (id: string) => command<Operation>(`/items/${encodeURIComponent(id)}/retry`),
   reprocessRejected: (id: string) => command<Operation>(`/collectors/${id}/reprocess-rejected`),
   runs: () => request<RunPage>('/runs?limit=200').then((result) => result.items),
   runDetail: (id: string) => request<Run>(`/runs/${id}`),

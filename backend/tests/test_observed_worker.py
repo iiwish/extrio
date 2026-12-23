@@ -78,7 +78,8 @@ async def test_quality_backlog_is_durable_before_coverage_and_explicit_retry_doe
             item.update(collectorId=source['id'], collectorName=source['name'])
             item['lineage']['listRecord'] = {'listTitle': 'Notice A', 'detailUrl': item['sourceUrl']}
             if run.get('runPurpose') != 'retry_rejected':
-                item.update(decision='rejected', revision=None, changeType=None, content='', observationHistory=[])
+                item.update(decision='rejected', rejectionReason='Missing body', revision=None,
+                            changeType=None, content='', observationHistory=[])
                 item['lineage']['observationId'] = None
             else:
                 assert run['retryRecords'] == [item['lineage']['listRecord']]
@@ -109,6 +110,25 @@ async def test_quality_backlog_is_durable_before_coverage_and_explicit_retry_doe
     assert store.get_run(first.json()['resourceId'])['items'][0]['decision'] == 'rejected'
     assert client.post(f"/api/v1/collectors/{source['id']}/reprocess-rejected",
                        headers={'Idempotency-Key': 'observed-retry-empty'}).status_code == 409
+
+    item_id = run["items"][0]["id"]
+    headers = {"Idempotency-Key": "retry-original-rejection"}
+    path = f"/api/v1/items/{item_id}"
+    single = client.post(path + "/retry", headers=headers)
+    assert single.status_code == 202, single.text
+    assert client.post(path + "/retry", headers=headers).json() == single.json()
+    await worker.process(store.claim_job(60))
+    events = [event for event in store.list_audit_events() if event["action"] == "item.retry"]
+    assert len(events) == 1 and events[0]["targetId"] == item_id
+    repeated = store.get_run(single.json()["resourceId"])
+    assert repeated["items"][0]["changeType"] == "unchanged"
+    assert repeated["checkpointAfter"] is None and store.get_checkpoint(source["id"]) == checkpoint
+    history = client.get(path).json()["observationHistory"]
+    assert [row["decision"] for row in history] == ["accepted", "accepted", "rejected"]
+    assert history[-1]["itemId"] == item_id and history[-1]["runId"] == run["id"]
+    assert history[-1]["rejectionReason"] == run["items"][0]["rejectionReason"]
+    assert history[0]["revision"] == 1 and history[0]["changeType"] == "unchanged"
+    assert "observationHistory" not in client.get(path + "?compact=true").json()
 
     old_run = copy.deepcopy(store.get_run(first.json()['resourceId']))
     old_item = copy.deepcopy(store.get_item(old_run['items'][0]['id']))

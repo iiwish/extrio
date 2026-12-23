@@ -69,6 +69,7 @@ describe('ItemsPage operational list', () => {
     expect(screen.getByRole('tab', { name: '拒收原因与质量诊断' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('link', { name: /去来源排查/ })).toHaveAttribute('href', expect.stringContaining('/collectors/' + second.collectorId))
     expect(screen.getByRole('link', { name: /数据详情/ })).toHaveAttribute('href', '/items/rejected?returnTo=%2Fitems%3Fq%3DPDF')
+    expect(screen.getByRole('button', { name: '重抓此条' })).toBeVisible()
     expect(list.scrollTop).toBe(130)
     expect(screen.getByRole('textbox')).toHaveValue('PDF')
     await user.click(screen.getByRole('tab', { name: '原文与字段' }))

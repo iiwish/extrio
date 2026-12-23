@@ -267,7 +267,7 @@ def get_item(
     if compact is None:
         compact = bool(request.state.auth_user.get("agentTokenId"))
     item = deps.services.store.get_item(
-        item_id, view, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage
+        item_id, view, entity_history=True, fields=fields, compact=compact, include_raw=include_raw, include_lineage=include_lineage
     )
     if not item:
         return platform_error(request, "ITEM_NOT_FOUND", "Item 或拒绝候选不存在", 404)

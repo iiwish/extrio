@@ -5,7 +5,7 @@ import { ArrowRight, Braces, CheckCircle2, ExternalLink, FileText, Fingerprint, 
 import { Link, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api } from '@/api/client'
-import type { HarvestItem } from '@/api/types'
+import type { HarvestItem, ItemObservation } from '@/api/types'
 import { StatusBadge } from '@/components/status-badge'
 import { collectorSourceLabel } from '@/features/collectors/collector-presentation'
 import { DeletedSourceBadge } from '@/features/collectors/collector-management'
@@ -16,6 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { DetailPanel } from '@/components/detail-panel'
 import '@/features/runs/run-detail.css'
 import './item-detail.css'
+import { RetryItem } from './retry-item'
 import { QueryError } from '@/components/query-error'
 import { useWorkspaceLink, useWorkspaceSection } from '@/lib/workspace-navigation'
 import { boundedPreview, publishedTimeLabel, readableContent } from '@/lib/content-presentation'
@@ -115,13 +116,16 @@ export function ItemPage() {
 
             <DetailPanel className="run-detail-section">
               <header><div><h2>{t('detail.observationTitle')}</h2><p>{t('detail.observationSubtitle')}</p></div></header>
-              {item.observationHistory.length > 0 ? <div className="observation-list item-observation-list">{item.observationHistory.map((observation, index) => <div key={observation.id}><span className="observation-marker">{index === item.observationHistory.length - 1 ? <CheckCircle2 /> : <History />}</span><div><strong>{observation.observedAt}</strong><StatusBadge status={observation.outcome} /><small><Link to={workspaceLink(`/runs/${observation.runId}`)}>{t('detail.viewObservationRun')} <ArrowRight /></Link></small></div></div>)}</div> : <div className="card-empty">{t('detail.observationEmpty')}</div>}
+              {item.observationHistory.length > 0 ? <div className="observation-list item-observation-list">
+                {item.observationHistory.map(observation =>
+                  <ObservationRow key={observation.itemId ?? observation.id} observation={observation} />)}
+              </div> : <div className="card-empty">{t('detail.observationEmpty')}</div>}
             </DetailPanel>
           </TabsContent>
 
           <TabsContent value="quality" className="run-tab-panel item-tab-panel">
             <DetailPanel className="run-detail-section">
-              <header><div><h2>{t('detail.qualityTitle')}</h2><p>{item.decision === 'accepted' ? t('detail.qualityAcceptedDetail') : t('detail.qualityRejectedDetail')}</p></div></header>
+              <header><div><h2>{t('detail.qualityTitle')}</h2><p>{item.decision === 'accepted' ? t('detail.qualityAcceptedDetail') : t('detail.qualityRejectedDetail')}</p></div><RetryItem key={item.id} item={item} /></header>
               {item.rejectionReason && <div className="rejection-banner item-quality-rejection"><strong>{t('detail.rejectionReason')}</strong><p>{item.rejectionReason}</p></div>}
               <div className="run-proof-grid item-quality-grid">
                 <article className={item.decision === 'accepted' ? 'verified' : 'warning'}><ShieldCheck /><span><strong>{item.decision === 'accepted' ? t('detail.qualityGatePassed') : t('detail.qualityGateRejected')}</strong><small>{item.decision === 'accepted' ? t('detail.qualityGatePassedDetail') : t('detail.qualityGateRejectedDetail')}</small></span></article>
@@ -185,6 +189,28 @@ function normalizeTitle(value: string) {
     .toLocaleLowerCase()
     .replace(/^(?:【[^】]{1,20}】|\[[^\]]{1,20}\]|\([^)]{1,20}\)|（[^）]{1,20}）)/u, '')
     .replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+function ObservationRow({ observation }: { observation: ItemObservation }) {
+  const { t } = useTranslation('items')
+  const link = useWorkspaceLink()
+  const decision = observation.decision ?? observation.outcome
+  return <div>
+    <span className="observation-marker">{decision === 'accepted' ? <CheckCircle2 /> : <History />}</span>
+    <div>
+      <strong>{observation.observedAt}</strong>
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge status={decision} />
+        {observation.rejectionReason && <span>{observation.rejectionReason}</span>}
+        {observation.revision && <span>{t('detail.revision', { count: observation.revision })}</span>}
+        {observation.changeType && <span>{changeTypeLabel(observation.changeType, t)}</span>}
+      </div>
+      <small className="flex flex-wrap justify-end gap-3">
+        {observation.itemId && <Link to={link(`/items/${observation.itemId}`)}>{t('detail.viewObservationItem')}</Link>}
+        <Link to={link(`/runs/${observation.runId}`)}>{t('detail.viewObservationRun')} <ArrowRight /></Link>
+      </small>
+    </div>
+  </div>
 }
 
 function changeTypeLabel(type: NonNullable<HarvestItem['changeType']>, t: TFunction) {

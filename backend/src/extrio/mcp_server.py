@@ -198,6 +198,17 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
                 "message": "Queued deterministic run. Poll get_run for progress."}
 
     @server.tool()
+    async def reprocess_rejected(collector_id: str | None = None, item_id: str | None = None) -> dict[str, Any]:
+        """Retry current rejected entities by collector_id or one rejected observation by item_id. Requires runs:trigger."""
+        if (collector_id is None) == (item_id is None):
+            raise ToolError("Specify exactly one of collector_id or item_id")
+        path = (f"/items/{segment(item_id)}/retry" if item_id is not None
+                else f"/collectors/{segment(collector_id)}/reprocess-rejected")
+        op = await api(path, method="POST")
+        return {"runId": op["resourceId"], "operationId": op["id"], **pick(op, "status statusUrl receipt"),
+                "message": "Reprocessing queued. Poll get_run for progress."}
+
+    @server.tool()
     async def create_collection(name: str, intent: str, entry_url: str | None = None) -> dict[str, Any]:
         """Create a requirement. Supplying an entry URL also registers a source and queues exploration for human review."""
         if entry_url is None:

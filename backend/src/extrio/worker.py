@@ -506,7 +506,7 @@ class Worker:
         if observed and rejected and (result.coverage_complete or result.coverage_progress or retry_rejected):
             final_status = 'partially_succeeded'
         coverage_commit = observed and not retry_rejected and result.coverage_complete
-        if coverage_commit or (not observed and final_status == "succeeded"
+        if coverage_commit or (not observed and not retry_rejected and final_status == "succeeded"
                                and result.pagination_stop_reason != "max_pages" and result.watermark_candidate):
             previous_watermark = (run.get("checkpointBefore") or {}).get("watermark")
             watermark = max(filter(None, [previous_watermark, result.watermark_candidate,

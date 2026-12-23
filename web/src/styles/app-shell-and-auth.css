@@ -291,7 +291,7 @@ html:has(.app-shell), body:has(.app-shell), #root:has(.app-shell), .app-shell {
   min-width: 0;
 }
 
-body:has([data-slot="dialog-overlay"]) :is(.app-main, .workspace-split > *) {
+body:has([data-slot="dialog-overlay"], [data-slot="sheet-overlay"]) :is(.app-main, .workspace-split > *) {
   overflow-y: hidden;
 }
 

@@ -24,7 +24,7 @@
 .item-workbench .item-lineage-links a { font-size: 13px; line-height: 20px; }
 .item-workbench .item-observation-list { padding: 0 20px 16px; }
 .item-workbench .item-observation-list > div { padding: 6px 0; border: 0; }
-.item-workbench .item-observation-list > div > div { grid-template-columns: minmax(140px, 1fr) minmax(80px, .5fr) minmax(160px, 1fr); }
+.item-workbench .item-observation-list > div > div { grid-template-columns: minmax(130px, .8fr) minmax(0, 2fr) minmax(120px, 1fr); overflow-wrap: anywhere; }
 .item-workbench .item-revision-diff { padding: 0 20px 16px; }
 .item-workbench .item-revision-diff > div { padding: 6px 0; }
 .item-workbench .item-revision-diff span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
