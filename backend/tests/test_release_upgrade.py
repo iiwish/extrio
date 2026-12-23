@@ -303,7 +303,7 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
     for key in ("rules", "attestations", "versions", "boundCollector", "deliveries", "user", "session"):
         assert after[key] == expected[key], key
     assert after["collector"]["activeRuleVersion"] == before["collector"]["activeRuleVersion"]
-    assert after["migrations"][-14:] == [
+    assert after["migrations"][-15:] == [
         "011_delivery_sink_version_identity", "012_auth_login_attempts", "013_runtime_backfills",
         "014_bounded_recovery",
         "015_agent_tokens",
@@ -316,6 +316,7 @@ def test_published_alpha_upgrade_and_full_backup_rollback(alpha_release, databas
         "022_intake_batches",
         "023_schedule_state",
         "024_ops_alerts",
+        "025_delivery_targets",
     ]
     upgraded = Store(source / "database.db", database_url=source_url)
     for original in before["rules"]:
@@ -370,10 +371,10 @@ def test_published_rc_upgrade_and_matching_rc_full_backup_rollback(rc_release, d
     assert after['migrations'] == [
         *before['migrations'], '014_bounded_recovery', '015_agent_tokens', '016_agent_proposals', '017_storage_sinks',
         '018_agent_token_governance', '019_access_profiles', '020_items_hot_columns_and_entity_current', '021_network_controls',
-        '022_intake_batches', '023_schedule_state', '024_ops_alerts'
+        '022_intake_batches', '023_schedule_state', '024_ops_alerts', '025_delivery_targets'
     ]
     assert after['migrationRecords'][:len(before['migrationRecords'])] == before['migrationRecords']
-    assert after['migrationRecords'][-1]['id'] == '024_ops_alerts'
+    assert after['migrationRecords'][-1]['id'] == '025_delivery_targets'
     assert {k: v for k, v in after.items() if k not in {'migrations', 'migrationRecords'}} == {
         k: v for k, v in with_schedule_state(before).items() if k not in {'migrations', 'migrationRecords'}}
     upgraded = Store(source / "database.db", database_url=source_url)

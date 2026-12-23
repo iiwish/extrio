@@ -343,14 +343,14 @@ def test_authorization_matrix_and_openapi_parity():
 
     groups = {
         ("administrator",): (
-            "profile.manage network.manage ops_alert.manage "
+            "profile.manage network.manage ops_alert.manage delivery_target.manage "
             "user.read user.manage token.read token.manage token.revoke settings.manage analytics.manage sink.operate sink.manage"
         ),
         ("administrator", "engineer", "reviewer"): "profile.read",
         ("administrator", "reviewer"): "collection.publish rule.publish proposal.approve proposal.reject",
         ("administrator", "engineer"): (
             "collection.create collection.edit collection.manage collector.create collector.manage network.read ops_alert.read ai.explore "
-            "run.trigger run.cancel run.recover webhook.manage proposal.create"
+            "run.trigger run.cancel run.recover webhook.manage proposal.create delivery_target.read sink.bind"
         ),
         ROLES: (
             "identity.read console.read auth.session auth.reauthenticate collection.read collection.detail collector.read run.read "
@@ -359,7 +359,7 @@ def test_authorization_matrix_and_openapi_parity():
     }
     roles = {action: group for group, names in groups.items() for action in names.split()}
     assert set(roles) == set(authz.POLICIES)
-    sensitive = {"profile.manage", "sink.manage", "user.manage", "token.manage"}
+    sensitive = {"delivery_target.manage", "sink.bind", "profile.manage", "sink.manage", "user.manage", "token.manage"}
     for role in ROLES:
         actor = {"role": role, "reauthenticatedAt": utc_now()}
         assert not authz.authorize(actor, "unregistered").allowed

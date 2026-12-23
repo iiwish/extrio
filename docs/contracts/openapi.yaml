@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Extrio Control Plane API
-  version: 1.26.0
+  version: 1.27.0
   description: Versioned browser-facing control-plane contract for Extrio, including the v0.3 output loop (item export, sinks, deliveries).
 x-contract-id: extrio.control-plane.v1
 servers:
@@ -2391,6 +2391,85 @@ paths:
           $ref: '#/components/responses/PlatformError'
         default:
           $ref: '#/components/responses/PlatformError'
+  /delivery-targets:
+    get:
+      operationId: listDeliveryTargets
+      summary: List reusable databases for administrator and engineer sessions.
+      responses:
+        '200':
+          description: Includes disabled targets. Passwords and connection strings are never returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/DeliveryTarget'}}
+        default: {$ref: '#/components/responses/PlatformError'}
+    post:
+      operationId: createDeliveryTarget
+      x-step-up: always
+      summary: Register an allowlisted database as an administrator with authentication within 15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeliveryTargetInput'}
+      responses:
+        '201':
+          description: Database registered.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeliveryTarget'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /delivery-targets/{targetId}:
+    parameters:
+      - {$ref: '#/components/parameters/DeliveryTargetId'}
+    patch:
+      operationId: updateDeliveryTarget
+      x-step-up: always
+      summary: Update a database as a recently authenticated administrator.
+      description: Changing host, port, databaseName, username or kind requires a replacement password or an explicit null or empty password.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DeliveryTargetUpdateInput'}
+      responses:
+        '200':
+          description: Updated database.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeliveryTarget'}
+        default: {$ref: '#/components/responses/PlatformError'}
+    delete:
+      operationId: deleteDeliveryTarget
+      x-step-up: always
+      summary: Delete an unused database configuration as a recently authenticated administrator.
+      responses:
+        '204': {description: Configuration removed.}
+        '409':
+          description: DELIVERY_TARGET_IN_USE includes details.referenceCount for all referencing sinks including disabled ones.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformError'}
+        default: {$ref: '#/components/responses/PlatformError'}
+  /delivery-targets/{targetId}/test:
+    post:
+      operationId: testDeliveryTarget
+      x-step-up: always
+      summary: Probe an enabled database with SELECT 1 as a recently authenticated administrator.
+      parameters:
+        - {$ref: '#/components/parameters/DeliveryTargetId'}
+      responses:
+        '200':
+          description: Probe completed. Check ok for success.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeliveryTargetTestResult'}
+        '409': {$ref: '#/components/responses/PlatformError'}
+        default: {$ref: '#/components/responses/PlatformError'}
   /collectors/{collectorId}/sinks:
     get:
       operationId: listSinks
@@ -2414,7 +2493,8 @@ paths:
     post:
       operationId: createSink
       x-step-up: external-storage
-      summary: Register a webhook or administrator-managed storage sink for the collector.
+      summary: Register a webhook, database binding or administrator-managed storage sink.
+      description: Administrator and engineer sessions may bind an enabled delivery target after step-up. Inline storage configuration requires an administrator after step-up.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2451,7 +2531,7 @@ paths:
       operationId: updateSink
       x-step-up: external-storage
       summary: Partially update a sink; every update bumps its version.
-      description: Omitted fields keep their stored values. A storage sink requires an administrator session. Disabling it with only enabled=false skips target validation.
+      description: Omitted fields keep their stored values. Engineers and administrators may update existing database bindings after step-up. Other storage changes require an administrator after step-up. Disabling it with only enabled=false skips target validation.
       parameters:
         - $ref: '#/components/parameters/CollectorId'
         - $ref: '#/components/parameters/SinkId'
@@ -2740,6 +2820,11 @@ components:
       schema:
         type: string
         minLength: 1
+    DeliveryTargetId:
+      name: targetId
+      in: path
+      required: true
+      schema: {type: string}
     SinkId:
       name: sinkId
       in: path
@@ -4604,6 +4689,9 @@ components:
         - EXPORT_TOO_LARGE
         - EXPORT_BUSY
         - EVIDENCE_BUNDLE_ERROR
+        - DELIVERY_TARGET_NOT_FOUND
+        - DELIVERY_TARGET_IN_USE
+        - DELIVERY_TARGET_CHANGED
         - SINK_NOT_FOUND
         - USER_NOT_FOUND
         - USERNAME_TAKEN
@@ -6652,6 +6740,60 @@ components:
         nextCursor:
           type: [string, 'null']
           description: Opaque continuation token for the next page in deterministic output-loop order; null on the last page.
+    DeliveryTargetUpdateInput:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {type: string, minLength: 1, maxLength: 120}
+        kind: {type: string, enum: [postgres, mysql]}
+        host: {type: string, maxLength: 253, pattern: '^[A-Za-z0-9.-]+$', description: Exact host and port must be allowlisted for this engine.}
+        port: {type: integer, minimum: 1, maximum: 65535, description: Defaults to 5432 for PostgreSQL or 3306 for MySQL on creation.}
+        databaseName: {type: string, pattern: '^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$'}
+        schemaName: {type: string, pattern: '^([A-Za-z_][A-Za-z0-9_]{0,62})?$', description: Defaults to public for PostgreSQL and empty for MySQL.}
+        username: {type: string, minLength: 1, maxLength: 128}
+        password:
+          type: [string, 'null']
+          writeOnly: true
+          maxLength: 4096
+          description: Omit to retain on update. Empty or null clears the credential and prevents connections until replaced.
+        sslMode: {type: string, enum: [require, prefer, disable], default: require}
+        enabled: {type: boolean, default: true}
+    DeliveryTargetInput:
+      allOf:
+        - {$ref: '#/components/schemas/DeliveryTargetUpdateInput'}
+        - type: object
+          required: [name, kind, host, databaseName, username]
+    DeliveryTarget:
+      type: object
+      additionalProperties: false
+      required: [id, name, kind, host, port, databaseName, schemaName, username, hasPassword, sslMode, enabled, lastTestedAt, lastTestOk, lastTestError, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        kind: {type: string, enum: [postgres, mysql]}
+        host: {type: string}
+        port: {type: integer}
+        databaseName: {type: string}
+        schemaName: {type: string}
+        username: {type: string}
+        hasPassword: {type: boolean}
+        sslMode: {type: string, enum: [require, prefer, disable]}
+        enabled: {type: boolean}
+        lastTestedAt: {type: [string, 'null'], format: date-time}
+        lastTestOk: {type: [boolean, 'null']}
+        lastTestError: {type: [string, 'null']}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    DeliveryTargetTestResult:
+      type: object
+      required: [ok, latencyMs, error, testedAt]
+      additionalProperties: false
+      properties:
+        ok: {type: boolean}
+        latencyMs: {type: integer, minimum: 0}
+        error: {type: [string, 'null']}
+        testedAt: {type: string, format: date-time}
     Sink:
       type: object
       additionalProperties: false
@@ -6663,10 +6805,13 @@ components:
           type: string
         type:
           type: string
-          enum: [webhook, postgres_sink, parquet_directory_sink, duckdb_snapshot_sink, s3_parquet_sink]
+          enum: [webhook, postgres_sink, mysql_sink, parquet_directory_sink, duckdb_snapshot_sink, s3_parquet_sink]
+        deliveryTargetId: {type: string, minLength: 1}
+        tableName: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
+        schemaName: {type: string, pattern: '^([A-Za-z_][A-Za-z0-9_]{0,62})?$', description: Empty inherits the PostgreSQL target schema. MySQL uses empty only.}
         url:
           type: string
-          description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
+          description: Public webhook URL, PostgreSQL schema.prefix, MySQL table, directory, S3 URL or public table label for a binding.
         enabled:
           type: boolean
         version:
@@ -6694,29 +6839,45 @@ components:
     SinkInput:
       type: object
       additionalProperties: false
-      required: [url]
+      description: Database bindings upsert the latest accepted record per collection, collector and entity in the exact named table. Inline PostgreSQL uses its two prefixed tables.
+      oneOf:
+        - required: [url]
+          not:
+            anyOf: [{required: [deliveryTargetId]}, {required: [tableName]}, {required: [schemaName]}]
+        - required: [type, deliveryTargetId, tableName]
+          properties:
+            type: {enum: [postgres_sink, mysql_sink]}
+          not:
+            anyOf: [{required: [url]}, {required: [secret]}]
       properties:
         type:
           type: string
-          enum: [webhook, postgres_sink, parquet_directory_sink, duckdb_snapshot_sink, s3_parquet_sink]
+          enum: [webhook, postgres_sink, mysql_sink, parquet_directory_sink, duckdb_snapshot_sink, s3_parquet_sink]
           default: webhook
+        deliveryTargetId: {type: string, minLength: 1}
+        tableName: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
+        schemaName: {type: string, pattern: '^([A-Za-z_][A-Za-z0-9_]{0,62})?$', description: Empty inherits the PostgreSQL target schema. MySQL uses empty only.}
         url:
           type: string
-          description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
+          description: Public webhook URL, PostgreSQL schema.prefix, MySQL table, directory, S3 URL or public table label for a binding.
         secret:
           type: string
-          description: Write-only webhook key, PostgreSQL URI with a non-empty password or S3 accessKey:secretKey. Required for remote storage.
+          description: Write-only webhook key, PostgreSQL or MySQL URI with a non-empty password or S3 accessKey:secretKey. Required for inline remote storage.
           writeOnly: true
         enabled:
           type: boolean
           default: true
     SinkUpdateInput:
+      description: For bound sinks use deliveryTargetId, tableName, schemaName or enabled. Binding an inline database sink requires both deliveryTargetId and tableName and clears its inline secret.
       type: object
       additionalProperties: false
       properties:
+        deliveryTargetId: {type: string, minLength: 1}
+        tableName: {type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,62}$'}
+        schemaName: {type: string, pattern: '^([A-Za-z_][A-Za-z0-9_]{0,62})?$', description: Empty inherits the PostgreSQL target schema. MySQL uses empty only.}
         url:
           type: string
-          description: Public webhook URL, PostgreSQL schema.prefix, relative directory or allowlisted S3 bucket URL.
+          description: Public webhook URL, PostgreSQL schema.prefix, MySQL table, directory, S3 URL or public table label for a binding.
         secret:
           type: string
           description: Non-empty value replaces the stored credential; omitting the field keeps it.

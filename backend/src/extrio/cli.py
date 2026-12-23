@@ -20,7 +20,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 
 from extrio.config import get_settings
-from extrio.credentials import CredentialCipher
+from extrio.credentials import CredentialCipher, validate_stored_credentials
 from extrio.instance_guard import instance_lock, restore_marker
 from extrio.integrity import LocalEd25519Signer
 from extrio.store import Store
@@ -186,14 +186,10 @@ def _validate_keys(settings, store: Store) -> None:
     trust = store.get_signing_key(settings.signing_key_id)
     if trust and trust["publicKeyPem"] != signer.public_key_pem():
         raise RuntimeError("configured signing key does not match the database trust identity")
-    credentials = (store.get_platform_setting("model-provider-credentials") or {}).get("credentials", {})
-    with store.connect() as connection:
-        tokens = [
-            row["secret_encrypted"]
-            for row in connection.execute("SELECT secret_encrypted FROM sinks WHERE secret_encrypted IS NOT NULL").fetchall()
-        ]
-    if any(not cipher.can_decrypt(token) for token in [*credentials.values(), *tokens]):
-        raise RuntimeError("credential keyring cannot decrypt all stored credentials")
+    try:
+        validate_stored_credentials(store, cipher)
+    except (ValueError, OSError):
+        raise RuntimeError("credential keyring cannot decrypt all stored credentials") from None
 
 
 def create_backup(

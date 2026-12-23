@@ -6,7 +6,7 @@ import psycopg
 from fastapi import APIRouter, Header, Request, Response
 from fastapi.responses import JSONResponse
 
-from extrio import authz, storage_sinks
+from extrio import authz, delivery_targets, storage_sinks
 from extrio.routes import dependencies as deps
 from extrio.routes.common import RequestBody, enforce, platform_error, read_contract_body, replay, request_audit, require_idempotency
 from extrio.store import (
@@ -15,11 +15,13 @@ from extrio.store import (
 )
 
 router = APIRouter()
+BINDING = {"deliveryTargetId", "tableName", "schemaName"}
 
 
 def sink_view(sink: dict[str, Any]) -> dict[str, Any]:
     """API projection of a stored sink; the secret itself never leaves the store."""
     return {
+        **{key: sink[key] for key in BINDING if key in sink},
         "id": sink["id"],
         "collectorId": sink["collectorId"],
         "type": sink["type"],
@@ -52,18 +54,45 @@ def sink_url_error(value: Any) -> str | None:
     return None
 
 
-def validate_sink_target(request, kind, body, current=None):
-    url = body.get("url", (current or {}).get("url"))
+def validate_sink_target(request, db, kind, body, current=None):
+    current = current or {}
+    if current and body.keys() == {"enabled"} and body["enabled"] is False and kind != "webhook":
+        return None
+    if BINDING.intersection(body) or current.get("deliveryTargetId"):
+        try:
+            target_id = body.get("deliveryTargetId", current.get("deliveryTargetId"))
+            if (kind not in {"postgres_sink", "mysql_sink"} or "url" in body or "secret" in body
+                    or not isinstance(target_id, str) or not target_id or "\x00" in target_id):
+                raise ValueError
+            delivery_targets.identifier(body.get("tableName", current.get("tableName")))
+            schema = body.get("schemaName", current.get("schemaName", ""))
+            if schema != "":
+                if kind != "postgres_sink":
+                    raise ValueError
+                delivery_targets.identifier(schema)
+            row = delivery_targets.load(db, target_id, lock=True)
+            delivery_targets.validate_binding(row, kind)
+            return None
+        except ValueError:
+            return platform_error(request, "VALIDATION_FAILED", "业务库目标或表名无效", 422, pointer="/deliveryTargetId")
+    url = body.get("url", current.get("url"))
     if kind == "webhook":
         if url_error := sink_url_error(url):
             return platform_error(request, "INVALID_URL", url_error, 400, pointer="/url")
         return None
-    if current and set(body) == {"enabled"} and body["enabled"] is False:
-        return None
     try:
-        storage_sinks.validate(kind, url, body.get("secret"), existing=current is not None)
+        storage_sinks.validate(kind, url, body.get("secret"), existing=bool(current))
     except (ValueError, OSError, psycopg.Error):
         return platform_error(request, "VALIDATION_FAILED", "存储目标、授权范围或凭据无效", 422, pointer="/url")
+
+
+def sink_url(body, current=None):
+    current = current or {}
+    if body.get("deliveryTargetId") or current.get("deliveryTargetId"):
+        schema = body.get("schemaName", current.get("schemaName", ""))
+        table = body.get("tableName", current.get("tableName"))
+        return f"{schema}.{table}" if schema else table
+    return body["url"].strip() if "url" in body else None
 
 
 def sink_not_found(request: Request) -> JSONResponse:
@@ -94,16 +123,19 @@ def create_sink(
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = read_contract_body(request, raw_body, required={"url"}, optional={"type", "secret", "enabled"})
+    body, body_error = read_contract_body(request, raw_body, required=set(), optional=BINDING | {"url", "type", "secret", "enabled"})
     if body_error:
         return body_error
+    if "url" not in body and "deliveryTargetId" not in body:
+        return platform_error(request, "VALIDATION_FAILED", "请提供 URL 或业务库目标", 422, pointer="/url")
     sink_type = str(body.get("type") or "webhook")
-    enforce(request, authz.sink_action(sink_type, edit=True))
+    bind = sink_type in {"postgres_sink", "mysql_sink"} and "deliveryTargetId" in body
+    enforce(request, "sink.bind" if bind else authz.sink_action(sink_type, edit=True))
     with deps.services.store.command(collector_id) as db:
         scope = f"POST:/collectors/{collector_id}/sinks"
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
-        if error := validate_sink_target(request, sink_type, body):
+        if error := validate_sink_target(request, db, sink_type, body):
             return error
         enabled = body.get("enabled", True)
         if not isinstance(enabled, bool):
@@ -114,7 +146,8 @@ def create_sink(
         sink = db.create_sink(
             collector_id,
             cipher=deps.services.credential_cipher,
-            url=str(body["url"]).strip(),
+            url=sink_url(body),
+            delivery_target_id=body.get("deliveryTargetId"),
             secret=secret,
             enabled=enabled,
             sink_type=sink_type,
@@ -134,27 +167,30 @@ def update_sink(
 ):
     if error := require_idempotency(request, idempotency_key):
         return error
-    body, body_error = read_contract_body(request, raw_body, required=set(), optional={"url", "secret", "enabled"})
+    body, body_error = read_contract_body(request, raw_body, required=set(), optional=BINDING | {"url", "secret", "enabled"})
     if body_error:
         return body_error
     with deps.services.store.command(collector_id) as db:
         current = get_collector_sink(db, collector_id, sink_id)
         if current is None:
             return sink_not_found(request)
-        enforce(request, authz.sink_action(current["type"], edit=True))
+        enforce(request, "sink.bind" if current.get("deliveryTargetId") else authz.sink_action(current["type"], edit=True))
         scope = f"PUT:/collectors/{collector_id}/sinks/{sink_id}"
         if found := replay(scope, idempotency_key, body, request, db=db):
             return found
-        if error := validate_sink_target(request, current["type"], body, current):
+        if error := validate_sink_target(request, db, current["type"], body, current):
             return error
-        url = body["url"].strip() if "url" in body else None
+        url = sink_url(body, current)
         enabled = body.get("enabled") if "enabled" in body else None
         if enabled is not None and not isinstance(enabled, bool):
             return platform_error(request, "VALIDATION_FAILED", "enabled 必须是布尔值", 422, pointer="/enabled")
         secret = body.get("secret") if "secret" in body else None
         if secret is not None and (not isinstance(secret, str) or not secret.strip()):
             return platform_error(request, "VALIDATION_FAILED", "secret 必须是非空字符串", 422, pointer="/secret")
-        updated = db.update_sink(sink_id, cipher=deps.services.credential_cipher, url=url, secret=secret, enabled=enabled)
+        updated = db.update_sink(
+            sink_id, cipher=deps.services.credential_cipher, url=url, secret=secret, enabled=enabled,
+            delivery_target_id=body.get("deliveryTargetId"),
+        )
         value = sink_view(updated)
         db.record(scope, idempotency_key, body, 200, value)
         return value

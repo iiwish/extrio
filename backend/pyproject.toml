@@ -29,6 +29,7 @@ dependencies = [
   "pillow>=13,<14",
   "duckdb>=2.0.1",
   "pyarrow>=27.0.0",
+  "pymysql>=1.2.4,<2",
 ]
 
 [dependency-groups]

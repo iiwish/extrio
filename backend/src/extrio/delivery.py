@@ -206,7 +206,7 @@ class WebhookDispatcher:
             from extrio.storage_sinks import InvalidRun, deliver
 
             try:
-                deliver(self.store, sink, delivery["itemEventId"], test=is_test_delivery(delivery))
+                deliver(self.store, sink, delivery["itemEventId"], test=is_test_delivery(delivery), cipher=self.cipher)
                 status_code, error = None, None
             except httpx.HTTPStatusError as exc:
                 status_code = exc.response.status_code

@@ -34,6 +34,7 @@ from extrio.routes.auth import router as auth_router
 from extrio.routes.collections import router as collections_router
 from extrio.routes.collectors import router as collectors_router
 from extrio.routes.common import AccessDenied, AuthRequired, check_owner, enforce, platform_error
+from extrio.routes.delivery_targets import router as delivery_targets_router
 from extrio.routes.items import SnapshotDownload as SnapshotDownload
 from extrio.routes.items import export_csv_row as export_csv_row
 from extrio.routes.items import router as items_router
@@ -330,6 +331,7 @@ app.include_router(rules_router)
 app.include_router(operations_router)
 app.include_router(runs_router)
 app.include_router(items_router)
+app.include_router(delivery_targets_router)
 app.include_router(sinks_router)
 app.include_router(analytics_router)
 app.include_router(proposals_router)

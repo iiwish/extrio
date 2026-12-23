@@ -102,6 +102,9 @@ def validate_stored_credentials(store, cipher, connection=None):
         for profile in target.execute("SELECT * FROM access_profile_secrets").fetchall():
             cipher.profile_secret(profile)
         tokens = [row["secret_encrypted"] for row in rows]
+        tokens.extend(row["password_encrypted"] for row in target.execute(
+            "SELECT password_encrypted FROM delivery_targets WHERE password_encrypted IS NOT NULL"
+        ).fetchall())
         tokens.extend(row["auth_encrypted"] for row in target.execute(
             "SELECT auth_encrypted FROM proxy_endpoints WHERE auth_encrypted IS NOT NULL"
         ).fetchall())

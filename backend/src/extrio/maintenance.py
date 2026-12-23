@@ -50,6 +50,12 @@ def rotate_credentials(settings, store, *, offline=False):
                 token = cipher.encrypt(cipher.decrypt(row["secret_encrypted"]))
                 connection.execute("UPDATE sinks SET secret_encrypted=? WHERE id=?", (token, row["id"]))
                 count += 1
+            for target in connection.execute(
+                "SELECT id, password_encrypted FROM delivery_targets WHERE password_encrypted IS NOT NULL"
+            ).fetchall():
+                token = cipher.encrypt(cipher.decrypt(target["password_encrypted"]))
+                connection.execute("UPDATE delivery_targets SET password_encrypted=? WHERE id=?", (token, target["id"]))
+                count += 1
             row = connection.execute("SELECT data FROM platform_settings WHERE key='model-provider-credentials'").fetchone()
             if row:
                 payload = store.dialect.decode_json(row["data"])

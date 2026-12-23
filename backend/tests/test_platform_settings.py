@@ -116,6 +116,7 @@ def test_migration_002_applies_to_v05_database_without_the_row(tmp_path: Path) -
         "022_intake_batches",
         "023_schedule_state",
         "024_ops_alerts",
+        "025_delivery_targets",
     ]
     assert store.get_platform_setting_value("allowAnonymousHttp") == "true"
 

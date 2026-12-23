@@ -116,9 +116,11 @@ def test_initialize_applies_baseline_migrations_idempotently(pg_store: Store) ->
         "022_intake_batches",
         "023_schedule_state",
         "024_ops_alerts",
+        "025_delivery_targets",
     ]
     assert {
         "sinks",
+        "delivery_targets",
         "deliveries",
         "delivery_attempts",
         "audit_events",
@@ -213,6 +215,7 @@ def test_migration_002_applies_to_v05_database_without_the_row(pg_store: Store) 
         "022_intake_batches",
         "023_schedule_state",
         "024_ops_alerts",
+        "025_delivery_targets",
     ]
     assert pg_store.get_platform_setting_value("allowAnonymousHttp") == "true"
 

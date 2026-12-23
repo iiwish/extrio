@@ -43,7 +43,7 @@ DEFAULT_COLLECTOR_SCHEDULE = {
 }
 DEFAULT_COLLECTION_ID = "collection_nationwide_tender"
 DEFAULT_COLLECTION_NAME = "全国公共资源交易标讯"
-SINK_TYPES = ("webhook", "postgres_sink", "parquet_directory_sink", "duckdb_snapshot_sink", "s3_parquet_sink")
+SINK_TYPES = ("webhook", "postgres_sink", "mysql_sink", "parquet_directory_sink", "duckdb_snapshot_sink", "s3_parquet_sink")
 DELIVERY_STATUSES = ("pending", "delivering", "delivered", "failed", "dead_lettered")
 EXPORT_ITEMS_CAP = 100_000
 OPERATION_METRIC_KEYS = (
@@ -3104,6 +3104,7 @@ class Store:
         secret: str | None = None,
         enabled: bool = True,
         sink_type: str = "webhook",
+        delivery_target_id: str | None = None,
     ) -> dict[str, Any]:
         """Register an output sink for a collector; secrets are Fernet-encrypted."""
 
@@ -3121,8 +3122,9 @@ class Store:
                 validate_stored_credentials(self, cipher, connection)
             connection.execute(
                 """
-                INSERT INTO sinks(id, collector_id, type, url, secret_encrypted, enabled, version, created_at, updated_at)
-                VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?)
+                INSERT INTO sinks(id, collector_id, type, url, secret_encrypted, enabled, version,
+                                  created_at, updated_at, delivery_target_id)
+                VALUES(?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                 """,
                 (
                     sink_id,
@@ -3133,10 +3135,10 @@ class Store:
                     self.dialect.bool_param(enabled),
                     now,
                     now,
+                    delivery_target_id,
                 ),
             )
-            row = connection.execute("SELECT * FROM sinks WHERE id=?", (sink_id,)).fetchone()
-        return self._sink_view(row)
+            return self.get_sink(sink_id, connection=connection)
 
     def update_sink(
         self,
@@ -3146,6 +3148,7 @@ class Store:
         url: str | None = None,
         secret: str | None = None,
         enabled: bool | None = None,
+        delivery_target_id: str | None = None,
     ) -> dict[str, Any]:
         """Update a sink; every update bumps its version."""
 
@@ -3165,24 +3168,28 @@ class Store:
                 raise KeyError(sink_id)
             if secret is not None:
                 validate_stored_credentials(self, cipher, connection)
+            encrypted = cipher.encrypt(secret) if secret is not None else row["secret_encrypted"]
             connection.execute(
-                "UPDATE sinks SET url=?, enabled=?, secret_encrypted=?, version=version+1, updated_at=? WHERE id=?",
+                "UPDATE sinks SET url=?, enabled=?, secret_encrypted=?, delivery_target_id=?, version=version+1, updated_at=? WHERE id=?",
                 (
                     url if url is not None else row["url"],
                     self.dialect.bool_param(enabled) if enabled is not None else row["enabled"],
-                    cipher.encrypt(secret) if secret is not None else row["secret_encrypted"],
+                    None if delivery_target_id else encrypted,
+                    delivery_target_id or row["delivery_target_id"],
                     utc_now(),
                     sink_id,
                 ),
             )
-            return self._sink_view(connection.execute("SELECT * FROM sinks WHERE id=?", (sink_id,)).fetchone())
+            return self.get_sink(sink_id, connection=connection)
 
-    def get_sink(self, sink_id: str, *, cipher: CredentialCipher | None = None) -> dict[str, Any] | None:
-        with self.connect() as connection:
+    def get_sink(
+        self, sink_id: str, *, cipher: CredentialCipher | None = None, connection: DialectConnection | None = None
+    ) -> dict[str, Any] | None:
+        with nullcontext(connection) if connection is not None else self.connect() as connection:
             row = connection.execute("SELECT * FROM sinks WHERE id=?", (sink_id,)).fetchone()
-        if row is None:
-            return None
-        view = self._sink_view(row)
+            if row is None:
+                return None
+            view = self._sink_views(connection, [row])[0]
         if cipher is not None and row["secret_encrypted"]:
             view["secret"] = cipher.decrypt(str(row["secret_encrypted"]))
         return view
@@ -3193,7 +3200,7 @@ class Store:
                 "SELECT * FROM sinks WHERE collector_id=? ORDER BY created_at DESC, id DESC",
                 (collector_id,),
             ).fetchall()
-        return [self._sink_view(row) for row in rows]
+            return self._sink_views(connection, rows)
 
     def delete_sink(self, sink_id: str) -> None:
         with self.transaction() as connection:
@@ -3205,16 +3212,33 @@ class Store:
             lock_collector(self, connection, row["collector_id"])
             connection.execute("DELETE FROM sinks WHERE id=?", (sink_id,))
 
+    @classmethod
+    def _sink_views(cls, connection, rows):
+        # Matching-release restores can contain pre-025 sinks. Only query the inventory for actual bindings.
+        target_ids = {row["delivery_target_id"] for row in rows if "delivery_target_id" in row.keys() and row["delivery_target_id"]}
+        configured = set()
+        if target_ids:
+            placeholders = ", ".join("?" for _ in target_ids)
+            configured = {row["id"] for row in connection.execute(
+                f"SELECT id FROM delivery_targets WHERE password_encrypted IS NOT NULL AND id IN ({placeholders})", tuple(target_ids)
+            ).fetchall()}
+        return [cls._sink_view(dict(row), configured) for row in rows]
+
     @staticmethod
-    def _sink_view(row: Any) -> dict[str, Any]:
+    def _sink_view(row: dict[str, Any], configured: set[str]) -> dict[str, Any]:
+        binding = {}
+        if row.get("delivery_target_id"):
+            schema, _, table = row["url"].rpartition(".")
+            binding = {"deliveryTargetId": row["delivery_target_id"], "tableName": table, "schemaName": schema}
         return {
+            **binding,
             "id": row["id"],
             "collectorId": row["collector_id"],
             "type": row["type"],
             "url": row["url"],
             "enabled": bool(row["enabled"]),
             "version": int(row["version"]),
-            "secretConfigured": bool(row["secret_encrypted"]),
+            "secretConfigured": bool(row["secret_encrypted"] or row.get("delivery_target_id") in configured),
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }

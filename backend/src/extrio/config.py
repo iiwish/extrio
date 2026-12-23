@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     default_host_max_concurrency: int = Field(4, ge=1, le=32)
     default_host_max_rps: float = Field(4, gt=0, le=32)
     proxy_host_allowlist: str = ""
+    postgres_sink_hosts: str = ""
+    mysql_sink_hosts: str = ""
     delivery_batch_limit: int = Field(8, ge=1, le=100)
     schedule_poll_seconds: float = 30.0
     auth_enabled: bool = True

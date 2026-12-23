@@ -414,6 +414,7 @@ def test_initialize_records_baseline_migration_and_replays_idempotently(tmp_path
         "022_intake_batches",
         "023_schedule_state",
         "024_ops_alerts",
+        "025_delivery_targets",
     ]
 
 
@@ -428,7 +429,7 @@ def test_initialize_applies_baseline_to_legacy_pre_migration_database(tmp_path: 
     store.initialize()
     with store.connect() as connection:
         tables = {str(row["name"]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    assert {"deliveries", "delivery_attempts", "sinks", "schema_migrations"}.issubset(tables)
+    assert {"deliveries", "delivery_attempts", "sinks", "delivery_targets", "schema_migrations"}.issubset(tables)
 
 
 def test_delivery_identity_migration_preserves_rows_attempts_and_foreign_keys(tmp_path: Path) -> None:

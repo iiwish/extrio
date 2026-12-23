@@ -23,11 +23,13 @@ def platform_error(
     *,
     pointer: str | None = None,
     retryable: bool = False,
+    details: dict[str, Any] | None = None,
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", f"req_{uuid.uuid4().hex[:16]}")
     return JSONResponse(
         status_code=status_code,
-        content={"code": code, "message": message, "requestId": request_id, "retryable": retryable, "pointer": pointer, "details": {}},
+        content={"code": code, "message": message, "requestId": request_id,
+                 "retryable": retryable, "pointer": pointer, "details": details or {}},
         headers={"X-Request-ID": request_id},
     )
 
