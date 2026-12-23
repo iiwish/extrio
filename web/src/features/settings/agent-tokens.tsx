@@ -1,3 +1,4 @@
+import { McpGuide } from '@/components/mcp-guide'
 import { useQuery } from '@tanstack/react-query'
 import { Copy, KeyRound, Plus, RefreshCw } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -103,6 +104,7 @@ export function AgentTokens() {
         <Button disabled={busy} onClick={() => { setError(''); setMode('create') }}><Plus />{t('tokens.create')}</Button>
       </div>
     </header>
+    <McpGuide />
     {!mode && error && <p role="alert" className="text-destructive">{error}</p>}
     {query.isError ? <p role="alert">{t('tokens.failure')}</p> : query.isPending ? <p>{t('tokens.load')}</p> :
       <table aria-label={t('tokens.title')}>
@@ -136,7 +138,10 @@ export function AgentTokens() {
           <DialogDescription>{mode === 'create' ? t('tokens.description') : mode === 'issued' ? t('tokens.warning') :
             t('tokens.confirmText', { name: mode?.name })}</DialogDescription>
         </DialogHeader>
-        {mode === 'issued' ? <Input readOnly aria-label={t('tokens.secret')} className="font-mono" value={secret} onFocus={event => event.target.select()} /> :
+        {mode === 'issued' ? <>
+          <Input readOnly aria-label={t('tokens.secret')} className="font-mono" value={secret} onFocus={event => event.target.select()} />
+          <p className="text-xs text-muted-foreground">{t('mcp.next')}</p>
+        </> :
           <form id="agent-form" className="settings-dialog-form" onSubmit={submit}>
             {mode === 'create' && <>
               <div className="grid grid-cols-2 gap-4">

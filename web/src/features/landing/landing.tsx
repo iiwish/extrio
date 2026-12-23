@@ -1,3 +1,4 @@
+import { McpGuide } from '@/components/mcp-guide'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -44,6 +45,7 @@ export function Landing() {
       <a href="#architecture">{copy('核心架构', 'Architecture')}</a>
       <a href="#features">{copy('能力矩阵', 'Capabilities')}</a>
       <a href="#agents">{copy('Agent 与数据面', 'Agents & data')}</a>
+      <a href="#mcp">{copy('MCP 接入', 'MCP setup')}</a>
       <button onClick={() => setAppLanguage(en ? 'zh' : 'en')}><Globe2 />{en ? '中文' : 'English'}</button>
       <a href="/login">{copy('进入控制台', 'Console')} <ArrowUpRight /></a>
     </nav>
@@ -90,6 +92,7 @@ export function Landing() {
           <div><Icon />{label}</div><h2>{title}</h2><p>{description}</p>
         </article>)}
     </section>
+    <section id="mcp"><McpGuide landing /></section>
     <section id="start">
       <div>
         <h2>{copy('自托管 Extrio', 'Self-host Extrio')}</h2>

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiRequestError } from '@/api/client'
 import { AuthGate } from '@/features/auth/auth-gate'
 import { AccountBar } from '@/app/app-shell'
+import en from '@/i18n/locales/en/settings.json'
+import zh from '@/i18n/locales/zh/settings.json'
 import { SettingsPage } from './settings-page'
 
 function LocationState() {
@@ -174,6 +176,19 @@ describe('agent tokens', () => {
     await user.click(dialog.getByRole('button', { name: '完成' }))
     expect(screen.queryByDisplayValue('ext_prefix_fixture')).toBeNull()
     expect(await screen.findByText('ext_prefix…')).toBeInTheDocument()
+    await user.click(screen.getByText(zh.mcp.title))
+    await user.click(screen.getByRole('button', { name: '复制提示词' }))
+    const prompt = await navigator.clipboard.readText()
+    expect(prompt).toEqual(zh.mcp.body)
+    expect(prompt).not.toContain('ext_prefix_fixture')
+    await user.click(screen.getByRole('button', { name: 'MCP JSON' }))
+    await user.click(screen.getByRole('button', { name: '复制配置' }))
+    const config = await navigator.clipboard.readText()
+    expect(JSON.parse(config).mcpServers.extrio.command).toBe('extrio-mcp')
+    expect(config).not.toContain('ext_prefix_fixture')
+    await user.click(screen.getByRole('button', { name: 'Codex TOML' }))
+    await user.click(screen.getByRole('button', { name: '复制配置' }))
+    expect(await navigator.clipboard.readText()).toContain('env_vars = ["EXTRIO_API_TOKEN"]')
     await user.click(screen.getByRole('button', { name: '撤销' }))
     expect(revoke).not.toHaveBeenCalled()
     await user.click(screen.getByRole('button', { name: '撤销 Token' }))
@@ -269,4 +284,14 @@ describe('access profiles', () => {
     await user.click(dialog().getByRole('button', { name: '停用' }))
     expect(disable).toHaveBeenCalledWith(profile.id)
   })
+})
+
+it('keeps MCP setup translations and executable instructions aligned', () => {
+  expect(Object.keys(en.mcp).sort()).toEqual(Object.keys(zh.mcp).sort())
+  for (const { body } of [en.mcp, zh.mcp]) {
+    for (const term of ['EXTRIO_API_BASE_URL', 'EXTRIO_API_TOKEN', 'extrio-mcp --transport stdio',
+      'extrio data sql --collection ID', 'query_analytics_sql', 'create_proposal', 'get_proposal', 'webReviewPath']) {
+      expect(body).toContain(term)
+    }
+  }
 })

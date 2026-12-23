@@ -386,7 +386,7 @@
   width: 100%;
   max-width: 1500px;
   margin: 0 auto;
-  padding: var(--page-padding);
+  padding: var(--page-padding, 16px);
 }
 
 .narrow-page {
