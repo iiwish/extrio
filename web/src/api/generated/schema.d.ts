@@ -1081,7 +1081,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description Updates the editable Collector definition. Changing intent or sourceUrl invalidates the current candidate and requires exploration and publication before another Run. */
+        /** @description Administrators and engineers can update the Collector definition, including the access profile of a draft. Changing intent or sourceUrl invalidates the candidate and requires exploration and publication before another Run. Changing only the binding updates the candidate, pauses scheduling and requires review and publication before another Run. Published rule versions remain immutable. */
         patch: operations["updateCollectorDefinition"];
         trace?: never;
     };
@@ -1954,7 +1954,7 @@ export interface components {
             /** @description Server-resolved digest included in the signed GatherSpec and Run. */
             shapeDigest?: string;
         };
-        /** @description Bearer token, API key, Cookie header, Basic credentials or Playwright storageState. Only the declared cookie name and exact allowed hosts survive import. */
+        /** @description Bearer token, API key, Basic credentials or cookie_session secret. For a single cookie name, pass a Cookie header or Playwright storageState. Only the declared name and exact allowed hosts survive import. For cookieNames, pass a string with an optional Cookie: prefix and one name=value pair per declared key, separated by semicolons or by LF between complete lines. Extra, duplicate or missing keys are rejected. Values must be nonempty printable ASCII without semicolons, CR, LF or NUL. The Cookie header value is serialized in declaration order with a semicolon and space between pairs, up to 16384 bytes. */
         AccessSecret: string | {
             username: string;
             /** Format: password */
@@ -2059,6 +2059,7 @@ export interface components {
                 latestFailedAt: string;
             }[];
         };
+        AccessProfileInjectionConstraints: unknown;
         AccessProfileInput: {
             secret?: components["schemas"]["AccessSecret"];
             name: string;
@@ -2071,6 +2072,11 @@ export interface components {
                 location: "header" | "cookie";
                 /** @description Authorization for bearer and basic. Cookie name for cookie_session. */
                 name: string;
+            } | {
+                /** @constant */
+                location: "cookie";
+                /** @description Ordered case-sensitive names for cookie_session. Mutually exclusive with name. */
+                cookieNames: string[];
             };
             /** @description Additional login paths and SSO origins. Non-robots 401 and 403 and redirects to login, signin and sso are always checked. */
             authProbe?: {
@@ -2082,7 +2088,7 @@ export interface components {
              * @enum {unknown}
              */
             modelExposure: "deny" | "redacted_samples";
-        };
+        } & components["schemas"]["AccessProfileInjectionConstraints"];
         AccessProfileList: {
             items: components["schemas"]["AccessProfile"][];
         };
@@ -2105,7 +2111,7 @@ export interface components {
             injectionSpec: components["schemas"]["AccessProfileInput"]["injectionSpec"];
             authProbe: components["schemas"]["AccessProfileInput"]["authProbe"];
             modelExposure: components["schemas"]["AccessProfileInput"]["modelExposure"];
-        };
+        } & components["schemas"]["AccessProfileInjectionConstraints"];
         RuntimeDiagnostics: {
             readonly ocr: {
                 /** @description An OCR endpoint was supplied. */
@@ -3157,6 +3163,8 @@ export interface components {
             intent: string;
         };
         UpdateCollectorInput: {
+            /** @description Omit to keep the binding, send null to unbind, or supply a configured profile valid for this HTTPS URL. A candidate is optional. Authenticated sources require direct egress or a fixed static endpoint. The Collector and any retained candidate receive the resolved binding including shapeDigest. */
+            accessProfileRef?: components["schemas"]["ProfileBinding"] | null;
             egressPolicy?: components["schemas"]["EgressPolicy"];
             rateLimitOverride?: components["schemas"]["RateLimitOverride"];
             managementRevision: number;
@@ -5314,7 +5322,7 @@ export interface operations {
                     injectionSpec: components["schemas"]["AccessProfileInput"]["injectionSpec"];
                     authProbe?: components["schemas"]["AccessProfileInput"]["authProbe"];
                     modelExposure?: components["schemas"]["AccessProfileInput"]["modelExposure"];
-                };
+                } & components["schemas"]["AccessProfileInjectionConstraints"];
             };
         };
         responses: {

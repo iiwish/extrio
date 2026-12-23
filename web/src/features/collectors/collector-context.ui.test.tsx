@@ -12,7 +12,7 @@ import { I18nextProvider, setI18n } from 'react-i18next'
 import { initI18n } from '@/i18n'
 
 const authUser = vi.hoisted(() => ({role: 'viewer', displayName: 'G4 Real Reviewer', username: 'g4-reviewer'}))
-vi.mock('@/features/auth/auth-gate', () => ({useAuth: () => ({user: authUser, authEnabled: authUser.role === "engineer"})}))
+vi.mock('@/features/auth/auth-gate', () => ({useAuth: () => ({user: authUser, authEnabled: true})}))
 afterEach(() => {cleanup(); setI18n(i18next); vi.restoreAllMocks(); authUser.role = 'viewer'})
 
 function renderConfiguration(source: CollectorDetail, edit = false, section: string = 'config', param = 'section') {
@@ -305,27 +305,96 @@ it('displays contract coverage and missing requirement fields gap in review work
   expect(screen.getByText('阻断 (必填缺失)')).toBeInTheDocument()
 })
 
-it('binds only an active profile version and digest to the candidate', async () => {
+const draft: CollectorDetail = { ...seedCollectors[0], status: 'draft', sourceUrl: 'https://example.org/data/list?q=1',
+  candidate: null, activeRuleVersion: null, latestRunId: null, activeOperationId: null, managementRevision: 0 }
+const profile = {
+  id: 'access_demo', name: 'Feed', version: 3, shapeDigest: 'digest', generation: 2,
+  credentialConfigured: true, secretState: 'configured' as const, disabledAt: null, updatedAt: '',
+  authType: 'bearer' as const, allowedOrigins: ['https://example.org'], allowedPathPrefixes: ['/data'],
+  injectionSpec: { location: 'header' as const, name: 'Authorization' }, modelExposure: 'deny' as const, authProbe: {},
+}
+const accessProfileRef = { profileId: profile.id, version: 3, shapeDigest: profile.shapeDigest }
+
+it('binds and unbinds from the main draft surface without a candidate', async () => {
   authUser.role = 'engineer'
-  const source = { ...seedCollectors[0], latestRunId: null, activeOperationId: null }
-  const profile = {
-    id: 'access_demo', name: 'Feed', version: 3, shapeDigest: 'digest', generation: 2,
-    credentialConfigured: true, secretState: 'configured' as const, disabledAt: null, updatedAt: '',
-    authType: 'bearer' as const, allowedOrigins: ['https://example.org'], allowedPathPrefixes: ['/data'],
-    injectionSpec: { location: 'header' as const, name: 'Authorization' }, modelExposure: 'deny' as const, authProbe: {},
-  }
   vi.spyOn(api, 'accessProfiles').mockResolvedValue([profile, { ...profile, id: 'old', name: 'Old', secretState: 'expired' }])
-  const accessProfileRef = { profileId: profile.id, version: 3, shapeDigest: profile.shapeDigest }
-  const save = vi.spyOn(api, 'updateCandidateRule').mockResolvedValue({ ...source, accessProfileRef })
-  renderConfiguration(source)
+  const bound = { ...draft, accessProfileRef, managementRevision: 1 }
+  const save = vi.spyOn(api, 'updateCollector').mockResolvedValueOnce(bound).mockResolvedValueOnce(draft)
+  renderConfiguration(draft)
   const user = userEvent.setup()
-  await user.click(await screen.findByText(/高级配置/))
+  const row = await screen.findByRole('region', { name: '访问与认证（登录态）' })
+  expect(row.closest('details')).toBeNull()
+  expect(within(row).getByText('公开匿名访问')).toBeVisible()
+  expect(screen.queryByText('新建访问配置')).toBeNull()
   const option = await screen.findByRole('option', { name: 'Feed · v3' })
   expect(screen.queryByRole('option', { name: 'Old · v3' })).toBeNull()
-  await user.selectOptions(screen.getByLabelText('选择可用配置'), option)
-  await user.click(screen.getByRole('button', { name: '绑定到候选规则' }))
-  await waitFor(() => expect(save).toHaveBeenCalledWith(source.id, expect.objectContaining({ accessProfileRef })))
-  expect(save.mock.calls[0][1]).not.toHaveProperty('secret')
+  await user.selectOptions(screen.getByLabelText('选择已有访问配置'), option)
+  vi.mocked(api.collector).mockResolvedValue(bound)
+  await user.click(screen.getByRole('button', { name: '绑定' }))
+  expect(save).toHaveBeenCalledWith(draft.id, { name: draft.name, intent: draft.intent, sourceUrl: draft.sourceUrl,
+    managementRevision: 0, accessProfileRef }, expect.any(String))
+  expect(await screen.findByText('有效')).toBeVisible()
+  expect(screen.queryByText('复验连通性')).toBeNull()
+  vi.mocked(api.collector).mockResolvedValue(draft)
+  await user.click(screen.getByRole('button', { name: '解绑' }))
+  expect(save).toHaveBeenLastCalledWith(draft.id, expect.objectContaining({ accessProfileRef: null, managementRevision: 1 }), expect.any(String))
+  expect(await screen.findByText('公开匿名访问')).toBeVisible()
+})
+
+it('prefills HTTPS scope, previews only cookie names and binds the newly created profile', async () => {
+  authUser.role = 'administrator'
+  vi.spyOn(api, 'accessProfiles').mockResolvedValue([])
+  const create = vi.spyOn(api, 'saveProfile').mockResolvedValue(profile)
+  const save = vi.spyOn(api, 'updateCollector').mockResolvedValue({ ...draft, accessProfileRef })
+  renderConfiguration(draft)
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: '新建访问配置' }))
+  const form = within(screen.getByRole('dialog'))
+  expect(form.getByLabelText('允许的 HTTPS 源站')).toHaveValue('https://example.org')
+  expect(form.getByLabelText('允许的路径前缀')).toHaveValue('/')
+  await user.type(form.getByLabelText('名称'), 'Feed')
+  await user.selectOptions(form.getByRole('combobox'), 'cookie_session')
+  const field = form.getByLabelText('Cookie（名称=值）')
+  expect(field).toHaveAttribute('type', 'password')
+  await user.click(field)
+  await user.paste('Cookie: sid=abc\ntoken=xyz==')
+  expect(form.getByText(/sid, token/)).toBeVisible()
+  expect(screen.getByRole('dialog')).not.toHaveTextContent('xyz')
+  await user.click(form.getByRole('button', { name: '新建并绑定' }))
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ modelExposure: 'redacted_samples',
+    injectionSpec: { location: 'cookie', cookieNames: ['sid', 'token'] }, secret: 'Cookie: sid=abc; token=xyz==' }), undefined)
+  await waitFor(() => expect(save).toHaveBeenCalledWith(draft.id, expect.objectContaining({ accessProfileRef }), expect.any(String)))
+})
+
+it('prefills verification and displays the bound profile in the definition dialog', async () => {
+  authUser.role = 'administrator'
+  vi.spyOn(api, 'accessProfiles').mockResolvedValue([profile])
+  renderConfiguration({ ...draft, accessProfileRef })
+  const user = userEvent.setup()
+  await screen.findByText('有效')
+  await user.click(screen.getByRole('button', { name: '复验连通性' }))
+  expect(screen.getByLabelText('探测 URL')).toHaveValue(draft.sourceUrl)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: '编辑' }))
+  expect(await screen.findByText(/当前访问方式：Feed · v3/)).toBeVisible()
+})
+
+it.each(['administrator', 'reviewer', 'viewer'])('enforces pool and role restrictions for %s', async role => {
+  authUser.role = role
+  const read = vi.spyOn(api, 'accessProfiles').mockResolvedValue([profile])
+  renderConfiguration({ ...draft, egressPolicy: { mode: 'pool', poolId: 'pool' } })
+  await screen.findByRole('region', { name: '采集入口配置' })
+  if (role === 'administrator') {
+    expect(screen.getByLabelText('选择已有访问配置')).toBeDisabled()
+    expect(screen.getByText('绑定')).toBeDisabled()
+    expect(screen.getByText('新建访问配置')).toBeDisabled()
+    expect(screen.getByText(/绑定前请先改为直连/)).toBeVisible()
+  } else {
+    expect(screen.queryByText('绑定')).toBeNull()
+    expect(screen.queryByText('新建访问配置')).toBeNull()
+    if (role === 'viewer') expect(read).not.toHaveBeenCalled()
+    else expect(screen.getByText('公开匿名访问')).toBeVisible()
+  }
 })
 
 it('saves controlled POST and a variant only after completing the required fields', async () => {

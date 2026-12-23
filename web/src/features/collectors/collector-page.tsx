@@ -155,6 +155,11 @@ function CollectorWorkspace() {
   })
   const updateDefinition = useMutation({
     mutationFn: ({ input, key }: { input: UpdateCollectorInput; key: string }) => api.updateCollector(collectorId, input, key),
+    onError: (error, { input }) => {
+      if ('accessProfileRef' in input && error instanceof ApiRequestError && error.code === 'COLLECTOR_CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: ['collector', collectorId] })
+      }
+    },
     onSuccess: (data) => {
       setSelectedField(undefined)
       setSelectedItem(undefined)
@@ -362,8 +367,7 @@ function CollectorWorkspace() {
               key={`${collector.id}:${collector.collectionId}:${collector.sourceUrl}:${collector.intent}:${collector.name}:${collector.managementRevision ?? 0}:${candidate?.digest ?? 'none'}`}
               collector={collector}
               disabled={readOnly || archived || Boolean(collector.activeOperationId) || runPending}
-              binding={editCandidate.isPending || explore.isPending}
-              onBind={input => editCandidate.mutate(input)}
+              binding={editCandidate.isPending || explore.isPending || updateDefinition.isPending}
               definitionPending={updateDefinition.isPending}
               onSaveDefinition={(input, key) => updateDefinition.mutateAsync({ input, key })}
               onRegenerate={startExploration}

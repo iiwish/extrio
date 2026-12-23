@@ -6,6 +6,7 @@ import type { AccessProfile, AccessProfileInput, AccessProfileVerification } fro
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { cookieKeys } from './cookie-session'
 import { useAuth } from '@/features/auth/auth-gate'
 
 export function canReadProfiles(enabled: boolean, role: string) {
@@ -29,7 +30,12 @@ const probeSummaries = new Map([
 ])
 const types = ['bearer', 'basic', 'api_key_header', 'cookie_session'] as const
 
-function ProfileDialog({ action, close }: { action: Action, close: () => void }) {
+export function AccessProfileDialog({ action, close, sourceUrl, onCreated }: {
+  action: Action
+  close: () => void
+  sourceUrl?: string
+  onCreated?: (profile: AccessProfile) => void
+}) {
   const { t } = useTranslation('settings')
   const cache = useQueryClient()
   const { kind, profile } = action
@@ -38,7 +44,10 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
   const [failed, setFailed] = useState(false)
   const [result, setResult] = useState<AccessProfileVerification>()
   const summaryKey = result && probeSummaries.get(result.summary)
-  const custom = type === 'api_key_header' || type === 'cookie_session'
+  const [keys, setKeys] = useState<string[] | null>([])
+  const expected = kind === 'rotate' && type === 'cookie_session' ? profile.injectionSpec : undefined
+  const isCookie = type === 'cookie_session'
+  const origin = kind === 'create' && sourceUrl ? new URL(sourceUrl).origin : undefined
 
   // Keep credential fields uncontrolled and out of the mutation cache, including on errors.
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -48,6 +57,9 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
     form.querySelectorAll<HTMLInputElement>('input[type=password]').forEach(field => { field.value = '' })
     const value = (key: string) => String(data.get(key) ?? '')
     const list = (key: string) => value(key).trim().split(/[\s,]+/).filter(Boolean)
+    const names = isCookie && kind !== 'disable' && kind !== 'verify' ? cookieKeys(value('secret'), expected) : []
+    setKeys(names ? [] : null)
+    if (!names) return
     setBusy(true)
     setFailed(false)
     try {
@@ -60,15 +72,21 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
       if (kind === 'disable') await api.disableProfile(profile.id)
       else {
         const secret = type === 'basic' ? { username: value('username'), password: value('secret') } : value('secret')
-        if (kind === 'rotate') await api.rotateProfile(profile.id, secret)
-        else {
+        if (kind === 'rotate') {
+          // The legacy single-name importer only strips the canonical prefix.
+          const replacement = expected && 'name' in expected ? value('secret').replace(/^Cookie:/i, 'Cookie:') : secret
+          await api.rotateProfile(profile.id, replacement)
+        } else {
           const input: AccessProfileInput = {
             name: value('name').trim(), authType: type, allowedOrigins: list('origins'), allowedPathPrefixes: list('paths'),
-            injectionSpec: { location: type === 'cookie_session' ? 'cookie' : 'header', name: custom ? value('key').trim() : 'Authorization' },
+            injectionSpec: isCookie
+              ? { location: 'cookie', cookieNames: names }
+              : { location: 'header', name: type === 'api_key_header' ? value('key').trim() : 'Authorization' },
             authProbe: { loginPaths: list('login'), ssoOrigins: list('sso') },
             modelExposure: data.has('exposure') ? 'redacted_samples' : 'deny', secret,
           }
-          await api.saveProfile(input, profile?.id)
+          const saved = await api.saveProfile(input, profile?.id)
+          if (kind === 'create') onCreated?.(saved)
         }
       }
       void cache.invalidateQueries({ queryKey: ['access-profiles'] })
@@ -85,24 +103,24 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
         <DialogDescription>{t('access.' + kind + 'Hint')}</DialogDescription>
       </DialogHeader>
       <form autoComplete="off" onSubmit={submit}>
-        <fieldset className="grid gap-3 text-sm" disabled={busy}>
+        <fieldset className="grid min-w-0 gap-3 text-sm" disabled={busy}>
           {(kind === 'create' || kind === 'edit') && <>
             <label>{t('access.name')}<Input name="name" required maxLength={100} defaultValue={profile?.name} /></label>
-            <label>{t('access.type')}<select className="block w-full rounded-md border bg-card p-2" value={type} onChange={e => setType(e.target.value as AccessProfile['authType'])}>
+            <label>{t('access.type')}<select className="block w-full rounded-md border bg-card p-2" value={type} onChange={e => { setType(e.target.value as AccessProfile['authType']); setKeys([]) }}>
               {types.map(item => <option key={item} value={item}>{t('access.' + item)}</option>)}
             </select></label>
-            {custom && <label key={type}>{t('access.key')}<Input required name="key" defaultValue={type === profile?.authType ? profile.injectionSpec.name : ''} /></label>}
-            <label>{t('access.origins')}<Input name="origins" required defaultValue={profile?.allowedOrigins.join(', ')} /></label>
-            <label>{t('access.paths')}<Input name="paths" required defaultValue={profile?.allowedPathPrefixes.join(', ')} /></label>
+            {type === 'api_key_header' && <label key={type}>{t('access.key')}<Input required name="key" defaultValue={type === profile?.authType && 'name' in profile.injectionSpec ? profile.injectionSpec.name : ''} /></label>}
+            <label>{t('access.origins')}<Input name="origins" required defaultValue={profile?.allowedOrigins.join(', ') ?? origin} /></label>
+            <label>{t('access.paths')}<Input name="paths" required defaultValue={profile?.allowedPathPrefixes.join(', ') ?? (origin ? '/' : '')} /></label>
             <details><summary>{t('access.probe')}</summary>
               <label>{t('access.login')}<Input name="login" defaultValue={profile?.authProbe?.loginPaths?.join(', ')} /></label>
               <label>{t('access.sso')}<Input name="sso" defaultValue={profile?.authProbe?.ssoOrigins?.join(', ')} /></label>
             </details>
-            <label><input type="checkbox" name="exposure" defaultChecked={profile?.modelExposure === 'redacted_samples'} /> {t('access.exposure')}</label>
+            <label><input type="checkbox" name="exposure" defaultChecked={profile ? profile.modelExposure === 'redacted_samples' : !!sourceUrl} /> {t('access.exposure')}</label>
           </>}
           {kind === 'verify' && <>
             <p className="break-all text-xs text-muted-foreground">{profile.allowedOrigins.join(', ')} · {profile.allowedPathPrefixes.join(', ')}</p>
-            <label>{t('access.target')}<Input name="targetUrl" type="url" pattern="https://.+" required maxLength={2048} onChange={() => setResult(undefined)} /></label>
+            <label>{t('access.target')}<Input name="targetUrl" defaultValue={sourceUrl} type="url" pattern="https://.+" required maxLength={2048} onChange={() => setResult(undefined)} /></label>
             {result && <div role="status" className="grid gap-1 break-all rounded-md bg-muted p-3">
               <strong>{t(result.ok ? 'access.success' : 'access.failure')} · HTTP {result.statusCode ?? '—'} · {result.latencyMs} ms</strong>
               <span className={result.authSuspectedExpired ? 'text-destructive' : ''}>{t(result.authSuspectedExpired ? 'access.suspect' : 'access.unsuspected')}</span>
@@ -112,11 +130,29 @@ function ProfileDialog({ action, close }: { action: Action, close: () => void })
           </>}
           {kind !== 'verify' && kind !== 'disable' && <div key={type}>
             {type === 'basic' && <label>{t('access.username')}<Input type="password" name="username" autoComplete="new-password" required /></label>}
-            <label>{t(type === 'cookie_session' ? 'access.cookie' : 'access.secret')}<Input type="password" autoComplete="new-password" name="secret" required /></label>
+            <label>{t(isCookie ? 'access.cookie' : 'access.secret')}
+              <Input type="password" autoComplete="new-password" name="secret" required
+                onChange={isCookie ? e => setKeys(e.target.value ? cookieKeys(e.target.value, expected) : []) : undefined}
+                onPaste={isCookie ? e => {
+                  // Password inputs strip line breaks before onChange.
+                  const raw = e.clipboardData.getData('text')
+                  if (!/[\r\n]/.test(raw)) return
+                  e.preventDefault()
+                  const parsed = cookieKeys(raw, expected)
+                  e.currentTarget.value = parsed ? raw.replaceAll('\n', '; ') : ''
+                  setKeys(parsed)
+                } : undefined} />
+            </label>
+            {isCookie && <div className="mt-1 break-all text-xs text-muted-foreground" aria-live="polite">
+              {t('access.cookieHint')}
+              {expected && <p>{t('access.requiredKeys')} {('name' in expected ? [expected.name] : expected.cookieNames).join(', ')}</p>}
+              {keys === null ? <p role="alert" className="text-destructive">{t('access.invalidCookie')}</p>
+                : keys.length > 0 && <p>{t('access.preview')} {keys.join(', ')}</p>}
+            </div>}
           </div>}
           {failed && <p role="alert" className="text-destructive">{t(kind === 'verify' ? 'access.verifyFailed' : 'access.failed')}</p>}
           <DialogFooter><Button type="button" variant="ghost" onClick={close}>{t(result ? 'access.close' : 'common:action.cancel')}</Button>
-            <Button variant={kind === 'disable' ? 'destructive' : 'default'} type="submit">{t('access.' + kind)}</Button>
+            <Button variant={kind === 'disable' ? 'destructive' : 'default'} type="submit" disabled={isCookie && keys === null}>{t(onCreated ? 'access.createBind' : 'access.' + kind)}</Button>
           </DialogFooter>
         </fieldset>
       </form>
@@ -149,6 +185,6 @@ export function AccessProfiles() {
       {manage && !profile.disabledAt && (['edit', 'rotate', 'disable'] as const).map(kind =>
         <Button key={kind} variant="outline" size="sm" onClick={() => setAction({ kind, profile })}>{t('access.' + kind)}</Button>)}
     </div>)}
-    {action && <ProfileDialog action={action} close={() => setAction(undefined)} />}
+    {action && <AccessProfileDialog action={action} close={() => setAction(undefined)} />}
   </section>
 }

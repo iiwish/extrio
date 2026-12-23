@@ -422,8 +422,8 @@ export const api = {
   collector: (id: string) => request<CollectorDetail>(`/collectors/${id}`),
   createCollector: (input: CreateCollectorInput) =>
     command<CollectorDetail>('/collectors', { body: JSON.stringify(input) }),
-  updateCollector: (id: string, input: UpdateCollectorInput, key?: string) =>
-    command<CollectorDetail>(`/collectors/${id}`, { method: 'PATCH', body: JSON.stringify(input), ...(key ? { headers: { 'Idempotency-Key': key } } : {}) }),
+  updateCollector: (id: string, input: UpdateCollectorInput, key: string) =>
+    command<CollectorDetail>(`/collectors/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input), headers: { 'Idempotency-Key': key } }),
   createIntakeBatch: (input: IntakeBatchInput, key: string) =>
     command<IntakeBatchDetail>('/intake-batches', { body: JSON.stringify(input), headers: { 'Idempotency-Key': key } }),
   intakeBatches: (page: number) => request<IntakeBatchList>(`/intake-batches?page=${page}&limit=20`),

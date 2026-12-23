@@ -290,6 +290,30 @@ describe('access profiles', () => {
     expect(api.accessProfiles).not.toHaveBeenCalled()
   })
 
+  it('clears cookie credentials on edit and failed rotation, and rejects changed key sets', async () => {
+    const user = open('administrator', { ...profile, authType: 'cookie_session',
+      injectionSpec: { location: 'cookie', cookieNames: ['sid', 'token'] } })
+    const rotate = vi.spyOn(api, 'rotateProfile').mockRejectedValue(new Error('private-fixture'))
+    await user.click(await screen.findByRole('button', { name: zh.access.edit }))
+    expect(screen.getByLabelText(zh.access.cookie)).toHaveValue('')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: zh.access.rotate }))
+    const dialog = within(screen.getByRole('dialog'))
+    const field = dialog.getByLabelText(zh.access.cookie)
+    expect(field).toHaveValue('')
+    await user.click(field)
+    await user.paste('sid=private-fixture; sid=x')
+    const submit = dialog.getByRole('button', { name: zh.access.rotate })
+    expect(submit).toBeDisabled()
+    expect(dialog.getByRole('alert')).not.toHaveTextContent('private-fixture')
+    await user.clear(field)
+    await user.paste('sid=private-fixture; token=y')
+    await user.click(submit)
+    expect(rotate).toHaveBeenCalledWith(profile.id, 'sid=private-fixture; token=y')
+    expect(field).toHaveValue('')
+    expect(dialog.getByRole('alert')).not.toHaveTextContent('private-fixture')
+  })
+
   it('clears rejected secrets, requires fresh credentials for edits and confirms disable', async () => {
     const user = open('administrator')
     const rotate = vi.spyOn(api, 'rotateProfile').mockRejectedValue(new Error('private-fixture'))

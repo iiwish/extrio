@@ -2,15 +2,15 @@ import { FrequencyFields, cronForDraft, scheduleDraft, scheduleLabel } from './f
 import { boundProfile, EffectiveRate, SourceNetwork, validRates } from './source-network'
 import type { TFunction } from 'i18next'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CalendarRange, CalendarClock, Copy, ExternalLink, Globe2, ChevronDown, Settings2, LockKeyhole, LoaderCircle, Pencil, RefreshCw, Save, WandSparkles } from 'lucide-react'
+import { Plus, CalendarRange, CalendarClock, Copy, ExternalLink, Globe2, ChevronDown, Settings2, LockKeyhole, LoaderCircle, Pencil, RefreshCw, Save, WandSparkles } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ApiRequestError, api } from '@/api/client'
 import { useAuth } from '@/features/auth/auth-gate'
-import { canReadProfiles, useProfiles } from '@/features/settings/access-profiles'
-import { candidateInput, RuleEditorDialog } from './collector-rule-workspace'
-import type { CandidateRuleEditInput, CollectionPolicy, CollectionPolicyInput, CollectorDetail, CollectorSchedule, CollectorScheduleInput, ExplorationInput, UpdateCollectorInput } from '@/api/types'
+import { AccessProfileDialog, canReadProfiles, useProfiles } from '@/features/settings/access-profiles'
+import { RuleEditorDialog } from './collector-rule-workspace'
+import type { AccessProfile, ProfileBinding, CandidateRuleEditInput, CollectionPolicy, CollectionPolicyInput, CollectorDetail, CollectorSchedule, CollectorScheduleInput, ExplorationInput, UpdateCollectorInput } from '@/api/types'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -27,7 +27,6 @@ export function CollectorConfiguration({
   collector,
   disabled,
   definitionPending,
-  onBind,
   binding,
   children,
   onSaveRule,
@@ -40,7 +39,6 @@ export function CollectorConfiguration({
   binding: boolean
   children: React.ReactNode
   onSaveRule: (input: CandidateRuleEditInput) => Promise<CollectorDetail>
-  onBind: (input: CandidateRuleEditInput) => void
   onSaveDefinition: (input: UpdateCollectorInput, key: string) => Promise<CollectorDetail>
   onRegenerate: (input?: ExplorationInput) => Promise<void>
 }) {
@@ -53,17 +51,16 @@ export function CollectorConfiguration({
   const { t } = useTranslation('collectorDetail')
   const { user, authEnabled } = useAuth()
   const profiles = useProfiles()
-  const ref = collector.accessProfileRef
+  const ref = sourceBinding(collector)
+  const current = profiles.data?.find(item => item.id === ref?.profileId)
+  const accessLabel = ref ? `${current?.name ?? ref.profileId} · v${ref.version}` : t('settings:access.none')
   const stages = collector.candidate?.gatherSpec?.collect
   const summary = [
     collector.egressPolicy && collector.egressPolicy.mode !== 'direct' && t('settings:network.' + collector.egressPolicy.mode),
     collector.rateLimitOverride && t('config.limits'),
     stages && [stages.list.request, stages.detail?.request].some(request => request?.method === 'POST') && 'POST',
     !!stages?.list.filterVariants?.length && t('config.filters'),
-    boundProfile(collector) && t('settings:tabs.access'),
   ].filter(Boolean).join(' · ')
-  const [selection, setSelection] = useState('')
-  const selected = profiles.data?.find(item => item.id === selection && item.secretState === 'configured')
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [copying, setCopying] = useState(false)
   const canOpenUrl = /^https?:\/\//i.test(collector.sourceUrl)
@@ -88,6 +85,7 @@ export function CollectorConfiguration({
           <span className="configuration-icon teal"><Globe2 /></span>
           <div><h2>{t('config.entryTitle')}</h2></div>
           <DefinitionDialog
+            accessLabel={accessLabel}
             collector={collector}
             disabled={disabled}
             pending={definitionPending}
@@ -108,6 +106,8 @@ export function CollectorConfiguration({
         </dl>
       </article>
     </section>
+    {canReadProfiles(authEnabled, user.role) && <AccessRow collector={collector} profiles={profiles} current={current}
+      label={accessLabel} disabled={disabled || binding || definitionPending} save={onSaveDefinition} />}
     {children}
     <details className="source-output-details source-advanced">
       <summary><Settings2 size={16} />{t('config.advanced')}<span className="text-xs text-muted-foreground">{summary}</span><ChevronDown size={16} /></summary>
@@ -115,28 +115,6 @@ export function CollectorConfiguration({
         {!disabled && <Button size="sm" variant="outline" asChild><Link to={'?' + networkParams}>{t('collectors:sites.network')}</Link></Button>}
         {collector.candidate && <RuleEditorDialog candidate={collector.candidate} disabled={disabled || binding} pending={binding} onSave={onSaveRule} />}
       </div>
-      <dl className="configuration-facts">
-          {canReadProfiles(authEnabled, user.role) && <div>
-            <dt>{t('settings:tabs.access')}</dt>
-            <dd>{ref ? <span className="break-all">{profiles.data?.find(item => item.id === ref.profileId)?.name ?? ref.profileId} · v{ref.version}</span> : t('settings:access.none')}
-              {profiles.isError && <Button variant="ghost" onClick={() => void profiles.refetch()}>{t('common:action.retry')}</Button>}
-              {['administrator', 'engineer'].includes(user.role) && <div className="mt-2 grid gap-2">
-                <small>{t('settings:access.candidate')}</small>
-                {collector.candidate && <>
-                  <select className="min-w-0 rounded border bg-card p-1" aria-label={t('settings:access.choose')} value={selection} disabled={disabled || binding} onChange={e => setSelection(e.target.value)}>
-                    <option value="">{t('settings:access.choose')}</option>
-                    {profiles.data?.filter(item => item.secretState === 'configured').map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
-                  </select>
-                  {collector.egressPolicy?.mode === 'pool' && <p>{t('settings:network.beforeBind')}</p>}
-                  <Button size="sm" variant="outline" disabled={disabled || binding || collector.egressPolicy?.mode === 'pool' || !selected || (ref?.profileId === selected.id && ref.version === selected.version)}
-                    onClick={() => selected && collector.candidate && onBind({ ...candidateInput(collector.candidate, t), accessProfileRef: { profileId: selected.id, version: selected.version, shapeDigest: selected.shapeDigest } })}>
-                    {t('settings:access.bind')}
-                  </Button>
-                </>}
-              </div>}
-            </dd>
-          </div>}
-        </dl>
         {['administrator', 'engineer'].includes(user.role) && <p className="my-2 text-sm">{t('settings:network.source')} · {t('settings:network.' + (collector.egressPolicy?.mode ?? 'direct'))} · {t('settings:network.summary', {
           concurrency: collector.rateLimitOverride?.maxConcurrency ?? t('settings:network.inherit'),
           rps: collector.rateLimitOverride?.requestsPerSecond ?? t('settings:network.inherit'),
@@ -150,9 +128,98 @@ export function CollectorConfiguration({
   )
 }
 
-function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRegenerate }: {
+function sourceBinding(collector: CollectorDetail) {
+  const ref = collector.accessProfileRef ?? collector.candidate?.gatherSpec?.sourceContext?.accessProfileRef
+  return ref && 'accessProfileId' in ref
+    ? { profileId: ref.accessProfileId, version: ref.accessProfileVersionId, shapeDigest: undefined }
+    : ref
+}
+
+function AccessRow({ collector, profiles, current, label, disabled, save }: {
+  collector: CollectorDetail
+  profiles: ReturnType<typeof useProfiles>
+  current?: AccessProfile
+  label: string
+  disabled: boolean
+  save: (input: UpdateCollectorInput, key: string) => Promise<CollectorDetail>
+}) {
+  const { t } = useTranslation('settings')
+  const { user } = useAuth()
+  const admin = user.role === 'administrator'
+  const writable = admin || user.role === 'engineer'
+  const ref = sourceBinding(collector)
+  const [dialog, setDialog] = useState<'create' | 'verify'>()
+  const [selection, setSelection] = useState('')
+  const [createdFailed, setCreatedFailed] = useState(false)
+  const submission = useRef<{ body: string; key: string } | null>(null)
+  const active = profiles.data?.filter(item => item.secretState === 'configured' && !item.disabledAt)
+  const selected = active?.find(item => item.id === selection)
+  const valid = current && current.secretState === 'configured' && !current.disabledAt && current.version === ref?.version
+    && (!ref.shapeDigest || current.shapeDigest === ref.shapeDigest)
+  const pool = collector.egressPolicy?.mode === 'pool'
+  const https = /^https:\/\//i.test(collector.sourceUrl) && URL.canParse(collector.sourceUrl)
+  const blocked = disabled || pool || !https
+
+  async function bind(profile: AccessProfile | null, created = false) {
+    setCreatedFailed(false)
+    if (profile && (profile.secretState !== 'configured' || profile.disabledAt || blocked)) {
+      setCreatedFailed(created)
+      return
+    }
+    const { name, sourceUrl, intent, managementRevision } = collector
+    const accessProfileRef: ProfileBinding | null = profile
+      ? { profileId: profile.id, version: profile.version, shapeDigest: profile.shapeDigest } : null
+    const input = { name, sourceUrl, intent, managementRevision: managementRevision ?? 0, accessProfileRef }
+    const body = JSON.stringify(input)
+    if (submission.current?.body !== body) submission.current = { body, key: crypto.randomUUID() }
+    try {
+      await save(input, submission.current.key)
+      submission.current = null
+      setSelection('')
+    } catch {
+      // The page displays the PATCH error. Distinguish partial success from a failed create.
+      setCreatedFailed(created)
+    }
+  }
+
+  return <section aria-label={t('access.title')} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border bg-card px-3.5 py-3 text-sm">
+    <LockKeyhole size={16} className="text-muted-foreground" />
+    <h2 className="font-semibold">{t('access.title')}</h2>
+    <span className="min-w-0 max-w-60 truncate text-muted-foreground" title={label}>{label}</span>
+    {ref && profiles.isSuccess && <span className={valid ? 'rounded bg-muted px-2 py-1 text-xs' : 'rounded bg-destructive/10 px-2 py-1 text-xs text-destructive'}>
+      {t(valid ? 'access.valid' : 'access.invalid')}
+    </span>}
+    <div className="ml-auto flex flex-wrap items-center gap-2">
+      {profiles.isError && <Button size="sm" variant="ghost" onClick={() => void profiles.refetch()}>{t('common:action.retry')}</Button>}
+      {writable && <>
+        <select className="h-8 w-44 rounded-md border bg-card px-2 text-xs" aria-label={t('access.choose')} value={selection}
+          disabled={blocked || !profiles.isSuccess} onChange={e => setSelection(e.target.value)}>
+          <option value="">{t('access.choose')}</option>
+          {active?.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
+        </select>
+        <Button size="sm" variant="outline" disabled={blocked || !selected || (valid && selected.id === current.id)}
+          onClick={() => selected && void bind(selected)}>{t(ref ? 'access.switch' : 'access.bind')}</Button>
+        {!ref && admin && <Button size="sm" disabled={blocked} onClick={() => setDialog('create')}><Plus />{t('access.create')}</Button>}
+        {ref && <Button size="sm" variant="outline" disabled={disabled} onClick={() => void bind(null)}>{t('access.unbind')}</Button>}
+        {ref && admin && <Button size="sm" variant="outline" disabled={!valid || blocked} onClick={() => setDialog('verify')}>{t('access.verify')}</Button>}
+      </>}
+      {ref && <Button size="sm" variant="ghost" asChild><Link to="/settings?tab=access">{t('access.manage')}</Link></Button>}
+    </div>
+    {writable && (pool || !https || collector.candidate) && <p className="basis-full text-xs text-muted-foreground">
+      {t(pool ? 'network.beforeBind' : !https ? 'access.https' : 'access.candidate')}
+    </p>}
+    {createdFailed && <p role="alert" className="basis-full text-xs text-destructive">{t('access.partial')}</p>}
+    {dialog === 'create' && admin && <AccessProfileDialog action={{ kind: 'create' }} sourceUrl={collector.sourceUrl}
+      close={() => setDialog(undefined)} onCreated={profile => { setSelection(profile.id); void bind(profile, true) }} />}
+    {dialog === 'verify' && admin && current && <AccessProfileDialog action={{ kind: 'verify', profile: current }}
+      sourceUrl={collector.sourceUrl} close={() => setDialog(undefined)} />}
+  </section>
+}
+
+function DefinitionDialog({ accessLabel, collector, disabled, pending: saving, onSave, onRegenerate }: {
   collector: CollectorDetail
   disabled: boolean
+  accessLabel: string
   pending: boolean
   onSave: (input: UpdateCollectorInput, key: string) => Promise<CollectorDetail>
   onRegenerate: (input?: ExplorationInput) => Promise<void>
@@ -228,6 +295,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
         <label><span>{t('overview.facts.sourceUrl')}</span><Input disabled={pending} type="url" className="selector-input" value={draft.sourceUrl} onChange={event => setDraft(current => ({ ...current, sourceUrl: event.target.value }))} /></label>
         <label><span>{t('config.definition.name')}</span><Input disabled={pending} value={draft.name} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} /></label>
         <label><span>{t('config.definition.intent')}</span><Textarea disabled={pending} rows={5} value={draft.intent} onChange={event => setDraft(current => ({ ...current, intent: event.target.value }))} /></label>
+        <p className="break-all text-xs text-muted-foreground">{t('settings:access.current', { label: accessLabel })}</p>
         {network && open && <details open={params.has('network')}><summary className="cursor-pointer text-sm">{t('collectors:sites.network')}</summary><SourceNetwork key={draft.managementRevision} collector={collector} draft={draft} disabled={pending} change={patch => setDraft(current => ({ ...current, ...patch }))} /></details>}
       </div>
       {ruleInputChanged && <Alert><RefreshCw /><AlertTitle>{t('config.definition.newRuleTitle')}</AlertTitle><AlertDescription>{t('config.definition.newRuleDescription')}</AlertDescription></Alert>}
