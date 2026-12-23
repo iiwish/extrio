@@ -22,14 +22,14 @@ export function useWorkspaceLink() {
   return (target: string) => withReturnTo(target, `${pathname}${search}`)
 }
 
-export function useWorkspaceSection<T extends string>(sections: readonly T[], fallback: T, alias?: string) {
+export function useWorkspaceSection<T extends string>(sections: readonly T[], fallback: T) {
   const [params, setParams] = useSearchParams()
-  const requested = (params.get('section') ?? (alias && params.get(alias))) as T
+  const requested = (params.get('tab') ?? params.get('section')) as T
   const value = sections.includes(requested) ? requested : fallback
   return [value, (next: string) => {
     const updated = new URLSearchParams(params)
-    if (alias) updated.delete(alias)
-    updated.set('section', next)
+    updated.delete('section')
+    updated.set('tab', next)
     setParams(updated, { replace: true })
   }] as const
 }

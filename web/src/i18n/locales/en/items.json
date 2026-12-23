@@ -67,6 +67,7 @@
     "publishedLine": "Published {{publishedAt}} · {{revision}}",
     "openSource": "Open source",
     "viewsAria": "Item detail views",
+    "tabFields": "Structured fields",
     "tabContent": "Content",
     "tabRevisions": "Revisions & observations",
     "tabQuality": "Quality decision",

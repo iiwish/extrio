@@ -57,7 +57,6 @@ export function AiRunPage() {
           </Link>
         </Button>}
       </header>
-      <HistoryAttribution value={run.collectionAttribution} />
 
       <Tabs value={section} onValueChange={setSection} className="run-workspace-tabs">
         <div className="run-workspace-nav">
@@ -70,6 +69,7 @@ export function AiRunPage() {
         </div>
 
         <TabsContent value="result" className="run-tab-panel">
+          <HistoryAttribution value={run.collectionAttribution} />
           <AiRunSummary run={run} failed={failed} />
           <DetailPanel className="run-detail-section ai-result-section">
             <header><div><h2>{t('detail.outputHeading')}</h2><p>{resultDescription(t, run)}</p></div>{!run.collectorDeleted && run.reviewStatus === 'ready_review' && <Badge variant="outline" className="ai-review-badge">{t('detail.awaitingReview')}</Badge>}</header>

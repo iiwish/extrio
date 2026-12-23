@@ -59,6 +59,7 @@
     "ruleReviewTab": "规则审核",
     "ruleTab": "规则与证据",
     "resultsTab": "运行与结果",
+    "deliveryTab": "交付",
     "configTab": "采集配置"
   },
   "evidenceSheet": {

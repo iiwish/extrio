@@ -60,7 +60,7 @@ function Schedule({ data }: { data: OverviewSummary }) {
   const first = data.attention[0]
   return <section className="monitor schedule">
     <header><CalendarDays/><h2>{t('schedule.title')}</h2><small>{t('schedule.zone')}</small></header>
-    {data.incidentCount > 0 && first && <Link className="incident" to={data.incidentCount > 1 ? '/collectors' : sourceUrl(first.collectorId) + (first.reason === 'run_failed' ? '' : '?section=config')}>
+    {data.incidentCount > 0 && first && <Link className="incident" to={data.incidentCount > 1 ? '/collectors' : sourceUrl(first.collectorId) + (first.reason === 'delivery_failed' ? '?tab=delivery' : first.reason === 'run_failed' ? '' : '?section=config')}>
       <CircleAlert/>{t('schedule.incidents', { count: data.incidentCount })} · {t('reasons.' + first.reason)}<ArrowRight/>
     </Link>}
     {data.dailySchedule.length ? <div className="events">{data.dailySchedule.map(event =>

@@ -31,3 +31,8 @@
 @media (max-width: 1199px) {
   .item-workbench .item-summary-heading { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
+
+.item-structured-fields > div { display: grid; grid-template-columns: minmax(120px, 24%) minmax(0, 1fr); gap: 16px; padding: 10px 14px; overflow-wrap: anywhere; }
+.item-structured-fields > div + div { border-top: 1px solid var(--border); }
+.item-structured-fields dt { color: var(--muted-foreground); }
+.item-structured-fields dd { white-space: pre-wrap; }

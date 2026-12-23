@@ -46,6 +46,7 @@ export function CollectorConfiguration({
 }) {
   const [params] = useSearchParams()
   const networkParams = new URLSearchParams(params)
+  networkParams.delete('tab')
   networkParams.set('section', 'config')
   networkParams.set('edit', 'definition')
   networkParams.set('network', '1')

@@ -90,7 +90,7 @@ describe('HomePage operational dashboard', () => {
   it('links a delivery incident directly to its source configuration', async () => {
     respond({ ...summary(), incidentCount: 1, attention: [{ collectorId: 'c1', reason: 'delivery_failed' }] })
     renderPage()
-    expect(await screen.findByRole('link', { name: /1 个来源异常.*交付失败/ })).toHaveAttribute('href', '/collectors/c1?section=config')
+    expect(await screen.findByRole('link', { name: /1 个来源异常.*交付失败/ })).toHaveAttribute('href', '/collectors/c1?tab=delivery')
   })
 
   it('does not report zero or healthy when the overview cannot load and offers retry', async () => {

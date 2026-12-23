@@ -120,8 +120,8 @@ export function CollectionFields({ requirement, canEdit, canPublish = false, onE
         {draft && <span className="requirement-unsaved">{t('fields.unsaved')}</span>}
       </div>
       <div className="requirement-field-actions">
-        <Button size="icon-sm" variant="ghost" title={t('collections.versionHistory')} aria-label={t('collections.versionHistory')} onClick={(event) => { dialogTrigger.current = event.currentTarget; setVersionHistoryOpen(true) }}>
-          <History size={14} />
+        <Button size="sm" variant="ghost" title={t('collections.versionHistory')} aria-label={t('collections.versionHistory')} onClick={(event) => { dialogTrigger.current = event.currentTarget; setVersionHistoryOpen(true) }}>
+          <History size={14} />{t('collections.versionHistory')}
         </Button>
         {canEdit && <CollectionFieldTools requirement={requirement} disabled={Boolean(draft) || mutation.isPending || publishMutation.isPending} onImportSource={availableContracts.length ? trigger => { dialogTrigger.current = trigger; setImportSourceOpen(true) } : undefined} />}
         {canEdit && !draft && (

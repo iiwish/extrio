@@ -102,7 +102,7 @@ export function CollectorRuleConfiguration({ collector, disabled, rulePending, o
               {stages.detail && <> · {t('request.detail')} · {stages.detail.request.method ?? 'GET'}</>}
               {!!stages.list.filterVariants?.length && <> · {t('request.variants')} · {stages.list.filterVariants.length}</>}
             </summary>
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">{JSON.stringify({
+            <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">{JSON.stringify({
               listRequest: stages.list.request, detailRequest: stages.detail?.request, filterVariants: stages.list.filterVariants,
             }, null, 2)}</pre>
           </details>}

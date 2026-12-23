@@ -26,7 +26,7 @@ export function ItemPage() {
   const workspaceLink = useWorkspaceLink()
   const [rawContent, setRawContent] = useState(false)
   const query = useQuery({ queryKey: ['item', itemId], queryFn: () => api.item(itemId) })
-  const [section, setSection] = useWorkspaceSection(['content','revisions','quality','lineage'], query.data?.decision === 'rejected' ? 'quality' : 'content')
+  const [section, setSection] = useWorkspaceSection(['content','fields','revisions','quality','lineage'], query.data?.decision === 'rejected' ? 'quality' : 'content')
   const body = useMemo(() => readableContent(query.data?.content ?? ''), [query.data?.content])
   if (query.isLoading) return <div className="page-frame"><Skeleton className="h-96 w-full" /></div>
   const item = query.data
@@ -39,6 +39,8 @@ export function ItemPage() {
     [t('detail.factRegion'), item.region],
     [t('detail.factBudget'), item.budget],
   ].filter(([, value]) => hasUsefulBusinessValue(value))
+  const extracted = item.extractedData && Object.keys(item.extractedData).length
+    ? item.extractedData : { buyer: item.buyer, region: item.region, budget: item.budget }
   const resolution = item.lineage.documentResolution
   const documents = Array.isArray(resolution?.documents) ? resolution.documents as Record<string, unknown>[] : []
   const resolvedIdentity = resolution?.kind === 'eps_public_template_render' && !resolution.error
@@ -65,6 +67,7 @@ export function ItemPage() {
           <div className="run-workspace-nav item-workspace-nav">
             <TabsList variant="line" aria-label={t('detail.viewsAria')}>
               <TabsTrigger value="content"><FileText />{t('detail.tabContent')}</TabsTrigger>
+              <TabsTrigger value="fields"><Braces />{t('detail.tabFields')}</TabsTrigger>
               <TabsTrigger value="revisions"><GitCompareArrows />{t('detail.tabRevisions')}{item.observationHistory.length > 0 && <span className="tab-count neutral">{item.observationHistory.length}</span>}</TabsTrigger>
               <TabsTrigger value="quality"><ShieldCheck />{t('detail.tabQuality')}</TabsTrigger>
               <TabsTrigger value="lineage"><Fingerprint />{t('detail.tabLineage')}</TabsTrigger>
@@ -92,6 +95,15 @@ export function ItemPage() {
               <div className={`item-body-reading${item.content ? '' : ' is-empty'}`}>
                 {rawContent && body.isHtml ? <pre className="item-raw-content">{item.content}</pre> : <p>{body.text || t('detail.bodyMissing')}</p>}
               </div>
+            </DetailPanel>
+          </TabsContent>
+
+          <TabsContent value="fields" className="run-tab-panel item-tab-panel">
+            <DetailPanel className="run-detail-section">
+              <dl className="item-structured-fields">
+                {Object.entries(extracted).map(([key, value]) =>
+                  <div key={key}><dt>{key}</dt><dd>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</dd></div>)}
+              </dl>
             </DetailPanel>
           </TabsContent>
 

@@ -65,6 +65,7 @@
     "publishedLine": "发布 {{publishedAt}} · {{revision}}",
     "openSource": "打开来源",
     "viewsAria": "数据详情视图",
+    "tabFields": "结构化字段",
     "tabContent": "数据内容",
     "tabRevisions": "版本与观察",
     "tabQuality": "质量决定",

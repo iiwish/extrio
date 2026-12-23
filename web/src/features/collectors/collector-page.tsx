@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Braces, ChevronDown, ClipboardCheck, Globe2, Layers3, LayoutDashboard, LoaderCircle, Play, Settings2, Webhook } from 'lucide-react'
+import { Braces, ClipboardCheck, Globe2, Layers3, LayoutDashboard, LoaderCircle, Play, Settings2, Webhook } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom'
@@ -40,7 +40,7 @@ function CollectorWorkspace() {
   const readOnly = user.role !== 'engineer' && user.role !== 'administrator'
   const publishLockReason = user.role === 'reviewer' || user.role === 'administrator' ? null : t('common:roles.publishLocked')
   const query = useQuery({ queryKey: ['collector', collectorId], queryFn: () => api.collector(collectorId) })
-  const [section, setSection] = useWorkspaceSection(['overview','rule','config'], defaultCollectorTab(query.data?.status ?? 'draft'), 'tab')
+  const [section, setSection] = useWorkspaceSection(['overview','rule','config','delivery'], defaultCollectorTab(query.data?.status ?? 'draft'))
   const latestRunQuery = useQuery({
     queryKey: ['run', query.data?.latestRunId],
     queryFn: () => api.runDetail(query.data!.latestRunId!),
@@ -341,6 +341,7 @@ function CollectorWorkspace() {
               <TabsTrigger value="config"><Settings2 />{t('header.configTab')}</TabsTrigger>
               <TabsTrigger value="overview"><LayoutDashboard />{t('header.resultsTab')}</TabsTrigger>
               {candidate && <TabsTrigger value="rule"><ClipboardCheck />{collector.status === 'ready_review' ? t('header.ruleReviewTab') : t('header.ruleTab')}{collector.status === 'ready_review' && pendingDecisionCount > 0 && <span className="tab-count">{pendingDecisionCount}</span>}</TabsTrigger>}
+              <TabsTrigger value="delivery"><Webhook />{t('header.deliveryTab')}</TabsTrigger>
             </TabsList>
           </div>
 
@@ -385,12 +386,12 @@ function CollectorWorkspace() {
             />
             </div>
             </CollectorConfiguration>
-            <details className="source-output-details">
-              <summary><Webhook size={16} />{t('config.outputDetails')}<ChevronDown size={16} /></summary>
-              <WebhookPushPanel collectorId={collector.id} />
-              <DeliveryLogPanel collectorId={collector.id} />
-            </details>
             {!candidate && <div className="source-evidence-actions"><EvidenceExportButton pending={exportEvidence.isPending} onExport={() => exportEvidence.mutate()} /></div>}
+          </TabsContent>
+
+          <TabsContent value="delivery" className="collector-workspace-panel">
+            <WebhookPushPanel collectorId={collector.id} />
+            <DeliveryLogPanel collectorId={collector.id} />
           </TabsContent>
 
           <TabsContent value="rule" className="collector-workspace-panel">

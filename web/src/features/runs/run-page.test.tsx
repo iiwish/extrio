@@ -72,6 +72,7 @@ describe('RunPage information architecture', () => {
         checkpointAfter: { kind: 'coverage', watermark: '2026-10-19' } })))
     renderPage('?section=scope')
     expect(await screen.findByText('历史策略记录，不作为当前覆盖依据')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: '范围与增量' }))
     expect(screen.queryByText('本次窗口已覆盖')).not.toBeInTheDocument()
   })
 
@@ -80,8 +81,9 @@ describe('RunPage information architecture', () => {
       ? collectorWithPath
       : { ...seedRuns[0], status: 'failed', coverageMode: 'observed', paginationStopReason: 'source_rate_limited',
         checkpointAfter: null, coverageProgressAfter: null, items: [] })))
-    renderPage('?section=scope')
+    renderPage('?tab=overview')
     expect(await screen.findByRole('alert')).toHaveTextContent('来源限流，已停止请求')
+    await userEvent.click(screen.getByRole('tab', { name: '范围与增量' }))
     expect(screen.queryByText('本次窗口已覆盖')).not.toBeInTheDocument()
   })
 
@@ -113,6 +115,7 @@ describe('RunPage information architecture', () => {
     const tablist = screen.getByRole('tablist', { name: '运行详情视图' })
     expect(tablist).toHaveAttribute('data-variant', 'line')
     expect(within(tablist).getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      '概览与排障',
       `结果${seedRuns[0].acceptedCount + seedRuns[0].rejectedCount}`,
       '执行过程',
       '范围与增量',
@@ -122,7 +125,10 @@ describe('RunPage information architecture', () => {
     expect(summary).toHaveClass('detail-panel')
     expect(summary).toHaveTextContent(`接收${seedRuns[0].acceptedCount}`)
     expect(summary).toHaveTextContent(`拒绝${seedRuns[0].rejectedCount}`)
+    expect(screen.queryByRole('heading', { name: '数据结果' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: /^结果/ }))
     expect(screen.getByRole('heading', { name: '数据结果' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('运行结果摘要')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Run 执行证据')).not.toBeInTheDocument()
   })
 
@@ -187,9 +193,12 @@ describe('RunPage information architecture', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: '数据结果' })).toHaveFocus())
     expect(screen.getByRole('button', { name: '仅拒绝' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByRole('link', { name: /Accepted test/ })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('link', { name: /Rejected/ })).toHaveLength(2)
+    const rejectedLinks = screen.getAllByRole('link', { name: /Rejected/ })
+    expect(rejectedLinks).toHaveLength(2)
+    expect(new URL(rejectedLinks[0].getAttribute('href')!, 'http://localhost').searchParams.get('returnTo')).toContain('?tab=results&decision=rejected')
     expect(screen.getByRole('link', { name: '前往来源配置' })).toHaveAttribute('href', expect.stringContaining('section=config'))
     expect(screen.getByRole('button', { name: '重新运行' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: '概览与排障' }))
     await userEvent.click(screen.getByRole('button', { name: '查看执行诊断' }))
     await waitFor(() => expect(screen.getByRole('tab', { name: '执行过程' })).toHaveFocus())
     expect(screen.getByRole('tab', { name: '执行过程' })).toHaveAttribute('aria-selected', 'true')
@@ -208,7 +217,7 @@ describe('RunPage information architecture', () => {
     const retry = await screen.findByRole('button', { name: '重新运行' })
     await waitFor(() => expect(retry).toBeEnabled())
     await userEvent.click(retry)
-    expect(await screen.findByText('run_next')).not.toBeVisible()
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('/runs/run_next'))).toBe(true))
     expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([
       [expect.stringContaining(`/collectors/${run.collectorId}/runs`), expect.anything()],
     ])
@@ -223,6 +232,7 @@ describe('RunPage information architecture', () => {
     expect(screen.getByRole('button', { name: '查看执行诊断' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '前往来源配置' })).toHaveAttribute('href', expect.stringContaining('section=config'))
     expect(screen.getByRole('button', { name: '重新运行' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: '概览与排障' }))
     await userEvent.click(screen.getByRole('button', { name: '查看执行诊断' }))
     expect(await screen.findByText(/SOURCE_NETWORK_REJECTED/)).toHaveTextContent('dns_resolution_failed')
   })
@@ -232,7 +242,7 @@ describe('RunPage information architecture', () => {
     await language.changeLanguage('en')
     const run = { ...seedRuns[0], items: [{ ...seedRuns[0].items[0], publishedAt: '字段缺失', title: '原始公告标题' }] }
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => json(String(input).includes('/collectors/') ? collectorWithPath : run)))
-    renderPage('', language)
+    renderPage('?tab=results', language)
     expect(await screen.findByText('原始公告标题')).toBeInTheDocument()
     expect(screen.getByText(/Published Not provided/)).toBeInTheDocument()
     expect(screen.queryByText(/字段缺失/)).not.toBeInTheDocument()
@@ -277,7 +287,10 @@ describe('RunPage information architecture', () => {
     vi.stubGlobal('fetch', fetcher)
     renderPage()
     expect(await screen.findByText('来源已删除')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '数据结果' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: /^结果/ }))
     expect(screen.getByRole('heading', { name: '数据结果' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('运行结果摘要')).not.toBeInTheDocument()
     expect(screen.queryAllByRole('link').some(link => link.getAttribute('href')?.startsWith('/collectors/'))).toBe(false)
     expect(fetcher.mock.calls.some(call => String(call[0]).includes('/collectors/'))).toBe(false)
   })

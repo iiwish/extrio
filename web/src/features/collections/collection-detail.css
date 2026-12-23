@@ -3,36 +3,25 @@
   padding-top: 14px;
 }
 
-.collection-detail-page .collection-detail-header { gap: 14px; }
-.collection-detail-page .requirement-title-row { gap: 12px; }
+.collection-detail-page .collection-detail-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 12px; }
+.collection-detail-page .requirement-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 16px; }
 .collection-detail-page .requirement-title-row h1 { font-size: 19px; line-height: 30px; font-weight: 600; }
-.collection-detail-page .requirement-header-meta { margin-top: 6px; font-size: 12px; line-height: 18px; }
-.collection-detail-page .collection-detail-actions { padding-top: 2px; }
-
-.requirement-overview {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 260px;
-  align-items: start;
-  gap: 32px;
-  padding-bottom: 4px;
-}
-.collection-detail-page .requirement-goal-summary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: 0; border: 0; }
-.collection-detail-page .requirement-goal-summary > span { font-size: 12px; line-height: 18px; }
-.collection-detail-page .requirement-goal-summary p { color: var(--foreground); line-height: 22px; }
-.requirement-overview-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 0; }
-.requirement-overview-facts dt { font-size: 12px; line-height: 18px; color: var(--muted-foreground); margin-bottom: 7px; }
-.requirement-overview-facts dd { font-size: 20px; line-height: 26px; font-weight: 600; margin: 0; }
-.requirement-overview-facts dd span { font-size: 13px; color: var(--muted-foreground); font-weight: 400; }
-
-.collection-detail-page .requirement-alignment-summary { border: 0; padding: 10px 14px; background: var(--muted); color: var(--primary); gap: 12px; }
-.collection-detail-page .requirement-alignment-summary.needs-attention { background: var(--warning-soft); color: var(--warning); }
+.collection-detail-page .requirement-header-meta { margin: 0; gap: 8px; line-height: 18px; }
+.requirement-header-meta span + span::before { content: '·'; margin-right: 8px; }
+.collection-detail-page .requirement-goal-summary { grid-column: 1 / -1; display: flex; gap: 8px; padding: 0; border: 0; }
+.collection-detail-page .requirement-goal-summary > span { flex: none; }
+.collection-detail-page .requirement-goal-summary > div { display: flex; align-items: start; gap: 8px; min-width: 0; }
+.collection-detail-page .requirement-goal-summary p { -webkit-line-clamp: 1; color: var(--foreground); }
+.collection-detail-page .requirement-goal-toggle { flex: none; margin: 0; }
+.collection-detail-page .requirement-alignment-summary.needs-attention { background: var(--warning-soft); color: var(--warning); padding: 2px 10px; border: 0; gap: 8px; }
 .collection-detail-page .requirement-alignment-summary strong { font-weight: 500; }
-.collection-detail-page .requirement-alignment-summary button { background: transparent; border-color: currentColor; box-shadow: none; }
+.collection-detail-page .requirement-alignment-summary button { margin-left: auto; color: inherit; }
+.requirement-source-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-block: 10px; }
 
 .collection-detail-page .requirement-detail-tabs { gap: 0; }
-.collection-detail-page .requirement-detail-tabs > [data-slot="tabs-list"] { gap: 26px; height: 46px; }
+.collection-detail-page .requirement-detail-tabs > [data-slot="tabs-list"] { gap: 26px; height: 38px; }
 .collection-detail-page .requirement-detail-tabs > [data-slot="tabs-list"] > button { padding-inline: 2px; }
-.collection-detail-page .requirement-fields { padding-top: 18px; gap: 14px; }
+.collection-detail-page .requirement-fields { padding-top: 10px; gap: 10px; }
 .collection-detail-page .requirement-fields-toolbar { gap: 10px 20px; }
 .collection-detail-page .requirement-fields-heading > span:first-child { color: var(--foreground); font-weight: 500; }
 .collection-detail-page .requirement-field-state { border: 0; background: var(--muted); color: var(--muted-foreground); padding: 3px 7px; }
@@ -42,7 +31,7 @@
 .collection-detail-page .requirement-fields-scroll,
 .collection-detail-page .collections-table-scroll { border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 .collection-detail-page .requirement-fields-table th { background: var(--background); padding: 11px 16px; }
-.collection-detail-page .requirement-fields-table td { padding: 14px 16px; vertical-align: middle; }
+.collection-detail-page .requirement-fields-table td { padding: 10px 14px; vertical-align: middle; }
 .collection-detail-page .requirement-fields-table tbody tr:last-child td,
 .collection-detail-page .collection-sources-table tbody tr:last-child td { border-bottom: 0; }
 .collection-detail-page .requirement-fields-table tbody tr:hover { background: var(--background); }
@@ -63,27 +52,11 @@
 .collection-detail-page .requirement-source-alignment-col { width: 184px; }
 .collection-detail-page .requirement-source-fields-col { width: 88px; }
 .collection-detail-page .requirement-source-actions-col { width: 52px; }
-.collection-detail-page .collection-sources-table td { vertical-align: middle; padding: 16px 12px; }
+.collection-detail-page .collection-sources-table td { vertical-align: middle; padding: 7px 12px; }
 .collection-detail-page .collection-sources-table th { padding: 11px 12px; }
 .collection-detail-page .collection-sources-table td:first-child,
 .collection-detail-page .collection-sources-table th:first-child { padding-left: 16px; }
 .collection-detail-page .collection-sources-table a strong { font-size: 13px; }
-.collection-detail-page .collection-source-url { display: block; font-size: 12px; line-height: 19px; margin-top: 6px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.collection-detail-page .collection-source-url { display: block; font-size: 12px; line-height: 19px; margin-top: 1px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .collection-detail-page .collection-sources-table td:last-child { padding-inline: 8px; }
 .collection-detail-page .requirement-fields-toolbar.is-editing { padding-top: 12px; }
-
-@media (max-width: 1199px) {
-  .requirement-overview { grid-template-columns: minmax(0, 1fr) 220px; gap: 14px; }
-  .collection-detail-page .collection-detail-actions { gap: 6px; }
-}
-
-.requirement-section-heading, .requirement-section-heading button, .requirement-section-heading h2 button {
-  display: flex; align-items: center; gap: 8px;
-}
-.requirement-section-heading { justify-content: space-between; min-height: 42px; margin-top: 10px; font-size: 14px; font-weight: 600; }
-.requirement-section-heading button { cursor: pointer; }
-.requirement-sections .collections-table-scroll { max-height: 238px; overflow: auto; }
-.requirement-sections .collection-sources-table th { position: sticky; top: 0; background: var(--background); z-index: 1; }
-.collection-detail-page .requirement-sections .collection-sources-table :is(td,th) { padding-block: 7px; }
-.collection-detail-page .requirement-overview { padding-block: 10px; }
-.collection-detail-page .requirement-overview-facts dd { font-size: 14px; line-height: 20px; }

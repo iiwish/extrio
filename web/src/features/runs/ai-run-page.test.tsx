@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { seedAiRuns } from '@/api/fixtures'
 import { AiRunPage } from './ai-run-page'
 
-function renderPage() {
+function renderPage(search = '') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/ai-runs/${seedAiRuns[0].id}`]}>
+      <MemoryRouter initialEntries={[`/ai-runs/${seedAiRuns[0].id}${search}`]}>
         <Routes><Route path="/ai-runs/:aiRunId" element={<AiRunPage />} /></Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -36,6 +36,15 @@ describe('AiRunPage', () => {
     expect(screen.getByRole('heading', { name: '产出与审核' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /审核候选规则/ })).toBeInTheDocument()
     expect(screen.queryByText(seedAiRuns[0].operationId)).not.toBeInTheDocument()
+  })
+
+  it('opens a deep link and keeps the selected tab in the review return URL', async () => {
+    renderPage('?tab=process')
+    expect(await screen.findByRole('tab', { name: '执行过程', selected: true })).toBeVisible()
+    await userEvent.click(screen.getByRole('tab', { name: /模型调用/ }))
+    const link = screen.getByRole('link', { name: /审核候选规则/ })
+    expect(new URL(link.getAttribute('href')!, 'http://localhost').searchParams.get('returnTo')).toBe(`/ai-runs/${seedAiRuns[0].id}?tab=models`)
+    expect(screen.queryByLabelText('AI 任务摘要')).not.toBeInTheDocument()
   })
 
   it('shows model usage metadata without exposing prompts or response bodies', async () => {

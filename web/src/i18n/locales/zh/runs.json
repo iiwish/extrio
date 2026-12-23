@@ -212,6 +212,7 @@
     "viewCollector": "查看采集来源",
     "tabsAria": "运行详情视图",
     "tab": {
+      "overview": "概览与排障",
       "results": "结果",
       "process": "执行过程",
       "scope": "范围与增量",

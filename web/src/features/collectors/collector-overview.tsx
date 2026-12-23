@@ -30,6 +30,7 @@ export function CollectorOverview({ collector, latestRun, latestRunLoading, late
   const { t, i18n } = useTranslation('collectorDetail')
   const [overviewParams] = useSearchParams()
   const configParams = new URLSearchParams(overviewParams)
+  configParams.delete('tab')
   configParams.set('section', 'config')
   const candidate = collector.candidate
   const runUnavailable = Boolean(collector.latestRunId && !latestRun)

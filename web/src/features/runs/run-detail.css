@@ -1,11 +1,11 @@
-.run-workbench .run-page-header { gap: 12px; padding-bottom: 12px; }
+.run-workbench .run-page-header { gap: 12px; min-height: 0; padding-bottom: 6px; }
 .run-workbench .run-page-header > div:first-child { min-width: 0; }
 .run-workbench .run-page-header h1 { font-size: 19px; line-height: 30px; }
 .run-workbench .run-header-subtitle { flex-wrap: wrap; gap: 6px 12px; font-size: 12px; line-height: 18px; }
 .run-workbench .run-header-meta { white-space: normal; }
 .run-workbench .run-source-path { font-weight: 400; }
 .run-workbench .run-header-actions { flex-shrink: 0; flex-wrap: wrap; gap: 8px; }
-.run-workbench .run-workspace-nav { background: transparent; }
+.run-workbench .run-workspace-nav { background: var(--background); }
 .run-workbench .run-workspace-nav [data-slot="tabs-list"] { gap: 14px; }
 .run-workbench .run-workspace-nav [data-slot="tabs-trigger"] { padding-inline: 2px; }
 .run-workbench .run-tab-panel { display: grid; gap: 10px; }
@@ -62,3 +62,4 @@
 .run-workbench .run-issue-group > :last-child { grid-area: 1 / 2 / 3 / 3; margin: 0; }
 .run-workbench .run-diagnosis [data-slot="alert-description"] > button { justify-self: start; }
 .run-workbench .run-technical-details { margin-top: 12px; }
+.run-workbench .run-workspace-tabs { margin-top: 4px; }

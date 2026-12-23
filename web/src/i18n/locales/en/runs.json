@@ -212,6 +212,7 @@
     "viewCollector": "View source",
     "tabsAria": "Run detail views",
     "tab": {
+      "overview": "Overview & diagnosis",
       "results": "Results",
       "process": "Process",
       "scope": "Scope & increments",

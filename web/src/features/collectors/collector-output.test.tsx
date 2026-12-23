@@ -194,10 +194,9 @@ function renderCollectorPage() {
   )
 }
 
-async function openConfigurationTab(user: ReturnType<typeof userEvent.setup>) {
+async function openDeliveryTab(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByText('北京市公共资源交易标讯')
-  await user.click(screen.getByRole('tab', { name: '采集配置' }))
-  await user.click(screen.getByText('数据推送与投递记录'))
+  await user.click(screen.getByRole('tab', { name: '交付' }))
   await screen.findByLabelText('投递目标配置')
 }
 
@@ -221,16 +220,16 @@ describe('Collector output loop surfaces', () => {
   it('refreshes an initially empty delivery log when background delivery completes', async () => {
     stubApi({initiallyEmpty: true})
     renderCollectorPage()
-    await openConfigurationTab(userEvent.setup())
+    await openDeliveryTab(userEvent.setup())
     const panel = screen.getByLabelText('投递记录列表')
     expect(within(panel).getByText('暂无投递记录。发送测试推送或等待新数据触发。')).toBeInTheDocument()
     expect(await within(panel).findByText('已送达', {}, {timeout: 7000})).toBeInTheDocument()
   }, 10000)
 
-  it('renders webhook sinks and the delivery log inside the configuration tab', async () => {
+  it('renders webhook sinks and the delivery log inside the delivery tab', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
 
     const webhookPanel = screen.getByLabelText('投递目标配置')
     expect(within(webhookPanel).getByText('https://hooks.example.com/extrio/beijing')).toBeInTheDocument()
@@ -250,7 +249,7 @@ describe('Collector output loop surfaces', () => {
   it('creates a webhook sink with the typed URL and skips empty secrets', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
 
     await user.click(screen.getByRole('button', { name: '添加投递目标' }))
     await user.type(screen.getByLabelText('Webhook 地址'), 'https://hooks.example.com/extrio/new')
@@ -268,7 +267,7 @@ describe('Collector output loop surfaces', () => {
   it('masks remote credentials and clears them when switching target types', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
     await user.click(screen.getByRole('button', { name: '添加投递目标' }))
     const kind = screen.getByRole('combobox', { name: '目标类型' })
     await user.selectOptions(kind, 'postgres_sink')
@@ -287,7 +286,7 @@ describe('Collector output loop surfaces', () => {
     stubApi({ invalidSink: true })
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
 
     await user.click(screen.getByRole('button', { name: '添加投递目标' }))
     await user.type(screen.getByLabelText('Webhook 地址'), 'https://user:pass@example.com/hook')
@@ -299,7 +298,7 @@ describe('Collector output loop surfaces', () => {
   it('keeps the stored secret when editing and only sends the secret when retyped', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
 
     await user.click(screen.getByRole('button', { name: 'https://hooks.example.com/extrio/beijing 的操作' }))
     await user.click(await screen.findByRole('menuitem', { name: '编辑' }))
@@ -322,7 +321,7 @@ describe('Collector output loop surfaces', () => {
     auth.role = role
     stubApi({ kind, event })
     renderCollectorPage()
-    await openConfigurationTab(userEvent.setup())
+    await openDeliveryTab(userEvent.setup())
     await within(screen.getByLabelText('投递目标配置')).findByText(seedSinks[0].url)
     const button = await screen.findByRole('button', { name: '重新投递 delivery_beijing_0901_c' })
     if (disabled) expect(button).toBeDisabled()
@@ -333,7 +332,7 @@ describe('Collector output loop surfaces', () => {
     stubApi({ kind: 'parquet_directory_sink' })
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
     await user.click(await screen.findByRole('button', { name: `${seedSinks[0].url} 的操作` }))
     await user.click(await screen.findByRole('menuitem', { name: '编辑' }))
     await user.click(screen.getByRole('checkbox', { name: '启用推送' }))
@@ -344,7 +343,7 @@ describe('Collector output loop surfaces', () => {
   it('redelivers a dead-lettered delivery and refreshes its status', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
 
     await user.click(screen.getByRole('button', { name: `重新投递 delivery_beijing_0901_c` }))
 
@@ -359,7 +358,7 @@ describe('Collector output loop surfaces', () => {
   it('expands a delivery row to show the full attempt history', async () => {
     const user = userEvent.setup()
     renderCollectorPage()
-    await openConfigurationTab(user)
+    await openDeliveryTab(user)
 
     await user.click(screen.getByRole('button', { name: '查看投递 delivery_beijing_0901_c 的尝试历史' }))
 

@@ -108,6 +108,7 @@ describe('ItemPage information architecture', () => {
     expect(tablist).toHaveAttribute('data-variant', 'line')
     expect(within(tablist).getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       '数据内容',
+      '结构化字段',
       `版本与观察${item.observationHistory.length}`,
       '质量决定',
       '来源与谱系',
@@ -115,6 +116,15 @@ describe('ItemPage information architecture', () => {
     expect(screen.getByLabelText('数据内容摘要')).toHaveTextContent('规范化数据可用')
     expect(screen.getByLabelText('数据内容摘要')).toHaveClass('detail-panel')
     expect(screen.getByRole('heading', { name: '公告内容' })).toBeInTheDocument()
+  })
+
+  it('isolates structured fields from the reading view', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...item, extractedData: { customKey: 'long value' } })))
+    renderPage()
+    await userEvent.click(await screen.findByRole('tab', { name: '结构化字段' }))
+    expect(screen.getByText('customKey')).toBeVisible()
+    expect(screen.getByText('long value')).toBeVisible()
+    expect(screen.queryByRole('heading', { name: '公告内容' })).not.toBeInTheDocument()
   })
 
   it('groups revision history, quality, and lineage into task views', async () => {
@@ -133,7 +143,7 @@ describe('ItemPage information architecture', () => {
     expect(screen.getByRole('heading', { name: '来源与谱系' })).toBeInTheDocument()
     const technicalDetails = screen.getByText('技术信息').closest('details')
     expect(technicalDetails).not.toHaveAttribute('open')
-    expect(screen.getByRole('link', { name: /查看运行记录/ })).toHaveAttribute('href', `/runs/${item.lineage.runId}?returnTo=${encodeURIComponent(`/items/${item.id}?section=lineage`)}`)
+    expect(screen.getByRole('link', { name: /查看运行记录/ })).toHaveAttribute('href', `/runs/${item.lineage.runId}?returnTo=${encodeURIComponent(`/items/${item.id}?tab=lineage`)}`)
   })
 
   it('surfaces a list/detail title mismatch instead of reporting a false match', async () => {

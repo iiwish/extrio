@@ -59,7 +59,7 @@ export function CollectorManagement({ collector }: { collector: CollectorDetail 
   function edit() {
     const target = `/collectors/${encodeURIComponent(collector.id)}`
     if (location.pathname === target) {
-      const next = new URLSearchParams(params); next.set('section', 'config'); next.set('edit', 'definition')
+      const next = new URLSearchParams(params); next.delete('tab'); next.set('section', 'config'); next.set('edit', 'definition')
       navigate(`${target}?${next}`)
     } else navigate(workspaceLink(`${target}?section=config&edit=definition`))
   }
