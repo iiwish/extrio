@@ -1,4 +1,4 @@
-import { McpGuide } from '@/components/mcp-guide'
+import { AgentPromptCopy, McpGuide } from '@/components/mcp-guide'
 import { useQuery } from '@tanstack/react-query'
 import { Copy, KeyRound, Plus, RefreshCw } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
@@ -98,13 +98,13 @@ export function AgentTokens() {
 
   return <section className="settings-users agent-tokens">
     <header className="settings-users-toolbar">
-      <div><h2><KeyRound />{t('tokens.title')}</h2><p>{t('tokens.description')}</p></div>
-      <div className="flex gap-2">
-        <Button variant="outline" size="icon" aria-label={t('tokens.refresh')} disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw /></Button>
-        <Button disabled={busy} onClick={() => { setError(''); setMode('create') }}><Plus />{t('tokens.create')}</Button>
+      <div><h2><KeyRound />{t('tokens.title')}</h2></div>
+      <div className="token-actions flex flex-wrap items-center gap-2">
+        <AgentPromptCopy />
+        <Button variant="outline" size="icon-sm" aria-label={t('tokens.refresh')} disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw /></Button>
+        <Button size="sm" disabled={busy} onClick={() => { setError(''); setMode('create') }}><Plus />{t('tokens.create')}</Button>
       </div>
     </header>
-    <McpGuide />
     {!mode && error && <p role="alert" className="text-destructive">{error}</p>}
     {query.isError ? <p role="alert">{t('tokens.failure')}</p> : query.isPending ? <p>{t('tokens.load')}</p> :
       <table aria-label={t('tokens.title')}>
@@ -131,6 +131,7 @@ export function AgentTokens() {
         </tr>)}
         {!query.data.length && <tr><td colSpan={7} className="text-center text-muted-foreground">{t('tokens.empty')}</td></tr>}</tbody>
       </table>}
+    <McpGuide />
     <Dialog open={mode !== null} onOpenChange={open => { if (!open) close() }}>
       <DialogContent className="settings-dialog model-settings-dialog agent-dialog" showCloseButton={!busy}>
         <DialogHeader>

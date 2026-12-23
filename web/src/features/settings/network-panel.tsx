@@ -171,11 +171,11 @@ export function NetworkPanel({ writable }: { writable: boolean }) {
   }
   return <div className="grid min-w-0 gap-3 text-sm">
     <section className="rounded-lg border bg-card p-3">
-      <h2 className="mb-4 font-semibold">{t('network.limits')}</h2>
+      <h2 className="mb-2 font-semibold">{t('network.limits')}</h2>
       <QueryError error={settings.error} onRetry={() => void settings.refetch()} />
       {settings.data && <Limits settings={settings.data} writable={writable} />}
     </section>
-    <section className="grid min-w-0 gap-3">
+    <section className="grid min-w-0 gap-2 rounded-lg border bg-card p-3">
       <header className="flex items-center justify-between"><h2 className="font-semibold">{t('network.pools')}</h2>
         {writable && <Button size="sm" onClick={() => setAction({ kind: 'pool' })}>{t('network.addPool')}</Button>}</header>
       <QueryError error={pools.error} onRetry={() => void pools.refetch()} />
@@ -183,8 +183,8 @@ export function NetworkPanel({ writable }: { writable: boolean }) {
       {writable && !!pools.data?.length && <p className="text-muted-foreground">{t('network.testHint')}</p>}
       <Failure error={error} />
       {result && <p role="status" className="break-all">{result}</p>}
-      {pools.data?.map(pool => <article key={pool.id} className="min-w-0 rounded-lg border bg-card">
-        <header className="flex flex-wrap items-center gap-2 p-3">
+      {pools.data?.map(pool => <article key={pool.id} className="min-w-0 border-t">
+        <header className="flex flex-wrap items-center gap-2 py-2">
           <strong className="break-all">{pool.name}</strong>{t('network.' + pool.mode)} · {t(pool.enabled ? 'network.enabled' : 'network.disabled')}
           {writable && <div className="ml-auto">
             <Button variant="ghost" size="sm" onClick={() => setAction({ kind: 'pool', pool })}>{t('network.editPool')}</Button>

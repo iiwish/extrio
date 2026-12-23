@@ -14,7 +14,7 @@ function json(data: unknown) {
 
 const runs: Run[] = [
   { ...seedRuns[0], id: 'run_beijing', collectorName: '北京政府采购意向', status: 'succeeded', acceptedCount: 2, rejectedCount: 0 },
-  { ...seedRuns[0], id: 'run_shanghai', collectorName: '上海政府采购公告', status: 'partially_succeeded', acceptedCount: 3, rejectedCount: 1 },
+  { ...seedRuns[0], id: 'run_shanghai', collectorName: '上海政府采购公告', status: 'partially_succeeded', recoveryBatchId: 'batch', acceptedCount: 3, rejectedCount: 1 },
 ]
 
 function renderPage(initialEntry = '/') {
@@ -48,7 +48,9 @@ describe('RunsPage operational list', () => {
     expect(screen.queryByLabelText('运行概览')).not.toBeInTheDocument()
     expect(toolbar.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(list).getAllByRole('link')).toHaveLength(2)
-    expect(within(list).getByText('范围与停止')).toBeInTheDocument()
+    expect(list).not.toHaveTextContent(/run_beijing|run_shanghai|范围与停止|已验签/)
+    expect(list).toHaveTextContent('补采')
+    expect(list).toHaveTextContent('3 / 1')
   })
 
   it('searches rows by collector name and keeps status filtering available', async () => {
@@ -76,7 +78,8 @@ describe('RunsPage operational list', () => {
 
     const list = await screen.findByLabelText('AI 任务列表')
     expect(screen.getByRole('tab', { name: 'AI 任务' })).toHaveAttribute('aria-selected', 'true')
-    expect(await within(list).findByText('候选规则已生成')).toBeInTheDocument()
+    expect(await within(list).findByText('阶段')).toBeInTheDocument()
+    expect(list).not.toHaveTextContent('候选规则已生成')
     expect(within(list).getByText('10.3k')).toBeInTheDocument()
     expect(within(list).queryByText('op_ai_shanghai_0901')).not.toBeInTheDocument()
   })

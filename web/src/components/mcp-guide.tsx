@@ -28,7 +28,7 @@ const tools = [
   ['propose', 'proposals:create', 'create_proposal'],
 ] as const
 
-function Snippet({ value, prompt }: { value: string, prompt: boolean }) {
+function Snippet({ value, prompt, shortcut = false }: { value: string, prompt: boolean, shortcut?: boolean }) {
   const { t } = useTranslation('settings')
   const [result, setResult] = useState<'copied' | 'failed'>()
   useEffect(() => {
@@ -46,11 +46,16 @@ function Snippet({ value, prompt }: { value: string, prompt: boolean }) {
   return <>
     <button type="button" className="mcp-copy" onClick={copy} aria-live="polite">
       {result === 'copied' ? <><Check />{t('mcp.copied')}</> :
-        <><Copy />{prompt ? t('mcp.copyPrompt') : t('mcp.copyConfig')}</>}
+        <><Copy />{shortcut ? t('mcp.quickCopy') : prompt ? t('mcp.copyPrompt') : t('mcp.copyConfig')}</>}
     </button>
     {result === 'failed' && <p role="alert">{t('mcp.failed')}</p>}
-    <pre tabIndex={0}>{value}</pre>
+    {!shortcut && <pre tabIndex={0}>{value}</pre>}
   </>
+}
+
+export function AgentPromptCopy() {
+  const { t } = useTranslation('settings')
+  return <Snippet value={t('mcp.body')} prompt shortcut />
 }
 
 export function McpGuide({ landing = false }: { landing?: boolean }) {

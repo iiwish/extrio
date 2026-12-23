@@ -48,7 +48,7 @@
     font-size: 12px;
   }
   .list-workspace .item-list-grid { grid-template-columns: minmax(0, 1fr) 74px 98px 80px 88px 112px 24px; }
-  .list-workspace .run-grid { grid-template-columns: minmax(0, 1.3fr) 112px 56px 56px minmax(0, 1fr) 108px 18px; }
+  .list-workspace .run-grid { grid-template-columns: minmax(0, 1fr) 94px 92px 90px 62px 128px 18px; }
   .list-workspace .ai-run-grid { grid-template-columns: minmax(0, 1.4fr) 90px 94px minmax(0, 1fr) 85px 106px 18px; }
   .list-workspace .collector-list-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) 96px 132px minmax(0, 1.1fr) 32px; }
   .list-workspace :is(.item-time-cell strong, .item-key-cell, .item-change-cell small, .object-list-head > span) {

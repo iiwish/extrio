@@ -179,6 +179,7 @@ function DefinitionDialog({ collector, disabled, pending: saving, onSave, onRege
   if (wasOpen !== open) {
     setWasOpen(open)
     if (open) {
+      reload.reset()
       setDraft(initialDraft)
       setError(null)
     }

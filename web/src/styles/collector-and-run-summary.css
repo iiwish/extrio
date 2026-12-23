@@ -325,12 +325,12 @@
 }
 
 .run-object-list .run-grid {
-  grid-template-columns: minmax(230px, 1.8fr) 160px 64px 64px minmax(210px, 1.3fr) 118px 20px;
+  grid-template-columns: minmax(0, 1fr) 132px 140px 135px 90px 155px 20px;
   gap: 14px;
 }
 
 .ai-run-object-list .ai-run-grid {
-  grid-template-columns: minmax(250px, 1.75fr) 118px 112px minmax(165px, 1.1fr) 94px 120px 20px;
+  grid-template-columns: minmax(0, 1.75fr) 118px 112px minmax(130px, 1fr) 86px 120px 20px;
   gap: 14px;
 }
 
@@ -339,10 +339,6 @@
   padding-inline: 14px;
 }
 
-.ai-run-object-list .object-row {
-  min-height: 74px;
-  border-bottom: 1px solid var(--border);
-}
 
 .source-icon.ai {
   border-color: var(--primary-border);
@@ -417,7 +413,7 @@
 }
 
 .run-object-list .object-row {
-  min-height: 74px;
+  min-height: 54px;
   border-top: 0;
   border-bottom: 1px solid var(--border);
 }

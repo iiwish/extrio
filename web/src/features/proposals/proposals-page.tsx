@@ -152,6 +152,7 @@ export function ProposalsPage() {
   const cache = useQueryClient()
   const [params] = useSearchParams()
   const filter = params.get('status') ?? 'pending'
+  const segment = historyStates.includes(filter) ? 'history' : filter
   const status = filter === 'all' || filter === 'history' ? '' : filter
   const action = params.get('action') ?? ''
   const [reviewed, setReviewed] = useState<{ id: string; key: string }>()
@@ -188,8 +189,8 @@ export function ProposalsPage() {
       <header>
         <h1 className="sr-only">{t('proposals.title')}</h1>
         <div className="segmented">
-          {['pending', 'history'].map(key => <Button key={key} size="sm" aria-pressed={filter === key || (key === 'history' && historyStates.includes(filter))}
-            variant={filter === key ? 'secondary' : 'ghost'} onClick={() => filterBy('status', key)}>{t('proposals.' + key)}</Button>)}
+          {['pending', 'history', 'all'].map(key => <Button key={key} size="sm" aria-pressed={segment === key}
+            variant={segment === key ? 'secondary' : 'ghost'} onClick={() => filterBy('status', key)}>{t('proposals.' + key)}</Button>)}
         </div>
         {filter !== 'pending' && <select aria-label={t('proposals.status')} value={filter} onChange={e => filterBy('status', e.target.value)}>
           <option value="history">{t('proposals.history')}</option>

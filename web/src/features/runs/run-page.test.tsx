@@ -81,7 +81,7 @@ describe('RunPage information architecture', () => {
       : { ...seedRuns[0], status: 'failed', coverageMode: 'observed', paginationStopReason: 'source_rate_limited',
         checkpointAfter: null, coverageProgressAfter: null, items: [] })))
     renderPage('?section=scope')
-    expect(await screen.findByText('来源限流，已停止请求')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('来源限流，已停止请求')
     expect(screen.queryByText('本次窗口已覆盖')).not.toBeInTheDocument()
   })
 
@@ -104,7 +104,8 @@ describe('RunPage information architecture', () => {
     const source = new URL(collectorWithPath.sourceUrl)
     await waitFor(() => expect(heading).toHaveTextContent(source.origin))
     expect(heading).not.toHaveTextContent(`${source.pathname}${source.search}`)
-    expect(screen.getByText(`${source.pathname}${source.search}${source.hash}`)).toBeInTheDocument()
+    expect(screen.getByText(source.pathname)).toBeInTheDocument()
+    expect(document.body).not.toHaveTextContent(source.search)
     expect(heading).not.toHaveTextContent(seedRuns[0].id)
     expect(screen.queryByText('运行记录')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: '运行' })).not.toBeInTheDocument()
@@ -134,7 +135,10 @@ describe('RunPage information architecture', () => {
 
     expect(screen.getByRole('heading', { name: '质量结果' })).toBeInTheDocument()
     expect(screen.getByLabelText('运行可信证据')).toHaveTextContent('规则证明已验证')
-    expect(screen.getByText('技术信息')).toBeInTheDocument()
+    const technical = screen.getByText('技术与运行详情')
+    expect(technical.closest('details')).not.toHaveAttribute('open')
+    await userEvent.click(technical)
+    expect(screen.getByText(seedRuns[0].id)).toBeVisible()
     expect(await screen.findByText('原始证据已到期')).toBeInTheDocument()
     expect(screen.getByText('无完整可回放证据')).toBeInTheDocument()
     expect(screen.queryByText('网络边界通过')).not.toBeInTheDocument()
@@ -184,9 +188,30 @@ describe('RunPage information architecture', () => {
     expect(screen.getByRole('button', { name: '仅拒绝' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.queryByRole('link', { name: /Accepted test/ })).not.toBeInTheDocument()
     expect(screen.getAllByRole('link', { name: /Rejected/ })).toHaveLength(2)
+    expect(screen.getByRole('link', { name: '前往来源配置' })).toHaveAttribute('href', expect.stringContaining('section=config'))
+    expect(screen.getByRole('button', { name: '重新运行' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '查看执行诊断' }))
     await waitFor(() => expect(screen.getByRole('tab', { name: '执行过程' })).toHaveFocus())
     expect(screen.getByRole('tab', { name: '执行过程' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('starts a fresh run on the published source and follows the accepted operation', async () => {
+    const run = { ...seedRuns[0], status: 'failed', operationId: null, items: [] }
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (init?.method === 'POST') return json({ resourceId: 'run_next' })
+      if (path.includes('/collectors/')) return json({ ...collectorWithPath, status: 'published', activeOperationId: null })
+      return json(path.endsWith('/run_next') ? { ...run, id: 'run_next', status: 'succeeded' } : run)
+    })
+    vi.stubGlobal('fetch', fetcher)
+    renderPage()
+    const retry = await screen.findByRole('button', { name: '重新运行' })
+    await waitFor(() => expect(retry).toBeEnabled())
+    await userEvent.click(retry)
+    expect(await screen.findByText('run_next')).not.toBeVisible()
+    expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([
+      [expect.stringContaining(`/collectors/${run.collectorId}/runs`), expect.anything()],
+    ])
   })
 
   it('does not send a network failure to rule editing', async () => {
@@ -196,6 +221,8 @@ describe('RunPage information architecture', () => {
     await screen.findByRole('heading', { level: 1 })
     expect(screen.queryByRole('link', { name: '修订采集规则' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '查看执行诊断' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '前往来源配置' })).toHaveAttribute('href', expect.stringContaining('section=config'))
+    expect(screen.getByRole('button', { name: '重新运行' })).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '查看执行诊断' }))
     expect(await screen.findByText(/SOURCE_NETWORK_REJECTED/)).toHaveTextContent('dns_resolution_failed')
   })
@@ -219,7 +246,7 @@ describe('RunPage information architecture', () => {
     renderPage('', language)
     expect(await screen.findByText('2 detail pages not fetched')).toBeInTheDocument()
     expect(screen.getByText('2 records failed quality checks')).toBeInTheDocument()
-    expect(screen.getByText('原始来源诊断')).toBeInTheDocument()
+    expect(screen.queryByText('原始来源诊断')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: "View this run's rejections" }))
     expect(screen.getByRole('button', { name: 'Rejected only' })).toHaveAttribute('aria-pressed', 'true')
   })

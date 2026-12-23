@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { api } from '@/api/client'
+import { api, ApiRequestError } from '@/api/client'
 import { seedCollectors, seedRuns } from '@/api/fixtures'
 import { CollectorPage } from './collector-page'
 import type { CollectorDetail } from '@/api/types'
@@ -414,17 +414,22 @@ it('honors an explicit tab and allows subsequent navigation on a published sourc
 it('resets a failed definition draft when reopened from the network link', async () => {
   authUser.role = 'engineer'
   const source = { ...seedCollectors[0], name: 'Original' }
-  vi.spyOn(api, 'updateCollector').mockRejectedValue(new Error('definition offline'))
+  const conflict = new ApiRequestError({ code: 'UNEXPECTED_RESPONSE', message: 'conflict', requestId: 'qa', retryable: false })
+  // The source conflict code is missing from the generated PlatformError union.
+  conflict.code = 'COLLECTOR_CONFLICT'
+  vi.spyOn(api, 'updateCollector').mockRejectedValue(conflict)
   renderConfiguration(source, true)
   const user = userEvent.setup()
   const dialog = within(await screen.findByRole('dialog'))
   await user.type(dialog.getByRole('textbox', { name: '采集来源名称' }), ' edited')
   await user.click(dialog.getByRole('button', { name: '保存信息' }))
-  await dialog.findByText('definition offline')
+  vi.mocked(api.collector).mockRejectedValueOnce(new Error('reload offline'))
+  await user.click(await dialog.findByRole('button', { name: '重新加载预览' }))
+  await dialog.findByText('reload offline')
   await user.click(dialog.getByRole('button', { name: '取消' }))
   await user.click(await screen.findByText(/高级配置/))
   await user.click(screen.getByRole('link', { name: '代理与限流' }))
   const reopened = within(await screen.findByRole('dialog'))
   expect(reopened.getByRole('textbox', { name: '采集来源名称' })).toHaveValue('Original')
-  expect(reopened.queryByText('definition offline')).toBeNull()
+  expect(reopened.queryByText('reload offline')).toBeNull()
 })

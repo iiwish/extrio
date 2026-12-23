@@ -131,7 +131,7 @@ export function OpsAlerts({ writable }: { writable: boolean }) {
     {query.isLoading && <p role="status">{t('common:state.loading')}</p>}
     {query.isError && <Button variant="outline" onClick={() => void query.refetch()}>{t('common:action.retry')}</Button>}
     {query.data?.length === 0 && <p className="py-6 text-muted-foreground">{t('alerts.empty')}</p>}
-    {query.data?.map(channel => <article key={channel.id} className="ops-alert-row mt-3 border-t pt-3 text-xs">
+    {query.data?.map(channel => <article key={channel.id} className="ops-alert-row mt-2 border-t pt-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <strong className="break-all text-sm">{channel.name}</strong>
         <span className={channel.enabled ? 'text-primary' : 'text-muted-foreground'}>{t(channel.enabled ? 'alerts.enabled' : 'alerts.disabled')}</span>

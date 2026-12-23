@@ -22,19 +22,25 @@ export function RuntimeDiagnosticsSection() {
     {state && <>
       <div className={`runtime-state ${state.ready ? 'success' : 'warning'}`}>{state.ready ? <Check /> : <AlertTriangle />}<strong>{state.ready ? t('runtime.ready') : t(`runtime.reason.${state.reason}`)}</strong></div>
       {!state.ready && state.reason && <p className="runtime-recovery">{t(`runtime.recovery.${state.reason}`)}</p>}
-      <dl className="runtime-facts">
-        <div><dt>{t('runtime.liveWorkers')}</dt><dd>{state.liveWorkers}</dd></div>
-        <div><dt>{t('runtime.queued')}</dt><dd>{state.queue?.queuedJobs ?? '-'}</dd></div>
-        <div><dt>{t('runtime.running')}</dt><dd>{state.queue?.runningJobs ?? '-'}</dd></div>
-        <div><dt>{t('runtime.oldest')}</dt><dd>{t('runtime.seconds', { count: state.queue?.oldestDueSeconds ?? 0 })}</dd></div>
+      <dl className="runtime-health">
+        <div><dt>API</dt><dd>{query.isError ? '—' : t('runtime.connected')}</dd></div>
+        <div><dt>{t('runtime.slots')}</dt><dd>{state.slots ? (['http', 'browser', 'ai'] as const).map(key => {
+          const slot = state.slots![key]
+          return t('network.' + key) + ' ' + slot.used + '/' + slot.limit
+        }).join(' · ') : '—'}</dd></div>
+        <div><dt>{t('runtime.proxy')}</dt><dd>{!state.proxyHealth ? '—' : pools.data?.length === 0 ? t('network.empty') : t('network.health', state.proxyHealth)}</dd></div>
+        <div><dt>OCR / DB</dt><dd>{state.ocr && <span>{t(state.ocr.enabled ? 'runtime.ocrOn' : state.ocr.configured ? 'runtime.ocrOff' : 'runtime.ocrMissing')}</span>} <span className="text-muted-foreground">{t('runtime.database')}</span></dd></div>
       </dl>
-      {state.ocr && <p className="my-2 text-sm">{t('runtime.pdf')} · <span className="rounded border px-2 py-0.5">{t(state.ocr.enabled ? 'runtime.ocrOn' : state.ocr.configured ? 'runtime.ocrOff' : 'runtime.ocrMissing')}</span></p>}
-      {state.slots && <p className="my-2 text-sm">{t('network.usage')} · {(['http', 'browser', 'ai'] as const).map(key => {
-        const slot = state.slots![key]
-        return t('network.' + key) + ' ' + slot.used + '/' + slot.limit
-      }).join(' · ')}</p>}
-      {state.proxyHealth && <p className="my-2 text-sm">{pools.data?.length === 0 ? t('network.empty') : t('network.health', state.proxyHealth)}</p>}
-      {(state.workers ?? []).map((worker) => <div className="runtime-worker" key={worker.id}><code>{worker.id}</code><span>{t(worker.deploymentMatches ? 'runtime.matched' : 'runtime.mismatched')}</span><time>{new Date(worker.lastSeen).toLocaleString(i18n.language)}</time></div>)}
+      <details className="runtime-details">
+        <summary>{t('runtime.details')}</summary>
+        <dl className="runtime-facts">
+          <div><dt>{t('runtime.liveWorkers')}</dt><dd>{state.liveWorkers}</dd></div>
+          <div><dt>{t('runtime.queued')}</dt><dd>{state.queue?.queuedJobs ?? '-'}</dd></div>
+          <div><dt>{t('runtime.running')}</dt><dd>{state.queue?.runningJobs ?? '-'}</dd></div>
+          <div><dt>{t('runtime.oldest')}</dt><dd>{t('runtime.seconds', { count: state.queue?.oldestDueSeconds ?? 0 })}</dd></div>
+        </dl>
+        {(state.workers ?? []).map((worker) => <div className="runtime-worker" key={worker.id}><code>{worker.id}</code><span>{t(worker.deploymentMatches ? 'runtime.matched' : 'runtime.mismatched')}</span><time>{new Date(worker.lastSeen).toLocaleString(i18n.language)}</time></div>)}
+      </details>
     </>}
   </DetailPanel>
 }

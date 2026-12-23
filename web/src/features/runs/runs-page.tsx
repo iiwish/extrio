@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '@/api/client'
 import type { AiRun, Run, RunPage, AiRunPage } from '@/api/types'
-import { StatusBadge } from '@/components/status-badge'
+import { statusLabel } from '@/lib/status'
 import { collectorDisplayName } from '@/features/collectors/collector-presentation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -78,7 +78,7 @@ function CollectionRunsView({ list, filter, search, updateParam }: { list: RunsL
     </div>}>
     <div className="object-list run-object-list">
       <div className="object-list-head run-grid" aria-hidden="true">
-        <span>{t('list.colRun')}</span><span>{t('list.colStatus')}</span><span>{t('list.colAccepted')}</span><span>{t('list.colRejected')}</span><span>{t('list.colScope')}</span><span>{t('list.colTime')}</span><span />
+        <span>{t('list.colRun')}</span><span>{t('list.colStatus')}</span><span>{t('list.colTrigger')}</span><span>{t('list.output')}</span><span>{t('list.elapsed')}</span><span>{t('list.colTime')}</span><span />
       </div>
       {query.isLoading && Array.from({ length: 6 }, (_, index) => <Skeleton className="run-list-skeleton" key={index} />)}
       {filtered.map((run) => <RunRow run={run} key={run.id} />)}
@@ -130,15 +130,12 @@ function RunRow({ run }: { run: Run }) {
   const failed = ['failed', 'timed_out', 'cancelled', 'auth_expired'].includes(run.status)
   return (
     <Link className={`object-row run-grid run-list-row ${failed ? 'has-error' : ''}`} to={workspaceLink(`/runs/${run.id}`)}>
-      <span className="object-primary"><span className="source-icon"><PlayCircle /></span><span><strong>{collectorDisplayName(run.collectorName)}</strong><small title={run.id}>{run.collectorDeleted && <>{t('collectors:management.deleted')} · </>}{run.id}</small></span></span>
-      <StatusBadge status={run.status} />
-      <span className="run-metric-cell"><strong>{run.acceptedCount}</strong><small>{t('row.acceptedUnit')}</small></span>
-      <span className={`run-metric-cell ${run.rejectedCount > 0 ? 'danger' : ''}`}><strong>{run.rejectedCount}</strong><small>{t('row.rejectedUnit')}</small></span>
-      <span className="run-scope-cell">
-        <span><Badge variant="outline">{run.executionMode === 'incremental' ? t('mode.incremental') : run.executionMode === 'initial' ? t('mode.initial') : t('mode.historical')}</Badge><strong>{run.collectionMode === 'list_detail' ? t('row.listAndDetailPages', { list: run.listPagesFetched, fetched: run.detailPagesFetched, discovered: run.detailUrlsDiscovered }) : t('row.listPages', { count: run.listPagesFetched })}</strong></span>
-        <small>{t('row.changeSummary', { count: run.newItems + run.updatedItems, reason: stopReasonLabel(t, run.paginationStopReason) })}</small>
-      </span>
-      <span className="run-time-cell"><strong>{runTimestamp(run, i18n.language)}</strong><small>{run.duration}</small></span>
+      <span className="object-primary"><span><strong>{collectorDisplayName(run.collectorName)}</strong>{run.collectorDeleted && <small>{t('collectors:management.deleted')}</small>}</span></span>
+      <span className={failed ? 'text-destructive' : run.status === 'partially_succeeded' ? 'text-warning' : run.status === 'succeeded' ? 'text-muted-foreground' : 'text-primary'}>{statusLabel(run.status)}</span>
+      <span>{collectionTrigger(t, run)}</span>
+      <span className="tabular-nums">{run.acceptedCount} / {run.rejectedCount}</span>
+      <span>{run.duration}</span>
+      <time dateTime={run.startedAtIso}>{runTimestamp(run, i18n.language)}</time>
       <ArrowRight className="row-arrow" />
     </Link>
   )
@@ -149,11 +146,11 @@ function AiRunRow({ run }: { run: AiRun }) {
   const workspaceLink = useWorkspaceLink()
   const failed = run.status === 'failed'
   return <Link className={`object-row ai-run-grid run-list-row ${failed ? 'has-error' : ''}`} to={workspaceLink(`/ai-runs/${run.id}`)}>
-    <span className="object-primary"><span className="source-icon ai"><Bot /></span><span><strong>{collectorDisplayName(run.collectorName)}</strong><small title={run.sourceUrl}>{run.collectorDeleted && <>{t('collectors:management.deleted')} · </>}{sourcePath(run.sourceUrl)}</small></span></span>
-    <span className="ai-run-kind"><strong>{run.kind === 'rule_repair' ? t('aiRow.kindRuleRepair') : t('aiRow.kindRuleGeneration')}</strong><small>{triggerLabel(t, run.trigger)}</small></span>
+    <span className="object-primary"><span className="source-icon ai"><Bot /></span><span><strong>{collectorDisplayName(run.collectorName)}</strong>{run.collectorDeleted && <small>{t('collectors:management.deleted')}</small>}</span></span>
+    <span className="ai-run-kind"><strong>{run.kind === 'rule_repair' ? t('aiRow.kindRuleRepair') : t('aiRow.kindRuleGeneration')}</strong></span>
     <AiStatusBadge run={run} />
-    <span className="ai-run-result"><strong>{resultLabel(t, run)}</strong><small>{phaseLabel(t, run.phase)} · {run.progress}%</small></span>
-    <span className="run-metric-cell"><strong>{formatTokens(run.modelSummary.totalTokens)}</strong><small>{t('aiRow.invocations', { count: run.modelSummary.invocationCount })}</small></span>
+    <span className="ai-run-result">{phaseLabel(t, run.phase)}</span>
+    <span className="run-metric-cell"><strong>{formatTokens(run.modelSummary.totalTokens)}</strong></span>
     <span className="run-time-cell"><strong>{formatDateTime(run.createdAt)}</strong><small>{formatDuration(t, run.durationMs)}</small></span>
     <ArrowRight className="row-arrow" />
   </Link>
@@ -161,34 +158,16 @@ function AiRunRow({ run }: { run: AiRun }) {
 
 function AiStatusBadge({ run }: { run: AiRun }) {
   const { t } = useTranslation('runs')
-  if (run.collectorDeleted && run.reviewStatus === 'ready_review') return <Badge variant="outline">{t('aiStatus.completed')}</Badge>
+  if (run.collectorDeleted && run.reviewStatus === 'ready_review') return <span>{t('aiStatus.completed')}</span>
   const active = ['queued', 'running', 'finalizing'].includes(run.status)
   const tone = run.status === 'failed' ? 'danger' : run.reviewStatus === 'ready_review' ? 'review' : active ? 'running' : 'success'
   const label = run.status === 'failed' ? t('aiStatus.failed') : run.reviewStatus === 'ready_review' ? t('aiStatus.readyReview') : active ? t('aiStatus.running') : run.reviewStatus === 'published' ? t('aiStatus.published') : t('aiStatus.completed')
+  if (tone === 'success') return <span className="text-muted-foreground">{label}</span>
   return <Badge variant="outline" className={`ai-status-badge ${tone}`}><span />{label}</Badge>
-}
-
-function resultLabel(t: TFunction, run: AiRun) {
-  if (run.resultStatus === 'candidate_ready') return t('result.candidate_ready')
-  if (run.resultStatus === 'no_candidate') return t('result.no_candidate')
-  return t('result.pending')
-}
-
-function triggerLabel(t: TFunction, trigger: AiRun['trigger']) {
-  return { initial_generation: t('trigger.initial_generation'), regeneration: t('trigger.regeneration'), repair: t('trigger.repair') }[trigger]
 }
 
 function phaseLabel(t: TFunction, phase: AiRun['phase']) {
   return { queued: t('phase.queued'), fetching_list: t('phase.fetching_list'), analyzing_structure: t('phase.analyzing_structure'), discovering_details: t('phase.discovering_details'), fetching_details: t('phase.fetching_details'), compiling_rule: t('phase.compiling_rule'), validating: t('phase.validating'), finalizing: t('phase.finalizing'), completed: t('phase.completed') }[phase]
-}
-
-function sourcePath(raw: string) {
-  try {
-    const url = new URL(raw)
-    return `${url.host}${url.pathname === '/' ? '' : url.pathname}`
-  } catch {
-    return raw
-  }
 }
 
 function formatDateTime(value: string) {
@@ -205,11 +184,10 @@ function formatTokens(value: number) {
   return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value)
 }
 
-function stopReasonLabel(t: TFunction, reason: Run['paginationStopReason']) {
-  return {
-    coverage_date_unknown: t('coverage.dateUnknown'), coverage_order_unverified: t('coverage.orderUnverified'),
-    source_window_truncated: t('coverage.sourceTruncated'),
-    source_rate_limited: t('coverage.rateLimited'), source_structure_mismatch: t('coverage.structureMismatch'),
-    not_applicable: t('stopReason.not_applicable'), empty_page: t('stopReason.empty_page'), next_link_exhausted: t('stopReason.next_link_exhausted'), max_pages: t('stopReason.max_pages'), max_items: t('stopReason.max_items'), budget_exhausted: t('stopReason.budget_exhausted'), cross_host_blocked: t('stopReason.cross_host_blocked'), time_window_reached: t('stopReason.time_window_reached'), checkpoint_reached: t('stopReason.checkpoint_reached'), detail_fetch_incomplete: t('stopReason.detail_fetch_incomplete'),
-  }[reason]
+function collectionTrigger(t: TFunction, run: Run) {
+  if (run.runPurpose === 'retry_rejected') return t('coverage.retryRun')
+  if (run.recoveryBatchId) return t('list.recovery')
+  if (run.actorType === 'agent') return 'Agent'
+  // The collection API does not distinguish scheduled and manual starts.
+  return t('list.unspecified')
 }

@@ -138,7 +138,7 @@ export function AccessProfiles() {
     {query.isLoading && <p role="status">{t('common:state.loading')}</p>}
     {query.isError && <Button variant="outline" onClick={() => void query.refetch()}>{t('common:action.retry')}</Button>}
     {query.data?.length === 0 && <p className="py-6 text-muted-foreground">{t('access.empty')}</p>}
-    {query.data?.map(profile => <div key={profile.id} className="mt-2 flex items-center gap-4 border-t pt-3">
+    {query.data?.map(profile => <div key={profile.id} className="mt-2 flex items-center gap-2 border-t pt-2">
       <div className="min-w-0 flex-1"><strong className="break-all">{profile.name} · v{profile.version}</strong>
         <p className="truncate text-xs text-muted-foreground" title={profile.allowedOrigins.join(', ')}>{t('access.' + profile.authType)} · {profile.allowedOrigins.join(', ')}</p>
       </div>

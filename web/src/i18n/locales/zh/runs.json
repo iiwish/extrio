@@ -17,8 +17,28 @@
     "defaultAttempts": "最多 3 次",
     "defaultCooldowns": "30 分钟 / 2 小时 / 6 小时",
     "defaultBudget": "24 小时 · 每轮 3 页 / 50 条",
-    "status": {"cooling_down": "冷却中", "running": "正在接续", "cancelling": "正在停止", "recovered": "接续已验证", "needs_attention": "需要人工处理", "cancelled": "已停止"},
-    "reasonValue": {"source_rate_limited": "来源限流", "continuation_running": "正在执行有界续跑", "continuation_verified": "有界续跑进度已验证", "attempt_limit": "恢复次数或请求预算已用尽", "server_wait_exceeds_deadline": "来源等待时间超过批次期限", "deadline_reached": "批次期限已到", "context_changed": "执行合同发生变化", "progress_changed": "检查点或续跑进度发生变化", "run_not_recoverable": "运行异常，不能自动恢复", "dispatch_rejected": "派发安全检查未通过", "source_unavailable": "来源不可用", "cancel_requested": "已请求停止"}
+    "status": {
+      "cooling_down": "冷却中",
+      "running": "正在接续",
+      "cancelling": "正在停止",
+      "recovered": "接续已验证",
+      "needs_attention": "需要人工处理",
+      "cancelled": "已停止"
+    },
+    "reasonValue": {
+      "source_rate_limited": "来源限流",
+      "continuation_running": "正在执行有界续跑",
+      "continuation_verified": "有界续跑进度已验证",
+      "attempt_limit": "恢复次数或请求预算已用尽",
+      "server_wait_exceeds_deadline": "来源等待时间超过批次期限",
+      "deadline_reached": "批次期限已到",
+      "context_changed": "执行合同发生变化",
+      "progress_changed": "检查点或续跑进度发生变化",
+      "run_not_recoverable": "运行异常，不能自动恢复",
+      "dispatch_rejected": "派发安全检查未通过",
+      "source_unavailable": "来源不可用",
+      "cancel_requested": "已请求停止"
+    }
   },
   "coverage": {
     "rateLimited": "来源限流，已停止请求",
@@ -66,21 +86,26 @@
   },
   "list": {
     "aria": "Run 列表",
-    "colRun": "运行",
-    "colStatus": "终态",
+    "colRun": "来源",
+    "colStatus": "状态",
     "colAccepted": "接收",
     "colRejected": "拒绝",
     "colScope": "范围与停止",
-    "colTime": "开始 / 耗时",
-    "empty": "没有符合当前筛选和搜索的运行。"
+    "colTime": "开始时间",
+    "empty": "没有符合当前筛选和搜索的运行。",
+    "colTrigger": "触发方式",
+    "output": "接收 / 拒收",
+    "elapsed": "耗时",
+    "recovery": "补采",
+    "unspecified": "定时 / 手动"
   },
   "aiList": {
     "aria": "AI 任务列表",
     "colCollector": "采集来源",
     "colTask": "任务",
     "colStatus": "状态",
-    "colResult": "结果",
-    "colModelUsage": "模型消耗",
+    "colResult": "阶段",
+    "colModelUsage": "Tokens",
     "colTime": "开始 / 耗时",
     "empty": "没有符合当前筛选和搜索的 AI 任务。"
   },
@@ -336,7 +361,7 @@
       "artifactModeDesc": "运行证据保留方式"
     },
     "technical": {
-      "heading": "技术信息",
+      "heading": "技术与运行详情",
       "sub": "用于排障与审计"
     },
     "stopReason": {
@@ -355,6 +380,9 @@
       "initial": "首次运行",
       "incremental": "增量运行",
       "historical": "历史运行"
-    }
+    },
+    "configure": "前往来源配置",
+    "rerun": "重新运行",
+    "rerunError": "未能启动运行，请检查来源状态。"
   }
 }

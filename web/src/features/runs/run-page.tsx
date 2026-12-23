@@ -54,6 +54,14 @@ export function RunPage() {
   } })
   const collectorId = query.data?.collectorId ?? ''
   const collectorQuery = useQuery({ queryKey: ['collector', collectorId], queryFn: () => api.collector(collectorId), enabled: Boolean(collectorId) && !query.data?.collectorDeleted, refetchInterval: query => query.state.data?.activeOperationId ? 2000 : false })
+  const rerun = useMutation({
+    mutationFn: (id: string) => api.startRun(id),
+    onSuccess: (accepted, id) => {
+      void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      void queryClient.invalidateQueries({ queryKey: ['collector', id] })
+      navigate(workspaceLink(`/runs/${accepted.resourceId}`))
+    },
+  })
   const retryRejected = useMutation({ mutationFn: () => api.reprocessRejected(collectorId), onSuccess: operation => {
     void queryClient.invalidateQueries({ queryKey: ['runs'] })
     void queryClient.invalidateQueries({ queryKey: ['collector', collectorId] })
@@ -71,6 +79,8 @@ export function RunPage() {
   const pageLimitOnly = ['succeeded', 'partially_succeeded'].includes(run.status) && run.paginationStopReason === 'max_pages' && run.rejectedCount === 0 && missingDetails === 0
   const terminal = ['succeeded', 'partially_succeeded', 'failed', 'cancelled', 'timed_out', 'auth_expired'].includes(run.status)
   const unsuccessful = ['failed', 'cancelled', 'timed_out', 'auth_expired'].includes(run.status)
+  const needsAttention = unsuccessful || run.status === 'partially_succeeded'
+  const canRun = ['administrator', 'engineer'].includes(user.role)
   const terminalLabel = run.status === 'auth_expired' ? t('common:status.auth_expired') : run.status === 'partially_succeeded' ? t('detail.terminal.partially_succeeded') : run.status === 'failed' ? t('detail.terminal.failed') : run.status === 'cancelled' ? t('detail.terminal.cancelled') : run.status === 'timed_out' ? t('detail.terminal.timed_out') : t('detail.terminal.succeeded')
   const phases = run.collectionMode === 'single'
     ? ['queued', 'fetching_list', 'finalizing', 'completed']
@@ -87,6 +97,7 @@ export function RunPage() {
   const source = runSourcePresentation(collectorQuery.data?.sourceUrl, run.collectorName)
   const failureReason = operation?.error?.details?.reason
   const failureGroup = run.status === 'auth_expired' ? 'credentials' : operation?.error?.code === 'SOURCE_NETWORK_REJECTED' ? sourceFailureGroup(String(failureReason ?? '')) : run.status === 'cancelled' ? 'cancelled' : run.status === 'timed_out' ? 'budget' : 'general'
+  const stopIssue = ['source_rate_limited', 'source_window_truncated', 'source_structure_mismatch', 'budget_exhausted', 'cross_host_blocked', 'detail_fetch_incomplete'].includes(run.paginationStopReason)
   const modeLabel = run.runPurpose === 'retry_rejected' ? t('coverage.retryRun') : executionModeLabel(t, run.executionMode)
   const currentBacklog = collectorQuery.data?.qualityBacklogCount ?? run.pendingQualityCount ?? 0
   const historicalCoveragePolicy = Boolean(collectorQuery.data?.collectionPolicy
@@ -106,9 +117,33 @@ export function RunPage() {
           </div>
           <div className="run-header-actions">
             {!terminal && operationId && ['administrator', 'engineer'].includes(user.role) && <Button variant="outline" disabled={cancelMutation.isPending || Boolean(operation?.cancelRequested)} onClick={() => cancelMutation.mutate()}><Square />{operation?.cancelRequested ? t('detail.cancelPending') : t('detail.cancel')}</Button>}
-            {!run.collectorDeleted && <Button asChild variant="outline"><Link to={workspaceLink(`/collectors/${run.collectorId}`)}>{t('detail.viewCollector')} <ArrowRight /></Link></Button>}
+            {!run.collectorDeleted && <Button asChild variant="outline"><Link to={workspaceLink(`/collectors/${run.collectorId}${needsAttention ? '?section=config' : ''}`)}>{t(needsAttention ? 'detail.configure' : 'detail.viewCollector')} <ArrowRight /></Link></Button>}
+            {needsAttention && !run.collectorDeleted && canRun && <Button disabled={rerun.isPending || collectorQuery.data?.status !== 'published' || Boolean(collectorQuery.data.activeOperationId)} onClick={() => rerun.mutate(collectorId)}><RotateCcw />{t('detail.rerun')}</Button>}
           </div>
         </header>
+        {rerun.isError && rerun.variables === collectorId && <Alert variant="destructive"><AlertDescription>{t('detail.rerunError')}</AlertDescription></Alert>}
+        {pageLimitOnly && (
+          <Alert className="run-diagnosis">
+            <AlertTriangle />
+            <AlertTitle>{t('detail.pageLimitTitle')}</AlertTitle>
+            <AlertDescription><strong>{t('detail.pageLimitSummary', { accepted: run.acceptedCount, pages: run.listPagesFetched })}</strong><span>{t('detail.pageLimitHelp')}</span></AlertDescription>
+          </Alert>
+        )}
+        {run.status === 'partially_succeeded' && !pageLimitOnly && (
+          <Alert className="run-diagnosis border-(--warning-border) bg-(--warning-soft)">
+            <AlertTriangle className="text-warning" />
+            <AlertTitle>{t('detail.partialTitle')}</AlertTitle>
+            <AlertDescription>
+              {!['not_applicable', 'next_link_exhausted', 'empty_page'].includes(run.paginationStopReason) && <strong>{paginationStopLabel(t, run.paginationStopReason)}</strong>}
+              {run.rejectedCount > 0 && <div className="run-issue-group"><strong>{t('detail.rejectedGroup', { count: run.rejectedCount })}</strong><span>{t('detail.rejectedHelp')}</span><span className="diagnosis-actions"><Button size="sm" onClick={() => showResults(true)}>{t('detail.viewRejected')}<ArrowRight /></Button>{!run.collectorDeleted && <Button asChild size="sm" variant="outline"><Link to={workspaceLink(`/collectors/${run.collectorId}?section=rule`)}>{t('detail.inspectRule')}</Link></Button>}</span></div>}
+              {missingDetails > 0 && <div className="run-issue-group"><strong>{t('detail.unfetchedGroup', { count: missingDetails })}</strong><span>{t('detail.unfetchedHelp')}</span><Button size="sm" variant="outline" onClick={showExecution}>{t('detail.inspectExecution')}<ArrowRight /></Button></div>}
+              {!missingDetails && !run.rejectedCount && <Button size="sm" variant="outline" onClick={showExecution}>{t('detail.inspectExecution')}<ArrowRight /></Button>}
+              {run.collectorDeleted && <span>{t('collectors:management.deletedNotice')}</span>}
+            </AlertDescription>
+          </Alert>
+        )}
+        {unsuccessful && <Alert variant="destructive" className="run-diagnosis"><AlertTriangle /><AlertTitle>{t('detail.unsuccessfulTitle', { status: terminalLabel })}</AlertTitle><AlertDescription><strong>{failureGroup === 'general' && stopIssue ? paginationStopLabel(t, run.paginationStopReason) : t(`detail.failure.${failureGroup}`)}</strong><span>{t(`detail.recovery.${failureGroup}`)}</span><Button size="sm" variant="outline" onClick={showExecution}>{t('detail.inspectExecution')}<ArrowRight /></Button>{failureGroup === 'structure' && !run.collectorDeleted && <Link to={workspaceLink(`/collectors/${run.collectorId}?section=rule`)}>{t('detail.inspectRule')}</Link>}</AlertDescription></Alert>}
+
         <HistoryAttribution value={run.collectionAttribution} />
 
         <Tabs value={section} onValueChange={setSection} className="run-workspace-tabs">
@@ -139,27 +174,6 @@ export function RunPage() {
             {!terminal && <Alert className="run-diagnosis border-(--success-border) bg-muted"><LoaderCircle className="animate-spin text-success" /><AlertTitle>{t('detail.runningTitle')}</AlertTitle><AlertDescription>{t('detail.runningDesc')}</AlertDescription></Alert>}
             <QueryError error={operationQuery.error} onRetry={() => void operationQuery.refetch()} retrying={operationQuery.isFetching} />
             {cancelMutation.error && <Alert variant="destructive" className="run-diagnosis"><AlertTriangle /><AlertDescription>{cancelMutation.error.message}</AlertDescription></Alert>}
-            {pageLimitOnly && (
-              <Alert className="run-diagnosis">
-                <AlertTriangle />
-                <AlertTitle>{t('detail.pageLimitTitle')}</AlertTitle>
-                <AlertDescription><strong>{t('detail.pageLimitSummary', { accepted: run.acceptedCount, pages: run.listPagesFetched })}</strong><span>{t('detail.pageLimitHelp')}</span></AlertDescription>
-              </Alert>
-            )}
-            {run.status === 'partially_succeeded' && !pageLimitOnly && (
-              <Alert className="run-diagnosis border-(--warning-border) bg-(--warning-soft)">
-                <AlertTriangle className="text-warning" />
-                <AlertTitle>{t('detail.partialTitle')}</AlertTitle>
-                <AlertDescription><strong>{run.summary}</strong>
-                  {run.rejectedCount > 0 && <div className="run-issue-group"><strong>{t('detail.rejectedGroup', { count: run.rejectedCount })}</strong><span>{t('detail.rejectedHelp')}</span><span className="diagnosis-actions"><Button size="sm" onClick={() => showResults(true)}>{t('detail.viewRejected')}<ArrowRight /></Button>{!run.collectorDeleted && <Button asChild size="sm" variant="outline"><Link to={workspaceLink(`/collectors/${run.collectorId}?section=rule`)}>{t('detail.inspectRule')}</Link></Button>}</span></div>}
-                  {missingDetails > 0 && <div className="run-issue-group"><strong>{t('detail.unfetchedGroup', { count: missingDetails })}</strong><span>{t('detail.unfetchedHelp')}</span><Button size="sm" variant="outline" onClick={showExecution}>{t('detail.inspectExecution')}<ArrowRight /></Button></div>}
-                  {!missingDetails && !run.rejectedCount && <Button size="sm" variant="outline" onClick={showExecution}>{t('detail.inspectExecution')}<ArrowRight /></Button>}
-                  {run.collectorDeleted && <span>{t('collectors:management.deletedNotice')}</span>}
-                </AlertDescription>
-              </Alert>
-            )}
-            {unsuccessful && <Alert variant="destructive" className="run-diagnosis"><AlertTriangle /><AlertTitle>{t('detail.unsuccessfulTitle', { status: terminalLabel })}</AlertTitle><AlertDescription><strong>{t(`detail.failure.${failureGroup}`)}</strong><span>{t(`detail.recovery.${failureGroup}`)}</span>{operation?.error?.code && <code>{operation.error.code}{typeof failureReason === 'string' ? ` · ${failureReason}` : ''}</code>}<Button size="sm" variant="outline" onClick={showExecution}>{t('detail.inspectExecution')}<ArrowRight /></Button>{failureGroup === 'structure' && !run.collectorDeleted && <Link to={workspaceLink(`/collectors/${run.collectorId}?section=rule`)}>{t('detail.inspectRule')}</Link>}</AlertDescription></Alert>}
-
             <DetailPanel className="run-detail-section run-items-section">
               <header><div><h2 ref={resultsRef} tabIndex={-1}>{t('detail.itemsHeading')}</h2><p>{t('detail.acceptedRejected', { accepted: run.acceptedCount, rejected: run.rejectedCount })}</p></div><div role="group" aria-label={t('detail.resultFilter')}><Button size="sm" variant={rejectedOnly ? 'ghost' : 'secondary'} aria-pressed={!rejectedOnly} onClick={() => showResults(false)}>{t('detail.allResults')}</Button><Button size="sm" variant={rejectedOnly ? 'secondary' : 'ghost'} aria-pressed={rejectedOnly} onClick={() => showResults(true)}>{t('detail.onlyRejected')}</Button></div></header>
               {rejectedOnly && rejected.length < run.rejectedCount && <p role="status">{t('detail.rejectedLoaded', { count: rejected.length, total: run.rejectedCount })}</p>}
@@ -171,7 +185,6 @@ export function RunPage() {
 
           <TabsContent value="process" className="run-tab-panel">
             <QueryError error={operationQuery.error} onRetry={() => void operationQuery.refetch()} retrying={operationQuery.isFetching} />
-            {unsuccessful && <Alert variant="destructive"><AlertTriangle /><AlertTitle>{t('detail.unsuccessfulTitle', { status: terminalLabel })}</AlertTitle><AlertDescription><strong>{t(`detail.failure.${failureGroup}`)}</strong><span>{t(`detail.recovery.${failureGroup}`)}</span>{operation?.error?.code && <code>{operation.error.code}{typeof failureReason === 'string' ? ` · ${failureReason}` : ''}</code>}</AlertDescription></Alert>}
             <DetailPanel className="run-detail-section run-process-section">
               <header><div><h2>{t('detail.processHeading')}</h2><p>{terminal ? t('detail.progressDone', { status: terminalLabel }) : t('detail.progressCurrent', { phase: labels[currentPhaseIndex] })}</p></div></header>
               <div role="group" className="run-timeline" aria-label={t('detail.timelineAria')}>
@@ -237,6 +250,23 @@ export function RunPage() {
             <RunEvidence run={run} terminal={terminal} />
           </TabsContent>
         </Tabs>
+        <details key={run.id} className="run-technical-details">
+          <summary><Braces /><span><strong>{t('detail.technical.heading')}</strong><small>{t('detail.technical.sub')}</small></span><ArrowRight /></summary>
+          <dl>
+            <div><dt>Run ID</dt><dd><code>{run.id}</code></dd></div>
+            <div><dt>Operation ID</dt><dd><code>{run.operationId ?? 'historical'}</code></dd></div>
+            <div><dt>Collector ID</dt><dd><code>{run.collectorId}</code></dd></div>
+            <div><dt>Rule Version</dt><dd><code>{run.ruleVersion}</code></dd></div>
+            <div><dt>Policy Version</dt><dd><code>{run.policyVersion ?? 'legacy context unavailable'}</code></dd></div>
+            <div><dt>Rule Digest</dt><dd><code>{run.ruleDigest}</code></dd></div>
+            <div><dt>Policy Digest</dt><dd><code>{run.policyDigest ?? 'legacy context unavailable'}</code></dd></div>
+            <div><dt>Attestation</dt><dd><code>{run.ruleAttestationId}</code></dd></div>
+            <div><dt>Signing Key</dt><dd><code>{run.signingKeyId} · rev {run.trustRevision}</code></dd></div>
+            {run.egressSummary && <div><dt>Egress</dt><dd><code>{JSON.stringify(run.egressSummary, ['mode', 'poolId', 'endpointId', 'regionTag'])}</code></dd></div>}
+            {run.localEvidenceDigest && <div><dt>Evidence Digest</dt><dd><code>{run.localEvidenceDigest}</code></dd></div>}
+            {operation?.error && <div><dt>Error</dt><dd><code>{operation.error.code}{typeof failureReason === 'string' && /^[a-z_]{1,64}$/.test(failureReason) ? ` · ${failureReason}` : ''}</code></dd></div>}
+          </dl>
+        </details>
       </div>
     </div>
   )
@@ -246,10 +276,10 @@ function runSourcePresentation(sourceUrl: string | undefined, fallback: string) 
   if (!sourceUrl) return { root: fallback, path: '', full: fallback }
   try {
     const url = new URL(sourceUrl)
-    const path = `${url.pathname}${url.search}${url.hash}`
-    return { root: url.origin, path: path === '/' ? '' : path, full: url.toString() }
+    const path = url.pathname
+    return { root: url.origin, path: path === '/' ? '' : path, full: url.origin + path }
   } catch {
-    return { root: fallback, path: sourceUrl, full: sourceUrl }
+    return { root: fallback, path: '', full: fallback }
   }
 }
 
@@ -287,20 +317,6 @@ function RunEvidence({ run, terminal }: { run: Run; terminal: boolean }) {
       </div>
       <QueryError error={evidenceQuery.error} onRetry={() => void evidenceQuery.refetch()} retrying={evidenceQuery.isFetching} />
       {evidence && <div className="run-evidence-availability"><span>{t('detail.evidenceFiles', { count: evidence.fileCount, bytes: evidence.totalBytes })}{evidence.expiresAt && <small>{t('detail.evidenceExpiry', { date: new Date(evidence.expiresAt).toLocaleString() })}</small>}</span><Button variant="outline" disabled title={t('detail.noReplay')}><RotateCcw />{t('detail.noReplay')}</Button></div>}
-      <details className="run-technical-details">
-        <summary><Braces /><span><strong>{t('detail.technical.heading')}</strong><small>{t('detail.technical.sub')}</small></span><ArrowRight /></summary>
-        <dl>
-          <div><dt>Run ID</dt><dd><code>{run.id}</code></dd></div>
-          <div><dt>Operation ID</dt><dd><code>{run.operationId ?? 'historical'}</code></dd></div>
-          <div><dt>Collector ID</dt><dd><code>{run.collectorId}</code></dd></div>
-          <div><dt>Rule Version</dt><dd><code>{run.ruleVersion}</code></dd></div>
-          <div><dt>Policy Version</dt><dd><code>{run.policyVersion ?? 'legacy context unavailable'}</code></dd></div>
-          <div><dt>Rule Digest</dt><dd><code>{run.ruleDigest}</code></dd></div>
-          <div><dt>Policy Digest</dt><dd><code>{run.policyDigest ?? 'legacy context unavailable'}</code></dd></div>
-          <div><dt>Attestation</dt><dd><code>{run.ruleAttestationId}</code></dd></div>
-          <div><dt>Signing Key</dt><dd><code>{run.signingKeyId} · rev {run.trustRevision}</code></dd></div>
-        </dl>
-      </details>
     </DetailPanel>
   )
 }

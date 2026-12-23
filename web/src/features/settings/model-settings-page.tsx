@@ -488,7 +488,6 @@ function UsersSection({ currentUserId }: { currentUserId: string }) {
     <header className="settings-users-toolbar">
       <div>
         <h2><Users aria-hidden="true" />{t('users.title')}</h2>
-        <p>{t('users.description')}</p>
       </div>
       <Button onClick={() => openCreateUser()}><Plus />{t('users.add')}</Button>
     </header>

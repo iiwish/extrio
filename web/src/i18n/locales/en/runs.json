@@ -17,8 +17,28 @@
     "defaultAttempts": "Up to 3 Attempts",
     "defaultCooldowns": "30 Minutes / 2 Hours / 6 Hours",
     "defaultBudget": "24 Hours · 3 Pages / 50 Items per Run",
-    "status": {"cooling_down": "Cooling Down", "running": "Continuing", "cancelling": "Stopping", "recovered": "Continuation Verified", "needs_attention": "Needs Attention", "cancelled": "Stopped"},
-    "reasonValue": {"source_rate_limited": "Source Rate Limited", "continuation_running": "Bounded Continuation Running", "continuation_verified": "Bounded Progress Verified", "attempt_limit": "Attempt or Request Budget Exhausted", "server_wait_exceeds_deadline": "Source Wait Exceeds Deadline", "deadline_reached": "Batch Deadline Reached", "context_changed": "Execution Contract Changed", "progress_changed": "Checkpoint or Progress Changed", "run_not_recoverable": "Run Requires Manual Review", "dispatch_rejected": "Dispatch Safety Check Failed", "source_unavailable": "Source Unavailable", "cancel_requested": "Stop Requested"}
+    "status": {
+      "cooling_down": "Cooling Down",
+      "running": "Continuing",
+      "cancelling": "Stopping",
+      "recovered": "Continuation Verified",
+      "needs_attention": "Needs Attention",
+      "cancelled": "Stopped"
+    },
+    "reasonValue": {
+      "source_rate_limited": "Source Rate Limited",
+      "continuation_running": "Bounded Continuation Running",
+      "continuation_verified": "Bounded Progress Verified",
+      "attempt_limit": "Attempt or Request Budget Exhausted",
+      "server_wait_exceeds_deadline": "Source Wait Exceeds Deadline",
+      "deadline_reached": "Batch Deadline Reached",
+      "context_changed": "Execution Contract Changed",
+      "progress_changed": "Checkpoint or Progress Changed",
+      "run_not_recoverable": "Run Requires Manual Review",
+      "dispatch_rejected": "Dispatch Safety Check Failed",
+      "source_unavailable": "Source Unavailable",
+      "cancel_requested": "Stop Requested"
+    }
   },
   "coverage": {
     "rateLimited": "Source rate-limited; requests stopped",
@@ -66,21 +86,26 @@
   },
   "list": {
     "aria": "Run list",
-    "colRun": "Run",
-    "colStatus": "Final status",
+    "colRun": "Source",
+    "colStatus": "Status",
     "colAccepted": "Accepted",
     "colRejected": "Rejected",
     "colScope": "Scope & stop",
-    "colTime": "Started / Duration",
-    "empty": "No runs match the current filter and search."
+    "colTime": "Started",
+    "empty": "No runs match the current filter and search.",
+    "colTrigger": "Trigger",
+    "output": "Accepted / Rejected",
+    "elapsed": "Duration",
+    "recovery": "Recovery",
+    "unspecified": "Scheduled / Manual"
   },
   "aiList": {
     "aria": "AI task list",
     "colCollector": "Source",
     "colTask": "Task",
     "colStatus": "Status",
-    "colResult": "Result",
-    "colModelUsage": "Model usage",
+    "colResult": "Phase",
+    "colModelUsage": "Tokens",
     "colTime": "Started / Duration",
     "empty": "No AI tasks match the current filter and search."
   },
@@ -340,7 +365,7 @@
       "artifactModeDesc": "How run evidence is retained"
     },
     "technical": {
-      "heading": "Technical information",
+      "heading": "Technical and run details",
       "sub": "For troubleshooting and audit"
     },
     "stopReason": {
@@ -359,6 +384,9 @@
       "initial": "Initial run",
       "incremental": "Incremental run",
       "historical": "Historical run"
-    }
+    },
+    "configure": "Source settings",
+    "rerun": "Run again",
+    "rerunError": "Could not start a run. Check the source status."
   }
 }

@@ -129,3 +129,8 @@ it('filters historical proposals by type and keeps completed reviews read-only',
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(screen.queryByRole('button', { name: '批准并执行' })).toBeNull()
 })
+
+it('keeps the all segment active on an all-status deep link', async () => {
+  mount('viewer', '/proposals?status=all')
+  expect(await screen.findByRole('button', { name: '全部状态' })).toHaveAttribute('aria-pressed', 'true')
+})
