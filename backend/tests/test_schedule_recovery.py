@@ -251,12 +251,19 @@ def test_cooling_host_and_unavailable_proxy_leave_safe_skip_codes(scheduled_stor
     assert not store.list_runs()
 
 
-def test_upgrade_recovers_breakers_and_corrects_legacy_trigger(tmp_path, monkeypatch, databases):
+@pytest.fixture
+def pre_023_store(tmp_path, monkeypatch, databases):
     store = Store(tmp_path / "upgrade.db", database_url=databases[0])
     previous = {name: path for name, path in store._migration_paths().items() if name < "023"}
     with monkeypatch.context() as patch:
         patch.setattr(store, "_migration_paths", lambda: previous)
         store.initialize(migrate=True)
+    yield store
+    store.close()
+
+
+def test_upgrade_recovers_breakers_and_corrects_legacy_trigger(pre_023_store):
+    store = pre_023_store
     encode = store.dialect.json_param
     stamp = "2026-01-01T08:00:00Z"
     with store.transaction() as conn:
@@ -283,4 +290,76 @@ def test_upgrade_recovers_breakers_and_corrects_legacy_trigger(tmp_path, monkeyp
     schedule = store.get_collector("manual")["schedule"]
     assert schedule["lastTriggeredAt"] is None and schedule["lastSkipReason"] == "RUN_ALREADY_ACTIVE"
     assert schedule["lastSkippedAt"] == stamp
-    store.close()
+
+
+def test_upgrade_orders_breakers_after_actual_dispatch_and_syncs_pause_flags(pre_023_store, monkeypatch):
+    store = pre_023_store
+    encode = store.dialect.json_param
+    whole = "2026-01-01T08:00:00Z"
+    micros = "2026-01-01T08:00:00.123456Z"
+    later = "2026-01-01T09:00:00Z"
+    later_micros = "2026-01-01T09:00:00.123456Z"
+    expected = {
+        "skipped": "consecutive_failures", "claimed": "consecutive_failures", "dispatched": "manual",
+        "legacy": "auth_expired", "null_ids": "auth_expired", "scalar": None, "empty": None, "enabled": None,
+        "same_second": "consecutive_failures", "same_time": "auth_expired",
+    }
+    with store.transaction() as conn:
+        for key in expected:
+            enabled = key == "enabled"
+            paused = key in {"skipped", "claimed", "dispatched", "enabled"}
+            triggered = later if key in {"skipped", "claimed"} else micros if key == "dispatched" else None
+            updated = later if triggered else whole
+            schedule = {**DEFAULT_COLLECTOR_SCHEDULE, "collectorId": key, "enabled": enabled, "paused": paused, "revision": 3}
+            conn.execute("INSERT INTO collectors(id,data,created_at,updated_at) VALUES(?,?,?,?)",
+                         (key, encode({"id": key, "schedule": schedule}), whole, updated))
+            conn.execute("""INSERT INTO collector_schedules(id,collector_id,enabled,revision,last_triggered_at,data,updated_at)
+                            VALUES(?,?,?,3,?,?,?)""",
+                         (key, key, store.dialect.bool_param(enabled), triggered, encode(schedule), updated))
+        for key, status, stamp, reason in [
+            ("skipped", "dispatched", whole, None), ("skipped", "dispatched", micros, None),
+            ("skipped", "skipped", later, "NEW"), ("skipped", "skipped", "2026-01-01T08:30:00Z", "OLD"),
+            ("claimed", "claimed", later, None),
+        ]:
+            updated = later_micros if reason == "NEW" else later if reason == "OLD" else stamp
+            conn.execute("""INSERT INTO schedule_occurrences(occurrence_key,schedule_id,collector_id,scheduled_at,status,reason,
+                            data,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+                         (f"{key}-{status}-{stamp}", key, key, stamp, status, reason, encode({}), stamp, updated))
+
+        def audit(stamp, key, details=None):
+            monkeypatch.setattr("extrio.store.utc_now", lambda: stamp)
+            action = "schedule.auto_paused" if details is None else "access_profile.expired"
+            store._append_audit_event(
+                conn, tenant_id="tests", target_type="collector" if details is None else "access_profile",
+                target_id=key if details is None else "profile",
+                audit={"action": action, "actorId": "system", "requestId": "migration", "details": {"collectorId": key, **(details or {})}},
+                before_digest=None, after_digest=None,
+            )
+
+        audit(micros, "skipped")
+        audit(micros, "claimed")
+        audit(whole, "dispatched")
+        audit(micros, "legacy", {"schedulePaused": True})
+        audit(micros, "null_ids", {"schedulePaused": True, "pausedCollectorIds": None})
+        audit(micros, "scalar", {"pausedCollectorIds": "scalar"})
+        audit(micros, "empty", {"schedulePaused": True, "pausedCollectorIds": []})
+        audit(micros, "same_second")
+        audit(whole, "same_second", {"pausedCollectorIds": ["same_second"]})
+        audit(micros, "same_time")
+        audit(micros, "same_time", {"pausedCollectorIds": ["same_time", "enabled"]})
+
+    store.initialize(migrate=True)
+    with store.connect() as conn:
+        rows = conn.execute("""SELECT s.collector_id,s.pause_reason,s.data,c.data AS collector FROM collector_schedules s
+                               JOIN collectors c ON c.id=s.collector_id""").fetchall()
+        assert {row["collector_id"]: row["pause_reason"] for row in rows} == expected
+        for row in rows:
+            schedule = store.dialect.decode_json(row["data"])
+            assert store.dialect.decode_json(row["collector"])["schedule"] == schedule
+            assert schedule["paused"] is (row["pause_reason"] is not None)
+            assert schedule["pauseReason"] == row["pause_reason"]
+            if row["collector_id"] == "skipped":
+                assert schedule["lastTriggeredAt"] == micros and schedule["lastSkippedAt"] == later_micros
+                assert schedule["lastSkipReason"] == "NEW"
+            if row["collector_id"] == "claimed":
+                assert schedule["lastTriggeredAt"] is None

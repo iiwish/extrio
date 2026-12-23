@@ -607,7 +607,31 @@ async def test_fetch_preserves_signals_and_drains_cancelled_requests(tmp_path, c
         assert all(registered)
 
 
-async def test_http_batches_do_not_grow_global_storage_or_skip_retries(tmp_path):
+async def test_short_503_waits_for_retry_after_then_retries_within_run(tmp_path):
+    starts = []
+    url = "http://127.0.0.1/list"
+
+    def respond(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        starts.append(asyncio.get_running_loop().time())
+        if len(starts) == 1:
+            return httpx.Response(503, headers={"Retry-After": "1"})
+        return httpx.Response(200, text="ok")
+
+    async with SourceNetwork({"127.0.0.1"}, allow_localhost=True, transport=httpx.MockTransport(respond), max_attempts=2) as network:
+        token = _network.set(network)
+        try:
+            assert await CrawleeRuntime(tmp_path)._fetch_many([url]) == {url: "ok"}
+        finally:
+            _network.reset(token)
+        assert len(starts) == 2 and starts[1] - starts[0] >= 1
+        assert not network.host_gates["127.0.0.1"].cooldown and network.rate_limit_response is None
+
+
+async def test_http_batches_do_not_grow_global_storage_or_skip_retries(tmp_path, monkeypatch):
+    # Keep repeated failures within the test's Run budget while exercising all 12 batches.
+    monkeypatch.setattr("extrio.source_network.ADAPTIVE_INTERVAL_LIMIT", 0.25)
     cache = service_locator.storage_instance_manager._cache
 
     def keys():

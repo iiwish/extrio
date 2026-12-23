@@ -523,6 +523,52 @@ async def test_gate_jitter_and_adaptive_intervals_are_bounded_and_recover():
         assert len(samples) == 1
 
 
+@pytest.mark.parametrize("hint", [15, 16])
+async def test_503_deadline_survives_run_close_without_hard_cooldown(monkeypatch, hint):
+    now = 100.0
+    monkeypatch.setattr("extrio.source_network.monotonic", lambda: now)
+    responses = iter([httpx.Response(503, headers={"Retry-After": str(hint)}), httpx.Response(200)])
+    host = "127.0.0.1"
+    url = f"http://{host}/"
+
+    def network():
+        return SourceNetwork({host}, allow_localhost=True, transport=httpx.MockTransport(lambda _: next(responses)))
+
+    async with network() as first:
+        assert (await first.fetch(url)).status == 503
+        gate = first.host_gates[host]
+        gate.observe(503, 0.1, 1)
+        assert gate.ready_at(first) == now + hint and not gate.cooldown
+    now += hint
+    async with network() as second:
+        assert (await second.fetch(url)).status == 200
+        assert second.host_gates[host] is gate
+
+
+async def test_adaptive_pacing_and_recovery_streak_survive_run_close_until_idle():
+    host = "example.test"
+    node = {"id": "route", "default_rps_per_egress": 4, "max_concurrency_per_egress": 4}
+    async with SourceNetwork({host}, jitter=lambda: 0) as first:
+        async with first._host_turn(host, node) as gates:
+            for gate in gates:
+                deadline = gate.retention.when()
+                gate.observe(503, 0.1, None)
+                assert gate.retention.when() > deadline
+                for _ in range(4):
+                    gate.observe(200, 0.1, None)
+    async with SourceNetwork({host}, jitter=lambda: 0) as second:
+        async with second._host_turn(host, node) as reused:
+            assert reused == gates
+            for gate in reused:
+                assert gate.interval() == 0.5 and gate.successes == 4
+                gate.observe(200, 0.1, None)
+                assert gate.interval() == 0.375 and gate.successes == 0
+                gate.observe(200, 0.1, None)
+                gate.retention.cancel()
+                gate._forget()
+                assert gate.interval() == 0.25 and gate.successes == 0
+
+
 async def test_slow_and_recoverable_responses_feed_host_gate(monkeypatch):
     from extrio import source_network
 

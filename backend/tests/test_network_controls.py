@@ -324,6 +324,32 @@ async def test_joint_gates_and_per_run_concurrency(client):
         assert all(y - x >= gap for x, y in zip(times, times[1:], strict=False))
 
 
+async def test_short_429_cools_only_one_proxy_but_slows_both_gates(client):
+    pool = create_pool(client, defaultRpsPerEgress=8)
+    add(client, pool)
+    add(client, pool, port=8081)
+    a, b = route(pool), route(pool)
+    b.current = next(node for node in b.nodes if node["id"] != a.current["id"])
+    host = "93.184.216.34"
+
+    def network(egress, status):
+        transport = httpx.MockTransport(lambda _: httpx.Response(status, headers={"Retry-After": "15"} if status == 429 else {}))
+        return SourceNetwork({host}, egress=egress, transport=transport)
+
+    async with network(a, 429) as first, network(b, 200) as second:
+        with pytest.raises(SourceNetworkError, match="source_rate_limited"):
+            await first.fetch(TARGET)
+        outer = first.host_gates[host]
+        inner = first.egress_gates[host, a.current["id"]]
+        assert outer.adaptive_interval and inner.adaptive_interval
+        assert (await second.fetch(TARGET)).status == 200
+        assert second.host_gates[host] is outer and not outer.cooldown
+        assert inner.cooldown and not second.egress_gates[host, b.current["id"]].cooldown
+        with pytest.raises(SourceNetworkError, match="source_rate_limited"):
+            await first.fetch(TARGET)
+        assert first.requests_used == second.requests_used == 1
+
+
 @pytest.mark.parametrize("status", [403, 429, 500, 200])
 async def test_site_denials_and_failures_never_trip_or_rotate(client, status):
     pool = create_pool(client)

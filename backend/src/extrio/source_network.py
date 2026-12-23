@@ -90,6 +90,7 @@ class SourceResponse:
 
 
 ADAPTIVE_INTERVAL_LIMIT = 15.0
+ADAPTIVE_RETENTION_SECONDS = 300
 RECOVERY_SUCCESSES = 5
 SLOW_RESPONSE_SECONDS = 3.0
 
@@ -106,6 +107,7 @@ class _HostGate:
         self.policies: weakref.WeakKeyDictionary[SourceNetwork, tuple[float, int]] = weakref.WeakKeyDictionary()
         self.in_flight = 0
         self.last_start: float | None = None
+        self.not_before = 0.0
         self.jitter = 0.0
         self.adaptive_interval = 0.0
         self.successes = 0
@@ -126,12 +128,14 @@ class _HostGate:
     def _forget(self):
         self.retention = None
         self.backoff = 30
+        self.adaptive_interval = 0.0
+        self.successes = 0
 
     def blocked(self, hint):
         seconds = hint or self.backoff
         self.backoff = min(3600, self.backoff * 2)
         self.defer(seconds)
-        self.retain(min(seconds, 3600) + 300)
+        self.retain(min(seconds, 3600) + ADAPTIVE_RETENTION_SECONDS)
         return seconds
 
     def defer(self, seconds: int) -> None:
@@ -170,6 +174,12 @@ class _HostGate:
                 self.successes = 0
         else:
             self.successes = 0
+        if status == 503 and hint:
+            # A retryable outage sets a lower bound on starts, even across Runs.
+            self.not_before = max(self.not_before, monotonic() + hint)
+            self.retain(min(hint, 3600) + ADAPTIVE_RETENTION_SECONDS)
+        elif self.adaptive_interval:
+            self.retain(ADAPTIVE_RETENTION_SECONDS)
         self.changed.set()
 
     def ready_at(self, network):
@@ -182,7 +192,8 @@ class _HostGate:
                 raise SourceNetworkError("source_rate_limited")
         if self.in_flight >= min(limit for _, limit in self.policies.values()):
             return float("inf")
-        return 0 if self.last_start is None else self.last_start + self.interval() * (1 + self.jitter)
+        paced = 0 if self.last_start is None else self.last_start + self.interval() * (1 + self.jitter)
+        return max(paced, self.not_before)
 
 
 class HostTotalGate(_HostGate):
@@ -260,9 +271,6 @@ class SourceNetwork:
         self.closed = True
         for gate in (*self.host_gates.values(), *self.egress_gates.values()):
             gate.policies.pop(self, None)
-            if not gate.policies:
-                gate.adaptive_interval = 0.0
-                gate.successes = 0
             gate.changed.set()
         self.host_gates.clear()
         self.egress_gates.clear()
@@ -484,20 +492,18 @@ class SourceNetwork:
                     self.retry_after = max(self.retry_after or 0, hint)
                 for current in gates:
                     current.observe(result.status, elapsed, hint)
-                short_hold = result.status in (429, 503) and hint is not None and hint <= ADAPTIVE_INTERVAL_LIMIT
-                if short_hold:
-                    for current in gates:
-                        current.defer(hint)
+                short_429 = result.status == 429 and hint is not None and hint <= ADAPTIVE_INTERVAL_LIMIT
+                if short_429:
+                    gate.defer(hint)
                 if node:
                     await route.record(node)
-                if result.status == 429 and short_hold:
+                if short_429:
                     # Keep the response for evidence without permanently blocking this Run.
                     if not self._circuit_open:
                         self.rate_limit_response = result
                     raise SourceNetworkError("source_rate_limited")
                 denied = (
                     result.status == 429
-                    or (result.status == 503 and hint is not None and hint > ADAPTIVE_INTERVAL_LIMIT)
                     or (result.status == 403 and not robots)
                     or (
                         result.status == 200
@@ -511,7 +517,7 @@ class SourceNetwork:
                     self.retry_after = max(self.retry_after or 0, delay)
                     if result.status == 403 and self.credentials:
                         self.credentials.probe(403)
-                    if result.status in (429, 503, 200):
+                    if result.status in (429, 200):
                         self._circuit_open = True
                         self.rate_limit_response = result
                         raise SourceNetworkError("source_rate_limited")
