@@ -62,7 +62,7 @@
 ### CL-04 回归与交付证据
 
 - 依赖：CL-03。
-- 文件边界：docs/SSOT.md、docs/product-contract.md、docs/frontend-prototype.md、docs/releases/v0.2-acceptance.md、文档清单、docs/reviews/collector-lifecycle/。
+- 文件边界：docs/SSOT.md、docs/product-contract.md、docs/frontend-prototype.md、docs/releases/v0.2-acceptance.md、文档清单。
 - 命令：backend 中 `uv run pytest`；web 中 `pnpm api:generate`、`pnpm test`、`pnpm build`、`pnpm lint`；文档清单更新及检查；`git diff --check`。
 - 数据库：SQLite 必测；PostgreSQL 使用隔离测试库，不能对用户当前数据库做删改验证；无法运行时明确标注，不宣称双数据库完成验收。
 - 浏览器：隔离数据完成新增、编辑、空白删除、归档、恢复、归属调整、运行中阻断及失败重试；1440x900、1280x800、1132x1028、1024x800 截图检查。

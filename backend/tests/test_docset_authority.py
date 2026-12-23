@@ -16,7 +16,7 @@ def test_rc3_snapshot_does_not_clear_unpublished_dependency_security_fixes() -> 
         assert "CVE-2026-115580" in document
         assert "CVE-2026-115585" in document
         assert "依赖安全修复不包含在已发布 RC3 中" in document
-        assert "dependency-security-20261026/packet.md" in document
+        assert "filelock 4.2.1" in document and "pypdf 6.21.4" in document
         assert "2026-10-23" in document and "2026-10-26" in document
 
 
@@ -95,7 +95,7 @@ def test_stable_handoff_covers_all_acceptance_items_and_preserves_release_gates(
     assert "既有实例未升级" in handoff
     assert "不构成历史或新增高危风险接受" in handoff
     assert "稳定版安全结论和验收结果仍须呈交用户，再取得相应发布授权" in handoff
-    assert 'release-closeout.md' in handoff
+    assert "[RC2 发布记录](v1.0-rc.2.md)" in handoff
     assert 'v1.0-rc.2.md' in handoff
     assert "准备中" not in handoff
     assert "v1.0-rc.3.md" in handoff

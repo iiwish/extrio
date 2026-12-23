@@ -81,7 +81,7 @@ backend/.venv/bin/python scripts/test-tender-catalog.py \
 - 每项 JSON/CSV 保留输入组、行号、原始 URL、历史日期、实际请求和原因；完整分母包含未执行项。完成处理与采集成功分别统计，中断或预算耗尽不报完整采样完成。
 - `ledger.json`、`rows.jsonl`、`matrix.csv`、`summary.json` 及请求 trace/私人样本写在仓库外的规范绝对路径，目录 0700、文件 0600。拒绝软链接路径和仓库内输出；macOS 使用 `/private/tmp` 而不是软链接 `/tmp`。CSV 对公式前缀做安全显示转义，原值保留于 JSON。
 
-完整响应和正文可能包含公开联系人信息，不进入 Git 或发行包。robots 未发布、页面匿名可读均不是商业授权或全文再分发许可。全清单首轮范围见 [执行包](../../docs/reviews/catalog-validation-20261023/packet.md)，首轮原始矩阵口径及工具错误见 [首轮记录](../../docs/reviews/catalog-validation-20261023/verification.md)。处理完成不代表全部入口已采通。
+完整响应和正文可能包含公开联系人信息，不进入 Git 或发行包。robots 未发布、页面匿名可读均不是商业授权或全文再分发许可。处理完成不代表全部入口已采通。
 
 ## 复验矩阵合并
 
@@ -95,7 +95,7 @@ backend/.venv/bin/python scripts/merge-tender-catalog.py \
   --output /private/tmp/catalog-matrix-example
 ```
 
-合并目标必须是仓库外全新的规范绝对路径，采用 0700/0600 权限。输入 manifest/ID、计数、终态和批次顺序须一致，未执行行不能覆盖已有结果。衍生 `matrix.csv` 区分 `baselineStatus`、`latestStatus` 和最新证据；`summary.json` 记录原始物理请求总量与最新归因请求数，不将它们混作“新增采集量”。143 入口复验及三包适配范围见[后续执行包](../../docs/reviews/catalog-followup-20261023/packet.md)，当前矩阵统计和验收边界见[复验结果](../../docs/reviews/catalog-followup-20261023/verification.md)。
+合并目标必须是仓库外全新的规范绝对路径，采用 0700/0600 权限。输入 manifest/ID、计数、终态和批次顺序须一致，未执行行不能覆盖已有结果。衍生 `matrix.csv` 区分 `baselineStatus`、`latestStatus` 和最新证据；`summary.json` 记录原始物理请求总量与最新归因请求数，不将它们混作“新增采集量”。143 个入口的复验及三包适配范围见 [RC3 发布记录](../../docs/releases/v1.0-rc.3.md)。
 
 ## 六站脚本边界
 

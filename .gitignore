@@ -55,3 +55,6 @@ site/
 
 # WorkBuddy agent workspace
 .workbuddy/
+
+# Local QA screenshots, logs and review artifacts
+/docs/reviews/

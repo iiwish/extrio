@@ -30,4 +30,4 @@
 - [x] 用户明确批准产品边界与实施方案。
 - [x] 数据保留、并发、URL 身份、历史追溯和不可恢复边界已定义。
 - [x] 验证仅使用隔离测试数据。
-- [x] RED/GREEN、回归、桌面 QA 与交付记录完成，见 [执行证据](../reviews/source-deletion/execution.md)。
+- [x] RED/GREEN、回归、桌面 QA 与交付记录完成。

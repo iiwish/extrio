@@ -27,7 +27,7 @@ fixed signed rule. It does not validate real-model generation. Historical real
 source runs and G4 observations are not a substitute for a new candidate's soak
 test. P28 has a bounded single-source real-model sample: a rejected title-only
 attempt and a successful title/URL/body candidate with three accepted detail
-samples. See the [closeout evidence](../reviews/release-closeout-2026-09-15/verification.md).
+samples.
 The user waives the 72-hour observation gate for this release on 2026-09-15;
 this is an accepted evidence limitation, not a passed soak test. No long-duration
 reliability or SLA claim follows from the waiver.

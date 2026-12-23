@@ -41,7 +41,7 @@ web/                 React / TypeScript / Vite / Tailwind CSS / shadcn/ui consol
 docs/contracts/      OpenAPI, JSON Schema, examples, extraction semantics
 docs/architecture/   Architecture decisions
 docs/assets/         Images used by the README and public guides
-docs/reviews/        Review records and desktop QA evidence
+docs/releases/       Release records and acceptance criteria
 docker/              Container definitions
 scripts/             Development, verification, and operations utilities
 ```

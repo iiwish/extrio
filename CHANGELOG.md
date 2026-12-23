@@ -4,10 +4,35 @@ All notable changes to Extrio are documented in this file. The project follows
 [Semantic Versioning](https://semver.org/) and keeps pending work under
 `Unreleased`.
 
-## Unreleased
+## [Unreleased]
 
 Stable `v1.0.0` remains unpublished and `Needs_Review`; see the
 [stable handoff](docs/releases/v1.0.0.md).
+
+### Added
+
+- Query immutable Parquet partitions with read-only DuckDB SQL, export portable
+  snapshots, and deliver run data to PostgreSQL, S3, local Parquet directories
+  or DuckDB files through storage sinks.
+- Issue scoped agent tokens and connect through 25 MCP tools over stdio or
+  Streamable HTTP. Two-phase proposals require human approval and check the
+  target revision and digest before applying changes.
+- Store encrypted, versioned AccessProfile credentials, verify access on demand
+  and pause affected schedules when credentials expire.
+- Configure proxy pools and independent host and egress limits with jitter
+  and adaptive AIMD pacing. Manage schedules and traffic policies by host,
+  and investigate clustered failures.
+- Sign controlled POST retrieval requests and filters, queue batch exploration
+  with IntakeBatch, and extract PDF text with optional external OCR.
+- Receive signed operational webhooks for expired credentials, repeated
+  failures, tripped proxy pools and overdue schedules.
+- Retry one rejected observation without moving the checkpoint and inspect
+  the full observation history for an entity.
+
+### Changed
+
+- The desktop console uses compact light and dark themes, URL-backed detail
+  tabs and consistent scrolling across workspaces.
 
 ### Security
 

@@ -27,7 +27,7 @@ and source schedules are not authorized.
 
 - Bounded-recovery dispatch rejection handling and uncertain-result source-creation retries have
   completed source fixes and engineering verification, including failing regression controls,
-  SQLite/PostgreSQL coverage, and desktop journeys. [User review remains pending](docs/reviews/p2-reliability-20261022/verification.md);
+  SQLite/PostgreSQL coverage, and desktop journeys. User review remains pending;
   these fixes are included in the published RC3, not the frozen RC2 artifacts.
 - Keep release status, source commits, and frozen evidence consistent; independently verify each
   changed candidate rather than reusing the RC3 result. RC3's independent artifact and installation

@@ -26,7 +26,7 @@ export EXTRIO_WEB_PORT=5173
 
 Docker 本地评估使用 `docker compose up --build --wait`；独立 PostgreSQL 评估使用 `docker compose -f compose.postgres.yaml up --build --wait`。两种配置是替代关系，不是覆盖叠加。API 默认仅绑定回环，Web 通过代理访问 API。共享持久卷包含数据库（SQLite）、Artifact 和 key；PostgreSQL 数据使用独立卷。普通停止使用 `down`，禁止把 `down -v` 当作停止或升级命令。
 
-这份独立 PostgreSQL Compose 不适用于 maco；maco 必须执行其专用运维约束并使用已注册的共享 PostgreSQL、项目数据库和专用账号。生产部署需要 TLS、`EXTRIO_AUTH_COOKIE_SECURE=true`、非默认数据库口令和受控反向代理；`/metrics` 默认关闭，显式启用后必须限制在可信监控网络。首次安装下载 Chromium 和系统依赖可能耗时，不能跳过浏览器依赖后宣称安装成功。
+生产部署需要 TLS、`EXTRIO_AUTH_COOKIE_SECURE=true`、非默认数据库口令和受控反向代理；`/metrics` 默认关闭，显式启用后必须限制在可信监控网络。首次安装下载 Chromium 和系统依赖可能耗时，不能跳过浏览器依赖后宣称安装成功。
 
 ## Readiness 与升级
 
@@ -78,7 +78,7 @@ HTTP 与浏览器资源共用 DNS/IP/主机边界。限制采用已发布规则�
 
 ## 数据与证据
 
-Item 查询按稳定游标读取，单页最多 200。API 支持 observations/entities 视图及 Collector、Run、decision、entityKey、sourceHost、q 过滤，后续页使用返回的 `nextCursor`，不自行解码或修改。游标无效返回错误，不当作空页。导出最多 100,000 条并受字节上限约束；在完成检查后发送结果，不先返回半份成功文件。CSV 的列名和值防公式注入，JSONL 保留原始数据值。实测规模与环境见 [G3 记录](reviews/g3-2026-09-10/validation.md)，不是生产容量保证。
+Item 查询按稳定游标读取，单页最多 200。API 支持 observations/entities 视图及 Collector、Run、decision、entityKey、sourceHost、q 过滤，后续页使用返回的 `nextCursor`，不自行解码或修改。游标无效返回错误，不当作空页。导出最多 100,000 条并受字节上限约束；在完成检查后发送结果，不先返回半份成功文件。CSV 的列名和值防公式注入，JSONL 保留原始数据值。上述限制不代表生产容量保证。
 
 运行证据接口为 `/api/v1/runs/{runId}/evidence`。本地 `sampled` 保存有 digest 的有限 HTML 证据，`metadata_only` 不保存 raw；失败/取消的 manifest 标记不完整。完整性、缺失、过期、损坏均按真实状态展示。`sampled` 从不启用等价回放；当前本地适配器不提供完整 replayable 引擎，回放按钮保持禁用。
 

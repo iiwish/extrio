@@ -2,68 +2,85 @@
 
 # Extrio
 
-**把网站变成可审计的数据管线。**
+**面向团队与 AI 智能体的可审计网页数据管道。**
 
-AI 起草提取规则，人工审核后发布，<br>
-Worker 确定性执行，采集过程中不调用任何模型。
+AI 起草提取规则，人工审核后用 Ed25519 签名。<br>
+Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
-[快速开始](#快速开始) · [工作原理](#工作原理) · [文档导航](#文档导航) · [官网](https://extrio.ouvo.ai) · [English](README.md)
+[快速开始](#快速开始) · [为什么选择 Extrio](#为什么选择-extrio) · [架构](#架构) · [Python 与 DuckDB](#python-与-duckdb-分析) · [MCP 服务](#mcp-服务与-25-个受控工具) · [安全与治理](#安全与治理) · [English](README.md)
 
+[![RC3 prerelease](https://img.shields.io/badge/Status-RC3_Prerelease-orange)](https://github.com/iiwish/extrio/tree/4f3929202d65601ced4ace3656eb726c64287459)
 [![CI](https://github.com/iiwish/extrio/actions/workflows/ci.yml/badge.svg)](https://github.com/iiwish/extrio/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Status: RC3 Prerelease](https://img.shields.io/badge/Status-RC3_Prerelease-orange.svg)](docs/releases/v1.0-rc.3.md)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg)](backend/pyproject.toml)
+[![MCP](https://img.shields.io/badge/MCP-25_Governed_Tools-6E56CF.svg)](#mcp-服务与-25-个受控工具)
 
 </div>
 
-Extrio 是一个**自托管的网页数据采集平台**，从公开或已获授权的网站采集结构化数据。你不需要手写爬虫，也不需要在每个页面上调用大模型：先描述需要的数据，让模型提出候选规则，查看样本证据后再决定是否发布。每一条记录都能追溯到来源页面、采集它的那次运行，以及生成它的那个已签名规则版本。
+---
 
-Extrio 面向跟踪招投标公告、监管信息和其他公共公告的数据运营团队。在这类工作中，"爬虫跑完了"远远不够，团队需要回答：**采集到了什么、哪些被拒绝了、原因是什么。**
+**今天的招标公告少了，究竟是采购方发得少，还是采集任务提前停了？**
 
-![规则工作区：已发布并冻结的规则，包含列表发现与详情采集两个阶段](docs/assets/screenshots/rule-workspace.png)
+只看总条数，分不清这两种情况。Extrio 是一个可自托管的网页数据采集与分析控制平台，适合持续跟踪招标信息、监管通知和公示公告的团队。它记录翻页停在哪里、抓取了多少个详情页、哪些观测记录没通过质量检查。你可以从 DuckDB 查询结果中的任意一行，追溯到对应的源页面、采集运行和**经 Ed25519 签名的规则版本**。
 
-*控制台中一条已发布的规则。截图来自使用演示数据的本地实例。[查看控制台导览](docs/showcase.md)。*
+![Extrio 规则工作区展示已发布并冻结的规则，包括列表与详情两个阶段](docs/assets/screenshots/rule-workspace.png)
 
-## 工作原理
+*桌面运维控制台支持英文和简体中文，适用于宽度 ≥ 1024 px 的桌面视口。截图来自预置演示数据的本地实例。[查看图文导览](docs/showcase.md)。*
 
-```mermaid
-flowchart LR
-    A["定义数据<br/>字段与输出合同"] --> B["AI 探索来源<br/>候选规则与样本证据"]
-    B --> C{"人工审核"}
-    C -->|修复| B
-    C -->|发布| D["已签名、不可变的<br/>规则版本"]
-    D --> E["确定性 Worker<br/>手动或定时运行"]
-    E --> F["带谱系的数据<br/>CSV、JSONL、Webhook、MCP"]
-```
+> [!NOTE]
+> **分支快照**　本说明对应 `feat/agent-first-analytics` 分支的源码快照 `766fbcc`。最新打标签的预发布版为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)。使用已发布的 RC3 容器镜像前，请先阅读[项目状态与路线图](#项目状态与路线图)。
 
-- **AI 只用于编写规则，不参与运行。** 模型帮助生成和修复规则；采集运行只执行冻结的规则，从不调用模型。同一规则加上同样的响应字节，永远得到同样的结果。
-- **发布权在人手里。** 只有审核员或管理员可以发布规则。已发布版本不可修改，并带有 Ed25519 签名；AI 修复会作为新的候选重新进入审核。
-- **用证据说话，而不只是一个成功标记。** 运行结果会同时列出页数上限、未获取的页面和质量拒绝。每条数据都关联到来源、运行和规则版本，并可导出为签名证据包。
+---
 
 ## 为什么选择 Extrio
 
-| | 手写爬虫<br>（如 Scrapy、Crawlee） | 每次请求调用 LLM 提取 | **Extrio** |
-| --- | --- | --- | --- |
-| 谁来定义提取逻辑 | 工程师写代码 | 模型在每个页面上现场判断 | 模型起草，人工发布 |
-| 采集时的模型调用 | 无 | 每个页面都要调用 | **无** |
-| 变更管控 | 依赖团队的代码评审流程 | 修改提示词或 Schema | **经过审核、签名且不可变的规则版本** |
-| 每条记录的来历 | 需要自行实现 | 取决于具体服务 | **内置：数据、运行、规则版本** |
-| 运维控制台 | 需要自行搭建 | 取决于具体服务 | **自托管，带角色与审计记录** |
+爬虫框架提供编写爬虫的工具。逐页调用大模型可以快速起步，但成本和结果更难预测。Extrio 将 **AI 辅助编写规则**与**确定性执行**分开，让运维人员、分析师和 AI 智能体在同一套流程中协作，每一步都有据可查。
 
-**适合以下场景：**
+| 能力 | 手写爬虫<br>（Scrapy、Crawlee） | 逐页调用大模型提取 | **Extrio** |
+| :--- | :--- | :--- | :--- |
+| **规则编写** | 工程师编写并维护代码 | 针对每个站点调试提示词 | AI 起草和修复，人工核对样本证据 |
+| **运行时调用大模型** | 无 | 每页调用，成本高、结果不确定 | **无，Worker 确定性执行** |
+| **变更控制** | Git PR 和自建 CI | 提示词与数据结构可随时修改 | **Ed25519 签名，版本不可变** |
+| **数据血缘与覆盖证据** | 自行实现 | 取决于供应商 | **内置来源、运行、停止原因、规则摘要和拒收记录** |
+| **分析与 Python 接入** | 自行对接数仓 | JSON 数据 | **不可变 Parquet 分区、沙箱内 DuckDB SQL 查询和 CLI 导出** |
+| **智能体权限治理** | 自行编写封装脚本 | 工具访问缺少边界 | **25 个按权限范围开放的 MCP 工具和两阶段人工审批** |
+| **运维控制台** | 自行开发 | 托管 SaaS | **自托管，提供 RBAC、调度、代理池、运维告警和审计日志** |
 
-- 从一批已知的列表/详情类网站（公告、通知、目录）手动或定时采集；
-- 必须说清楚每条记录从哪里来，并希望提取逻辑的变更先经过审核；
-- 希望借助 AI 减少配置工作，但不允许它自行改变生产行为；
-- 需要自托管：用 SQLite 评估，用 PostgreSQL 部署。
+### 适用场景
+- 数据运营和 Python 团队从已知、定期更新的站点采集结构化记录，如招标网站、采购门户、监管公告和公共目录。
+- 组织需要说明**每条记录来自哪里、哪些记录被拒收、采集使用了哪个规则版本**。
+- AI 智能体需要读取、诊断、探索和提交提案，同时保留人工对生产变更的审批权。
+- 自托管团队希望用零配置的 SQLite 试用，再用 PostgreSQL 16 支撑团队生产环境。
 
-**以下需求请考虑其他方案：** 大规模抓取任意网站或无限滚动页面；需要登录的来源、验证码识别或绕过访问控制；一次性的"和网页对话"式提取；需要 SSO/MFA、高可用的多租户托管服务。控制台面向 1024px 及以上宽度的桌面浏览器。
+### 不在支持范围内
+- 对任意未知网站进行开放式爬取，或采集无限滚动的信息流。
+- 绕过验证码、突破访问控制或采集未经授权的来源。
+- 一次性的“与网页对话”式提取或移动端控制台布局。桌面视口宽度须 **≥ 1024 px**。
+
+---
 
 ## 快速开始
 
-### Docker Compose
+### 1. 连续采集两轮，每轮四条公告（无需 Docker、浏览器或大模型密钥）
 
-安装 Git 和带 Compose 插件的 Docker，然后运行：
+准备好 Python 3.12 和 [uv](https://docs.astral.sh/uv/)，在源码仓库根目录执行以下命令。
+
+```bash
+uv sync --project backend --locked --python 3.12
+uv run --project backend python scripts/benchmark.py --collectors 1 --pages 2
+```
+
+[基准测试脚本](scripts/benchmark.py)启动本地招标网站，发布一条手写并签名的规则，再让真实 Worker 连续运行两次。这里的 `--pages 2` 表示每个采集器运行两次。
+
+```text
+run  status     stop_reason          pages  list  detail  accepted  rejected
+1    succeeded  next_link_exhausted      7     3       4         4         0
+2    succeeded  next_link_exhausted      7     3       4         4         0
+```
+
+**共接收 8 条观测记录，对应 4 条不同的公告。** 第一轮确认 4 条均为新增，第二轮确认 4 条均无变化。脚本退出时自动清理临时存储。
+
+### 2. 在本地运行可持久化的控制台（Docker Compose · SQLite）
 
 ```bash
 git clone https://github.com/iiwish/extrio.git
@@ -71,21 +88,22 @@ cd extrio
 docker compose up --build --wait
 ```
 
-打开 **[http://127.0.0.1:8080](http://127.0.0.1:8080)**，创建首个管理员账号（密码至少 8 位）。服务包含控制台、API 和 Worker，状态保存在具名持久卷中。首次构建会安装浏览器依赖，可能需要几分钟。
+1. 打开 **[http://127.0.0.1:8080](http://127.0.0.1:8080)**，创建首个管理员账号。
+2. 查看预置的招标来源，或在**设置 → 模型**中配置兼容 OpenAI 接口的模型或 Ollama，试用 AI 规则探索和修复。
+3. 用 `docker compose down` 停止服务。省略 `-v` 可保留 SQLite 数据库、密钥和采集产物。
 
-实例会预置一个本地招投标示例来源，便于评估。要用 AI 生成新规则，请在**设置 → 模型设置**中添加模型供应商。内置预设包括 OpenAI、DeepSeek、阿里云百炼和本地 Ollama，也可以添加任何兼容 OpenAI 接口的服务。
-
-停止服务并保留数据：
+### 3. 团队生产环境（Docker Compose · PostgreSQL 16）
 
 ```bash
-docker compose down
+export EXTRIO_POSTGRES_PASSWORD="change-me-to-a-strong-password"
+docker compose -f compose.postgres.yaml up --build --wait
 ```
 
-除非确实要删除持久卷中的数据库、密钥和证据文件，否则不要加 `-v`。默认端口被占用时，可以通过 `EXTRIO_API_PORT` 和 `EXTRIO_WEB_PORT` 指定其他端口。
+`compose.postgres.yaml` 关闭演示数据初始化和自动迁移，要求使用安全 Cookie（`EXTRIO_AUTH_COOKIE_SECURE=true`），并在启动 `api` 与 `worker` 前运行 `extrio-migrate`。通过 TLS 反向代理向团队开放访问时，可用 `EXTRIO_WEB_BIND` 指定监听地址。
 
-### 从源码运行
+### 4. 从源码运行
 
-前置依赖：Git、**Python 3.12**、[uv](https://docs.astral.sh/uv/)、**Node.js 22**，以及 [web/package.json](web/package.json) 中锁定版本的 pnpm。
+需要 **Python 3.12**、[uv](https://docs.astral.sh/uv/)、**Node.js 22** 和 `pnpm`（版本见 [web/package.json](web/package.json)）。
 
 ```bash
 uv sync --project backend --locked --python 3.12
@@ -94,126 +112,209 @@ pnpm --dir web install --frozen-lockfile
 ./scripts/dev.sh
 ```
 
-打开 **[http://127.0.0.1:5173](http://127.0.0.1:5173)**。API 使用 `8000` 端口，登录后可在 `/docs` 查看交互式 API 文档。用 `./scripts/stop.sh` 停止。需要隔离实例时，设置 `EXTRIO_INSTANCE_DIR`、`EXTRIO_API_PORT` 和 `EXTRIO_WEB_PORT`，停止时使用相同的实例目录。
+- 控制台 **[http://127.0.0.1:5173](http://127.0.0.1:5173)** · API **[http://127.0.0.1:8000](http://127.0.0.1:8000)** · 停止服务 `./scripts/stop.sh`
 
-### 不配置模型密钥，先跑一次采集
+---
 
-安装后端依赖后执行：
+## 架构
 
-```bash
-uv run --project backend python scripts/benchmark.py --collectors 1 --pages 1
+**采集需求（collection）**定义数据契约，包括字段和实体识别方式。**采集器（collector）**将来源 URL 和已签名的提取规则绑定到这份契约。每次**运行（run）**都按冻结的规则确定性执行，生成不可变的观测记录和分析分区，并向下游交付数据。
+
+```mermaid
+flowchart TB
+    subgraph Clients["客户端与控制入口"]
+        UI["Web 控制台<br/>React 19 · 桌面 ≥ 1024px"]
+        CLI["extrio CLI<br/>Python & Shell"]
+        MCP["extrio-mcp<br/>stdio / Streamable HTTP"]
+    end
+
+    subgraph Control["控制面 (extrio-api · FastAPI)"]
+        AUTH["默认拒绝的 RBAC<br/>限定权限的令牌 · 二次认证"]
+        PROP["两阶段提案<br/>版本与摘要校验"]
+        EXPLORE["AI 辅助编写与修复<br/>兼容 OpenAI 接口 / Ollama"]
+        SIGN["Ed25519 签名<br/>RFC 8785 规范化摘要"]
+    end
+
+    subgraph Runtime["确定性执行环境 (extrio-worker)"]
+        SCHED["持久化任务与调度<br/>Cron · 错峰 · 检查点 · 熔断"]
+        NET["双层网络控制<br/>主机与出口限流 · Jitter/AIMD · 代理池"]
+        PROF["AccessProfile 与网络出口<br/>加密凭据 · SSRF 防护"]
+        EXEC["规则引擎<br/>GET/POST · 筛选 · HTML/JSON/PDF/OCR · Playwright"]
+    end
+
+    subgraph Data["存储、分析与交付"]
+        DB[("SQLite (WAL) / PostgreSQL 16<br/>状态 · 审计 · 血缘")]
+        LAKE[("不可变 Parquet 分区<br/>沙箱内 DuckDB 视图")]
+        SINKS["交付与运维告警<br/>Webhook · PG · S3 Parquet · DuckDB"]
+    end
+
+    UI & CLI & MCP --> AUTH
+    AUTH --> PROP
+    AUTH --> EXPLORE
+    EXPLORE -->|"候选规则与样本证据"| PROP
+    PROP -->|"人工审批"| SIGN
+    SIGN -->|"不可变规则版本"| DB
+
+    DB --> SCHED --> EXEC
+    EXEC --> NET --> PROF
+    EXEC -->|"接收与拒收的观测记录"| DB
+    EXEC -->|"原子切换数据版本"| LAKE
+    EXEC -->|"重试与签名告警"| SINKS
+    AUTH -->|"只读 SQL 与查询"| LAKE
 ```
 
-该命令用一条手写的签名规则，通过真实 Worker 采集内置的本地来源，数据写入临时目录。它不访问第三方网站、不产生费用，也不影响已有实例。这是执行链路的冒烟测试，不是兼容性或容量基准。
+---
 
-## 功能
+## Python 与 DuckDB 分析
 
-| 领域 | 能力 |
-| --- | --- |
-| 来源 | 静态 HTML 和 JSON、列表到详情的采集流程、声明式分页，以及用 Playwright 有限度地渲染脚本生成的页面。支持导入 URL 列表并逐条校验。 |
-| AI 辅助 | 带样本证据的规则生成与修复、结构化任务历史、尝试记录和模型用量。支持兼容 OpenAI 接口的供应商，包括本地 Ollama。活动日志不保存原始提示词和模型响应。 |
-| 数据质量 | 字段合同、类型规范化、身份与指纹字段、带原因的接收/拒绝记录、修订和观测历史。 |
-| 增量采集 | 针对受支持的按日期排序来源，提供检查点和受控时间窗口；不支持任意游标。 |
-| 治理 | 管理员、工程师、审核员、只读用户四种角色；人工发布、签名规则证明和审计记录。暂不强制独立双人审批。 |
-| 数据交付 | CSV、JSONL、DuckDB 和 Parquet 导出、带稳定投递 ID 和重试的 Webhook、签名证据包，以及 MCP 服务。 |
-| 运维 | 持久化任务、定时计划、`/healthz` 与 `/readyz`、`extrio-doctor` 诊断、备份恢复、密钥轮换，以及可选开启的 Prometheus 指标。 |
-| 存储 | SQLite（WAL）用于评估，PostgreSQL 16 用于部署，证据文件存放在文件系统中。 |
-| 控制台 | 中英文双语的桌面 Web 控制台。 |
-
-## 分析与存储交付
-
-管理员在设置中签发 Scoped Agent Token。L1 使用 `data:read` 查询数据，使用 `data:export` 导出，使用 `analytics:query` 在沙箱中查询 SQL。AI 探索和修复需要 `ai:explore`。L2 由工程师凭 `runs:trigger` 等作用域执行授权操作。L3 通过 `proposals:create` 提交提案，真人核对摘要和版本后审批，回执关联审计事件。HTTP MCP 的 `query_analytics_sql`、`create_proposal` 与 `get_proposal` 使用同一控制面。
-
-Worker 自动发布只读 Parquet 分区和 DuckDB 目录。独立快照可离线读取。以下命令使用已注入的 `EXTRIO_API_TOKEN`。
+在**设置 → Agent Token**中签发限定权限范围的令牌，例如授予 `data:read`、`analytics:query` 和 `data:export`。通过密钥管理器注入以下环境变量。
 
 ```bash
-uv run --project backend extrio data sql --collection ID --sql 'SELECT count(*) FROM latest_accepted_entities'
-uv run --project backend extrio data export --collection ID --format duckdb --output snapshot.duckdb
-uv run --project backend extrio data export --collection ID --format parquet --view latest_entities --output latest.parquet
+export EXTRIO_API_BASE_URL="http://127.0.0.1:8000"
+export EXTRIO_API_TOKEN="ext_..."
 ```
 
-管理员可配置 PostgreSQL、受控 Parquet 目录、DuckDB 快照和 S3 兼容目标。投递失败独立重试。停机运行 `extrio-archive --older-than-days 90 --output /private/archives` 默认预览。加 `--apply` 后回读校验并标记，不删除主库正文。详见[允许列表与冷归档指南](docs/self-hosted-operations.md#存储交付与冷归档)。
-
-## MCP 服务
-
-Extrio 通过 `extrio-mcp` 为 AI 客户端提供受治理的访问：
-
-| 工具 | 用途 |
-| --- | --- |
-| `list_collectors` | 查看来源、发布状态、调度计划和最近运行结果。 |
-| `get_collector` | 查看来源详情、冻结字段、最近运行和投递目标。 |
-| `create_collection` | 创建来源，并提交 AI 探索等待人工审核。 |
-| `trigger_run` | 运行已发布且完整性校验通过的规则。 |
-| `get_run` | 查看状态、数量、停止原因、完整性检查和检查点。 |
-| `query_items` | 按条件筛选，以游标分页读取数据。 |
-| `get_item` | 查看记录内容、判定证据、观测历史和完整谱系。 |
-| `list_collections`, `get_collection_schema`, `dataset_summary` | 查看需求、字段与最新有效实体统计。 |
-| `get_run_evidence`, `list_ai_runs`, `list_deliveries` | 查看运行证据、AI 任务与投递状态。 |
-
-**MCP 不提供发布工具。** Agent 可以请求探索，但规则必须由人发布后才能用于运行。
-
-管理员在设置中创建 Agent Token。为 CLI 和 stdio 注入 `EXTRIO_API_TOKEN`，通过 `EXTRIO_API_BASE_URL` 指定控制面地址（默认 `http://127.0.0.1:8000`）。在仓库根目录运行以下命令。
+通过 CLI 列出采集需求，选择相应的 ID 查询数据。
 
 ```bash
-uv run --project backend extrio items query --view latest_accepted_entities --fields title,buyer --json
-uv run --project backend extrio-mcp
+uv run --project backend extrio collections list --json
+uv run --project backend extrio data sql --collection col_... \
+  --sql 'SELECT count(*) FROM latest_accepted_entities'
 ```
 
-使用 Streamable HTTP 时，每次调用都需提供调用方的 Agent Token。
+| 想回答的问题 | 视图 |
+| :--- | :--- |
+| 每轮采集看到了什么，包括修订和拒收记录？ | `observations` |
+| 每个实体最近一次观测的结果是什么？ | `latest_entities` |
+| 每个实体最近一次**被接收**的记录是什么？ | `latest_accepted_entities` |
+
+> [!TIP]
+> **拒收记录**　`data sql` 默认隐藏拒收行。排查缺失数据时，加上 `--include-rejected` 即可一并查询。
+> ```bash
+> uv run --project backend extrio data sql --collection col_... --include-rejected \
+>   --sql 'SELECT _run_id, _decision, count(*) FROM observations GROUP BY _run_id, _decision'
+> ```
+
+### 在 Python 中直接使用快照（`duckdb` / `pandas` / `polars`）
+
+请导出包含全部所需数据的独立快照。运行中的目录文件引用了外部分区，单独复制它会缺少数据。
+
+```bash
+uv run --project backend extrio data export --collection col_... \
+  --format duckdb --decision accepted --output notices.duckdb
+
+uv run --project backend python - <<'PY'
+import duckdb
+
+with duckdb.connect("notices.duckdb", read_only=True) as db:
+    rows = db.execute("""
+        SELECT _item_id, _source_url, _run_id, _rule_version_id
+        FROM latest_accepted_entities
+        ORDER BY _observed_at DESC
+        LIMIT 5
+    """).fetchall()
+    for row in rows:
+        print(row)
+PY
+```
+
+导出单表时，将示例中的 `--format duckdb` 和输出文件参数换成 `--format parquet --view latest_accepted_entities --output notices.parquet`。也支持 CSV 和 JSONL。需要持续交付时，管理员可配置存储目标（`postgres_sink`、`s3_parquet_sink`、`parquet_directory_sink`、`duckdb_snapshot_sink`）或 Webhook。
+
+---
+
+## MCP 服务与 25 个受控工具
+
+`extrio-mcp` 是 Extrio 鉴权 API 的无状态适配器。每次响应都包含 `untrustedContentNotice`，提醒智能体将采集到的网页文本视为不可信数据。
+
+> **没有可直接执行的 `publish_rule` 工具。** 智能体能诊断故障、查询 DuckDB、请求 AI 探索或修复规则、触发已发布规则、重抓拒收项和提交提案。发布规则必须经过人工审批。
+
+### 通过 stdio 连接（Claude Code、Codex、Cursor、本地智能体）
+
+```bash
+EXTRIO_API_BASE_URL="http://127.0.0.1:8000" \
+EXTRIO_API_TOKEN="ext_..." \
+uv run --project backend extrio-mcp --transport stdio
+```
+
+### 通过 Streamable HTTP 连接（远程或共享智能体）
 
 ```bash
 uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 8818
 ```
 
-端点为 `http://127.0.0.1:8818/mcp`，请求须携带 `Authorization: Bearer ext_…`。控制面按角色和作用域鉴权。远程访问使用 TLS。详见 [API 与 MCP 客户端指南](docs/self-hosted-operations.md#api-与-mcp-客户端)。
+连接 `http://127.0.0.1:8818/mcp`，请求头带上 `Authorization: Bearer ext_...`。对本机以外的客户端开放服务时，须在前端配置 TLS。
 
-## 项目状态
+### 试试只读排查提示词
 
-**当前版本：[v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)**（预发布），源提交 `4f3929202d65601ced4ace3656eb726c64287459`。
+授予 `data:read` 和 `analytics:query` 后，可以这样提问。
 
-- **已验证：** 单组织自托管，支持 SQLite 和 PostgreSQL 16；`linux/amd64` 与 `linux/arm64` 镜像均已签名，并附带 provenance 和 SBOM 证明。
-- **已知问题：** 发布后的扫描在 `filelock 3.32.4` 和 `pypdf 6.21.1` 中发现 HIGH 级漏洞公告，RC3 镜像包含这两个版本。修复会将它们升级到 `filelock 4.2.1` 和 `pypdf 6.21.4`，并随下一个候选版本发布。请勿将 RC3 视为可用于生产。
-- **尚未稳定：** 正式版 `v1.0.0` 仍在等待产品与技术验收，见[稳定版交接记录](docs/releases/v1.0.0.md)。
-- **不做承诺：** 不承诺兼容任意网站、生产级处理规模或 SLA。内置来源目录中列出的网站不代表已经适配。
+> 列出我有权读取的采集需求。针对招标需求，比较已接收的观测记录数和每个实体仅保留最新已接收记录后的数量。展示所用的 SQL，并挑一条记录追溯到来源 URL、采集运行和已签名的规则版本。不要做任何修改。
 
-发展方向见[路线图](ROADMAP.md)，版本历史见[更新日志](CHANGELOG.md)。
+### 工具参考
 
-## 安全自托管
+| 分类 | 工具 | 权限与治理说明 |
+| :--- | :--- | :--- |
+| **发现与健康检查** | `list_collections`, `get_collection_schema`, `dataset_summary`, `list_collectors`, `get_collector`, `get_data_freshness`, `get_operational_diagnostics` | `get_data_freshness` 和 `get_operational_diagnostics` 需要 `read:all`。后者可查看 1–168 小时内的失败聚类和代理健康状况。 |
+| **数据与分析** | `query_items`, `get_item`, `query_analytics_sql` | 支持 `observations`、`latest_entities` 和 `latest_accepted_entities`。设置 `include_lineage=true` 可查看血缘。 |
+| **编写与草稿** | `create_collection`, `create_collector`, `update_collection_draft`, `trigger_explore`, `trigger_repair` | 可创建需求、来源或候选规则。涉及规则生效的变更须经人工审核。 |
+| **运行与重试** | `trigger_run`, `cancel_run`, `get_run`, `reprocess_rejected` | `reprocess_rejected` 需要 `runs:trigger`。按 `collector_id` 重试拒收实体，或按 `item_id` 重抓单条观测记录，均不推进检查点。 |
+| **两阶段提案** | `create_proposal`, `list_proposals`, `get_proposal` | 支持 `publish_rule`、`toggle_schedule`、`update_collector_intent`、`delete_collector`、`delete_collection` 和 `replay_delivery`。审批时校验 `expectedRevision` 和以 `v2:` 开头的目标摘要。 |
+| **证据与审计** | `get_run_evidence`, `list_ai_runs`, `list_deliveries` | 检查证据可用性、AI 任务状态和交付结果。 |
 
-- 不要把 API 和 Worker 直接暴露到公网。控制台流量应经过内置 Web 代理和你自己管理的 TLS 反向代理。
-- 生产默认值启用 Secure Cookie，并关闭匿名 HTTP 来源、演示数据、自动迁移和指标。本地 Compose 配置会显式开启所需的开发例外。
-- 保护凭据、签名密钥、持久卷和出站网络访问。生产环境不得复用开发密钥。
-- 数据库、证据文件和密钥要一起备份，升级前先验证恢复流程。证据包不能当作备份。
-- `/metrics` 默认关闭，开启后不要求认证，应限制在可信监控网络内。`/healthz` 只说明 API 存活，`/readyz` 还会检查 Worker 和密钥一致性。
-- 只采集公开或明确授权的来源，并遵守其访问条件。
+---
 
-处理敏感数据或将实例开放到本机之外之前，请阅读[安全政策](SECURITY.md)和[运维指南](docs/self-hosted-operations.md)。
+## 安全与治理
 
-## 文档导航
+- **Ed25519 签名与不可变规则**　规则按 RFC 8785 规范化，计算 SHA-256 摘要并使用域分离标识 `extrio.rule-attestation.v1`。Worker 每次运行前都验证签名。
+- **默认拒绝的 RBAC、限定权限的令牌与二次认证**　支持四种角色（`administrator`、`engineer`、`reviewer`、`viewer`）和细粒度智能体权限。敏感管理操作需要二次认证，有效期为 15 分钟。
+- **按版本管理的 `AccessProfile` 凭据**　通过 MultiFernet（`CredentialCipher`）加密，限用于获准的 HTTPS 源和路径。跨源重定向时移除凭据，默认不向大模型探索流程提供凭据。可按需复验，遇到 `auth_expired` 自动暂停调度。
+- **双层网络控制与代理池**　Worker 分开管理并发槽位（`http_slots`、`browser_slots`、`ai_slots`），按目标主机和出口分别限流，结合随机抖动（Jitter）和 AIMD 自适应降速。隧道代理池和静态独享代理池支持 `http`、`https`、`socks5`，需登录的来源可固定绑定代理。SSRF 防护仅允许全球可路由的 IP，拦截范围包含保留的 IPv6 前缀。
+- **签名运维告警**　通过 HMAC 签名的出站 Webhook 发送 `auth_expired`、`consecutive_failures`、`proxy_pool_tripped` 和 `schedule_overdue` 事件，在冷却期内去重。
 
-部分详细设计与运维文档目前只有中文版；API 合同和代码标识在两种语言中共用。欢迎贡献英文翻译。
+---
 
-| 入口 | 内容 |
-| --- | --- |
-| [控制台导览](docs/showcase.md) | 三分钟产品演示流程与截图。 |
-| [规则指南](docs/rules-guide.md) | 提取规则的结构、执行语义和审核要点。 |
-| [运维指南](docs/self-hosted-operations.md) | 配置、PostgreSQL、升级、诊断、备份恢复与密钥管理。 |
-| [API 合同](docs/contracts/api-contract.md) · [OpenAPI](docs/contracts/openapi.yaml) | 集成合同、Schema 与示例。 |
-| [后端架构](docs/backend-vertical-slice.md) · [架构决策](docs/architecture/) | 运行时职责与设计决策。 |
-| [产品定义](docs/SSOT.md) · [产品合同](docs/product-contract.md) | 产品目标、范围与行为边界。 |
-| [RC3 发行记录](docs/releases/v1.0-rc.3.md) · [更新日志](CHANGELOG.md) | 发布内容、验证方式与已知限制。 |
+## 运维参考
 
-## 参与贡献
+### 安装后可用的命令（[backend/pyproject.toml](backend/pyproject.toml)）
 
-欢迎各种形式的贡献，尤其是：
+| 命令 | 用途 |
+| :--- | :--- |
+| `extrio` | 供用户、Python 脚本和智能体使用的鉴权 CLI |
+| `extrio-api` | FastAPI 控制面服务（`/healthz` 存活检查，`/readyz` 就绪检查） |
+| `extrio-worker` | 执行确定性采集、调度、分析和交付 |
+| `extrio-mcp` | 无状态 MCP 服务（`stdio` 或 Streamable `http`） |
+| `extrio-doctor` | 诊断运行环境、数据库和密钥一致性 |
+| `extrio-migrate` | 显式执行 SQLite / PostgreSQL 数据库结构迁移 |
+| `extrio-backup` / `extrio-restore` | 协调备份和恢复数据库、采集产物与密钥 |
+| `extrio-keys` | 管理和轮换签名密钥与加密密钥 |
+| `extrio-archive` | 预览（`--older-than-days`）和执行（`--apply`）冷归档 |
 
-- 你有权采集的网站的**来源样本与兼容性报告**；
-- 常见公告、通知页面结构的**提取模板**；
-- **文档与翻译**，包括中文设计文档的英文版；
-- 附带测试的**聚焦修复**。
+### 关键环境变量（[backend/src/extrio/config.py](backend/src/extrio/config.py)）
 
-[贡献指南](CONTRIBUTING.md)介绍了开发环境、仓库结构以及提交 PR 前需要运行的检查。较大的行为或合同变更，请先开 [Issue](https://github.com/iiwish/extrio/issues) 讨论；使用问题和想法可以发到 [Discussions](https://github.com/iiwish/extrio/discussions)。安全漏洞请按 [SECURITY.md](SECURITY.md) 的流程**私下报告**。
+| 变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `EXTRIO_DATABASE_PATH` | `data/extrio.db` | 单节点评估使用的 SQLite WAL 文件路径 |
+| `EXTRIO_DATABASE_URL` | 未设置 | 团队部署使用的 PostgreSQL 16 连接字符串 |
+| `EXTRIO_DATABASE_AUTO_MIGRATE` | `false` | 生产环境保持 `false`，显式执行 `extrio-migrate` |
+| `EXTRIO_DATABASE_POOL_MAX_SIZE` | `28` | 每个进程的 PostgreSQL 连接池上限（`>= 2 * (http + browser + ai slots) + 4`） |
+| `EXTRIO_HTTP_SLOTS` / `EXTRIO_BROWSER_SLOTS` / `EXTRIO_AI_SLOTS` | `8` / `2` / `2` | Worker 各类任务独立的并发槽位 |
+| `EXTRIO_DEFAULT_HOST_MAX_CONCURRENCY` / `EXTRIO_DEFAULT_HOST_MAX_RPS` | `4` / `4` | 每台目标主机的默认并发上限和每秒请求数上限 |
+| `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | 使用 `postgres_sink` 须显式配置 `host:port` 白名单 |
+| `EXTRIO_AUTH_ENABLED` / `EXTRIO_AUTH_COOKIE_SECURE` | `true` / `true` | 生产环境在 TLS 代理后保持两项开启 |
+| `EXTRIO_SIGNING_PRIVATE_KEY_PATH` | `data/keys/dev-rule-signing-key.pem` | Ed25519 签名密钥，生产环境禁止复用开发密钥 |
+| `EXTRIO_CREDENTIAL_ENCRYPTION_KEY_PATH` | `data/keys/dev-credential-encryption.key` | 加密存储的凭据和 Webhook 密钥 |
+
+---
+
+## 项目状态与路线图
+
+**最新标签版本**为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)（预发布版）。1.0 稳定版仍在[审核中](docs/releases/v1.0.0.md)。
+
+> [!IMPORTANT]
+> 发布后的扫描在**已发布的 RC3 容器镜像**中发现高危依赖告警（`filelock 3.32.4`、`pypdf 6.21.1`）。本分支已为下一候选版更新依赖约束（`filelock>=4.2.1,<5`、`pypdf>=6.21.4,<7`）。已发布的 RC3 镜像尚未通过生产环境安全审核。
+
+参阅[路线图](ROADMAP.md)、[更新日志](CHANGELOG.md)、[自托管运维](docs/self-hosted-operations.md)、[API 契约](docs/contracts/api-contract.md)、[OpenAPI](docs/contracts/openapi.yaml) 和[贡献指南](CONTRIBUTING.md)。请按[安全政策](SECURITY.md)私下报告安全漏洞。
 
 ## 许可证
 
-Extrio 使用 [Apache License 2.0](LICENSE) 许可证。署名声明见 [NOTICE](NOTICE)。
+[Apache License 2.0](LICENSE) · [第三方声明](NOTICE)

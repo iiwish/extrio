@@ -3,7 +3,7 @@
   "docsetVersion": "v0.47.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-22T08:41:31.192Z",
+  "generatedAt": "2026-12-23T09:06:53.875Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -12,12 +12,12 @@
     {
       "path": "docs/SSOT.md",
       "version": "v0.47.0",
-      "sha256": "92992bc655f2afc328919905003dc9c7edfff2099632e0ee58f1c79107565acd"
+      "sha256": "f44d5c656173e462fe54716a2812bb26c670294b82f7a0dc7e851545f9d5f49f"
     },
     {
       "path": "docs/product-contract.md",
       "version": "v0.47.0",
-      "sha256": "f054bb5e3f0166efcfdba8c7cec7f37cdba761a7a5cc3ab5d041664406db8439"
+      "sha256": "a2bd3d21baa0cc53fca22df3670e6b0bd5506ef48c801b1f1f8219d633519a80"
     },
     {
       "path": "docs/domain-model.md",
@@ -32,7 +32,7 @@
     {
       "path": "docs/contracts/gather-spec.schema.json",
       "version": "extrio.gather.v1",
-      "sha256": "4cb71cac916351fdb2c2ac0fc62e97f1f9b8ca76ab5ca5f844df9dfcd67cfc31"
+      "sha256": "dcfc751a1c668abd3208c5f0ad993ad557317090127225ce02d9aee23829720d"
     },
     {
       "path": "docs/contracts/extraction-semantics.md",
@@ -92,7 +92,7 @@
     {
       "path": "docs/contracts/openapi.yaml",
       "version": "extrio.control-plane.v1",
-      "sha256": "f1101370e6abfdf85f865cdd8b8e5c3f8a9c9f44c8050288a3a93aa8e9a4b8a6"
+      "sha256": "d5c4b157bbd38094fad17f799eec5e61e1b8603af4e4564f1a46e86ae3e9d956"
     },
     {
       "path": "docs/contracts/api-contract.md",
@@ -132,7 +132,7 @@
     {
       "path": "docs/frontend-prototype.md",
       "version": "v1.39.0",
-      "sha256": "43ed0c5e3f696acd652c64eed0ed4eac9dcd6aed7bd87eb89b7436a98d485883"
+      "sha256": "8245544bed6fd944fc7b7dabb445b9cc0552bf13925ec388926212c4ea4a231e"
     },
     {
       "path": "docs/backend-vertical-slice.md",
@@ -147,12 +147,12 @@
     {
       "path": "docs/releases/v0.2-public-readiness.md",
       "version": "v1.0.0",
-      "sha256": "9b64a4af217626121a1fb4343fa21f930e97d7ec1c7ce5ee2ecbe1ebb79ba469"
+      "sha256": "c9f4d998d0a8eaecf7f9d674ed5252b4ce95a0f9783460beb44ef324721a1219"
     },
     {
       "path": "docs/releases/v0.2-acceptance.md",
       "version": "v0.47.0",
-      "sha256": "2169e8deacad608421527d9c85c17449a2a421c04a4d4cac418e1870dca42a62"
+      "sha256": "060514555b03352972839db1dd92795de35df7cfaf28bbffc23bcec99b327734"
     },
     {
       "path": "docs/planning/v1.0-scope-matrix.md",
@@ -162,27 +162,27 @@
     {
       "path": "docs/releases/v0.7-upgrade.md",
       "version": "v1.0.0",
-      "sha256": "486c8cdcc80110bb83d7c68e6bb864de1924d23a5e2aef08e40d79f0ea68ffd0"
+      "sha256": "b6938dab46608506da8c33b186d93a789f3a108261ecdaa500051f8351f4fbfd"
     },
     {
       "path": "docs/releases/v1.0-rc.1.md",
       "version": "v1.0.0",
-      "sha256": "f5a56450e7fc714ecff7e201c4190f3455efdd1f02dabbd472ab9e39e7c3671a"
+      "sha256": "27bec2cc85a8e0f6785e07a7be346d698b3474c3bdc32dd960aa08069011a293"
     },
     {
       "path": "docs/releases/v1.0.0.md",
       "version": "v1.0.0",
-      "sha256": "627878c2cbb7ff32ce567492cf30319b249603f9d743633db92f4977839a68de"
+      "sha256": "5d2b0fd70dc4c2689591b3fb955f9d52bbad91ad036c1692e460b9a343ec085c"
     },
     {
       "path": "docs/releases/v1.0-rc.2.md",
       "version": "v1.0.0-rc.2",
-      "sha256": "994ad76a482355d8f38b1817c7c51a80ae46bae656cbe4f527a589fbc8b7869b"
+      "sha256": "3dd65a71db0b9bc123afa5d3db210115872123fa0c539195b1c0be36f8813ba8"
     },
     {
       "path": "docs/releases/v1.0-rc.3.md",
       "version": "v1.0.0-rc.3",
-      "sha256": "9206795cadf6a2d1e3396f8005700d7a102ea2ddd9a080f7d36626bb5ba21439"
+      "sha256": "6f6917ac95ac4ddf9da089a6513583fde26ed77fe829008aac114006ae91ccee"
     },
     {
       "path": "docs/benchmarks.md",

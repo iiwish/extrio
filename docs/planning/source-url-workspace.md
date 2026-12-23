@@ -7,7 +7,7 @@
 - 目标：普通来源详情默认采集配置，完整 URL 与编辑入口占主位；待审核默认审核，显式 section 深链接优先。
 - 信息顺序：URL、采集说明与需求归属、更新计划和采集范围；规则技术配置及 Webhook 投递按需展开。运行结果与规则证据保持独立分区。
 - 复用 DefinitionDialog、原 API、角色/归档/进行中锁定、revision 与幂等键。URL 变更不自动保存、发布、运行或启用调度。
-- 允许文件：web/src/features/collectors/collector-page.tsx、collector-page.test.ts、collector-context.ui.test.tsx、collector-output.test.tsx；web/src/index.css；中英文 collector-detail.json；本文件、docs/design/product-maturity-p2/design.md、四份产品文档和 docs/reviews/source-url-workspace/。
+- 允许文件：web/src/features/collectors/collector-page.tsx、collector-page.test.ts、collector-context.ui.test.tsx、collector-output.test.tsx；web/src/index.css；中英文 collector-detail.json；本文件、docs/design/product-maturity-p2/design.md、四份产品文档。
 - 前置：P0/P1 技术验收；用户确认 URL 优先的来源页方向并要求直接实现。既有工作树改动全部保留。
 - 排除：新采集端点、认证配置、数据查询、候选证据关联、子集重试、部署和真实写入验证。
 
@@ -23,4 +23,4 @@
 - [x] GREEN：39 个测试文件、240 个测试通过；pnpm build/lint、中文英文 405 个键对齐。
 - [x] QA：四种桌面视口无横向溢出；真实编辑草稿的风险提示与取消、规则和投递展开、运行结果与返回链接检查。长 URL 保真、只读/归档、失败重试与 pending 锁定由组件测试覆盖；未进行真实保存、运行或调度变更。
 
-交付门：没有发现新增阻断；命令、截图与验证边界见 [验收记录](../reviews/source-url-workspace/verification.md)。运行锁定沿用既有逻辑，本轮没有新增真实运行验证。
+交付门：没有发现新增阻断。运行锁定沿用既有逻辑，本轮没有新增真实运行验证。
