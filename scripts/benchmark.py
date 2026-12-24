@@ -97,7 +97,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
         "tenantId": "tenant_demo",
         "collectorId": collector_id,
         "collectionVersionRef": {
-            "collectionId": "collection_nationwide_tender",
+            "collectionId": "collection_release_advisories",
             "collectionVersionId": "collection_version_001",
             "version": "1.0",
         },
@@ -107,7 +107,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
             "configDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         },
         "templateRef": {
-            "templateId": "template_tender_notice",
+            "templateId": "template_release_advisory",
             "templateVersionId": "template_version_001",
             "version": "1.0",
         },
@@ -220,7 +220,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                 "responseType": "html",
                 "fields": {
                     "title": {
-                        "label": "公告标题",
+                        "label": "通告标题",
                         "selector": "css:h1.notice-title::text",
                         "valueType": "string",
                         "required": True,
@@ -236,7 +236,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "multipleMatchPolicy": "error",
                     },
                     "buyer": {
-                        "label": "采购单位",
+                        "label": "发布方",
                         "selector": "css:[data-field='buyer']::text",
                         "valueType": "string",
                         "required": False,
@@ -245,7 +245,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "transforms": ["trim"],
                     },
                     "region": {
-                        "label": "所属区域",
+                        "label": "影响组件",
                         "selector": "css:[data-field='region']::text",
                         "valueType": "string",
                         "required": False,
@@ -254,7 +254,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "transforms": ["trim"],
                     },
                     "budgetAmount": {
-                        "label": "预算金额",
+                        "label": "CVSS 评分",
                         "selector": "css:.notice-budget .amount::text",
                         "valueType": "number",
                         "required": False,
@@ -345,7 +345,7 @@ def setup_collectors(collector_count: int, entrypoint: str, host: str) -> list[s
         scoped_entrypoint = urlunsplit(parsed._replace(query=urlencode([*parse_qsl(parsed.query), ("benchmarkCollector", str(index))])))
         collector = store.create_collector(
             f"基准采集器 {index:03d}",
-            "采集演示源的公开招标公告，提取项目名称、采购单位、发布日期、预算和详情链接。",
+            "采集演示源的公开发布日志与安全通告，提取标题、发布方、影响组件、发布日期和详情链接。",
             scoped_entrypoint,
             host,
         )
@@ -434,7 +434,7 @@ def render_markdown(args: argparse.Namespace, samples: list[RunSample], port: in
         f"- 运行日期：{datetime.now(UTC).strftime('%Y-%m-%d')}",
         f"- 环境：Python {platform.python_version()} / {platform.platform()}",
         "- 存储：临时 SQLite（每次基准运行独立创建，结束后删除）",
-        f"- 数据源：本机 demo 源 `http://127.0.0.1:{port}/demo/tenders`（进程内 uvicorn，无外部网络）",
+        f"- 数据源：本机 demo 源 `http://127.0.0.1:{port}/demo/advisories`（进程内 uvicorn，无外部网络）",
         "",
         "| 采集器 | 运行 | 终态 | 停止原因 | 列表页 | 详情页 | 页面合计 | 接收 | 拒绝 | 变化（新增/更新/未变） | 耗时 (s) |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -473,7 +473,7 @@ def render_text_summary(args: argparse.Namespace, samples: list[RunSample], tota
 
 
 async def run_benchmark(args: argparse.Namespace, port: int) -> int:
-    entrypoint = f"http://127.0.0.1:{port}/demo/tenders"
+    entrypoint = f"http://127.0.0.1:{port}/demo/advisories"
     host = "127.0.0.1"
     total_started = time.perf_counter()
     collector_ids = setup_collectors(args.collectors, entrypoint, host)

@@ -19,9 +19,9 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
 ---
 
-**今天的招标公告少了，究竟是采购方发得少，还是采集任务提前停了？**
+**今天是上游没发新的安全通告，还是我们的采集器提前停了？**
 
-只看总条数，分不清这两种情况。Extrio 是一个可自托管的网页数据采集与分析控制平台，适合持续跟踪招标信息、监管通知和公示公告的团队。它记录翻页停在哪里、抓取了多少个详情页、哪些观测记录没通过质量检查。你可以从 DuckDB 查询结果中的任意一行，追溯到对应的源页面、采集运行和**经 Ed25519 签名的规则版本**。
+只看总条数，分不清这两种情况。Extrio 是一个可自托管的网页数据采集与分析控制平台，适合持续跟踪版本发布说明、安全通告与公开变更日志的团队。它记录翻页停在哪里、抓取了多少个详情页、哪些观测记录没通过质量检查。你可以从 DuckDB 查询结果中的任意一行，追溯到对应的源页面、采集运行和**经 Ed25519 签名的规则版本**。
 
 ![Extrio 中文桌面运维控制台概览大屏，展示核心 KPI 趋势卡、采集吞吐曲线、来源实时健康与今日调度时间线](docs/assets/screenshots/overview-light-zh.png)
 
@@ -47,7 +47,7 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 | **运维控制台** | 自行开发 | 托管 SaaS | **自托管，提供 RBAC、调度、代理池、运维告警和审计日志** |
 
 ### 适用场景
-- 数据运营和 Python 团队从已知、定期更新的站点采集结构化记录，如招标网站、采购门户、监管公告和公共目录。
+- 数据运营和 Python 团队从已知、定期更新的站点采集结构化记录，如软件发布日志、安全通告、厂商变更公告、监管通知与公共目录。
 - 组织需要说明**每条记录来自哪里、哪些记录被拒收、采集使用了哪个规则版本**。
 - AI 智能体需要读取、诊断、探索和提交提案，同时保留人工对生产变更的审批权。
 - 自托管团队希望用零配置的 SQLite 试用，再用 PostgreSQL 16 支撑团队生产环境。
@@ -61,7 +61,7 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
 ## 快速开始
 
-### 1. 连续采集两轮，每轮四条公告（无需 Docker、浏览器或大模型密钥）
+### 1. 连续采集两轮，每轮四条安全通告（无需 Docker、浏览器或大模型密钥）
 
 准备好 Python 3.12 和 [uv](https://docs.astral.sh/uv/)，在源码仓库根目录执行以下命令。
 
@@ -70,7 +70,7 @@ uv sync --project backend --locked --python 3.12
 uv run --project backend python scripts/benchmark.py --collectors 1 --pages 2
 ```
 
-[基准测试脚本](scripts/benchmark.py)启动本地招标网站，发布一条手写并签名的规则，再让真实 Worker 连续运行两次。这里的 `--pages 2` 表示每个采集器运行两次。
+[基准测试脚本](scripts/benchmark.py)启动本地安全通告演示源，发布一条手写并签名的规则，再让真实 Worker 连续运行两次。这里的 `--pages 2` 表示每个采集器运行两次。
 
 ```text
 run  status     stop_reason          pages  list  detail  accepted  rejected
@@ -78,7 +78,7 @@ run  status     stop_reason          pages  list  detail  accepted  rejected
 2    succeeded  next_link_exhausted      7     3       4         4         0
 ```
 
-**共接收 8 条观测记录，对应 4 条不同的公告。** 第一轮确认 4 条均为新增，第二轮确认 4 条均无变化。脚本退出时自动清理临时存储。
+**共接收 8 条观测记录，对应 4 条不同的通告。** 第一轮确认 4 条均为新增，第二轮确认 4 条均无变化。脚本退出时自动清理临时存储。
 
 ### 2. 在本地运行可持久化的控制台（Docker Compose · SQLite）
 
@@ -89,7 +89,7 @@ docker compose up --build --wait
 ```
 
 1. 打开 **[http://127.0.0.1:8080](http://127.0.0.1:8080)**，创建首个管理员账号。
-2. 查看预置的招标来源，或在**设置 → 模型**中配置兼容 OpenAI 接口的模型或 Ollama，试用 AI 规则探索和修复。
+2. 查看预置的发布日志与安全通告演示源，或在**设置 → 模型**中配置兼容 OpenAI 接口的模型或 Ollama，试用 AI 规则探索和修复。
 3. 用 `docker compose down` 停止服务。省略 `-v` 可保留 SQLite 数据库、密钥和采集产物。
 
 ### 3. 团队生产环境（Docker Compose · PostgreSQL 16）
@@ -201,12 +201,12 @@ uv run --project backend extrio data sql --collection col_... \
 
 ```bash
 uv run --project backend extrio data export --collection col_... \
-  --format duckdb --decision accepted --output notices.duckdb
+  --format duckdb --decision accepted --output advisories.duckdb
 
 uv run --project backend python - <<'PY'
 import duckdb
 
-with duckdb.connect("notices.duckdb", read_only=True) as db:
+with duckdb.connect("advisories.duckdb", read_only=True) as db:
     rows = db.execute("""
         SELECT _item_id, _source_url, _run_id, _rule_version_id
         FROM latest_accepted_entities
@@ -218,7 +218,7 @@ with duckdb.connect("notices.duckdb", read_only=True) as db:
 PY
 ```
 
-导出单表时，将示例中的 `--format duckdb` 和输出文件参数换成 `--format parquet --view latest_accepted_entities --output notices.parquet`。也支持 CSV 和 JSONL。需要持续交付时，管理员可配置存储目标（`postgres_sink`、`mysql_sink`、`s3_parquet_sink`、`parquet_directory_sink`、`duckdb_snapshot_sink`）或 Webhook。管理员可在「设置 → 数据交付目标」配置可复用的 PostgreSQL / MySQL 业务库。管理员和工程师在来源中选择目标并填写表名即可绑定。
+导出单表时，将示例中的 `--format duckdb` 和输出文件参数换成 `--format parquet --view latest_accepted_entities --output advisories.parquet`。也支持 CSV 和 JSONL。需要持续交付时，管理员可配置存储目标（`postgres_sink`、`mysql_sink`、`s3_parquet_sink`、`parquet_directory_sink`、`duckdb_snapshot_sink`）或 Webhook。管理员可在「设置 → 数据交付目标」配置可复用的 PostgreSQL / MySQL 业务库。管理员和工程师在来源中选择目标并填写表名即可绑定。
 
 ---
 
@@ -248,7 +248,7 @@ uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 881
 
 授予 `data:read` 和 `analytics:query` 后，可以这样提问。
 
-> 列出我有权读取的采集需求。针对招标需求，比较已接收的观测记录数和每个实体仅保留最新已接收记录后的数量。展示所用的 SQL，并挑一条记录追溯到来源 URL、采集运行和已签名的规则版本。不要做任何修改。
+> 列出我有权读取的采集需求。针对安全通告需求，比较已接收的观测记录数和每个实体仅保留最新已接收记录后的数量。展示所用的 SQL，并挑一条记录追溯到来源 URL、采集运行和已签名的规则版本。不要做任何修改。
 
 ### 工具参考
 

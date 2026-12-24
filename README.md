@@ -19,9 +19,9 @@ The worker executes it deterministically — **zero LLM calls at runtime**.
 
 ---
 
-**Did the buyer publish fewer tenders today, or did our collector stop early?**
+**Did upstream publish fewer security advisories today, or did our collector stop early?**
 
-A row count alone cannot tell you. Extrio is a self-hosted web data collection and analytics control plane for teams that track recurring publications such as tenders, regulatory notices, and public announcements. It records where pagination stopped, how many detail pages were fetched, and which observations failed quality checks — so you can trace any row from a DuckDB query back to the exact page, run, and **Ed25519-signed rule** that produced it.
+A row count alone cannot tell you. Extrio is a self-hosted web data collection and analytics control plane for teams that track recurring publications such as release notes, security advisories, and public changelogs. It records where pagination stopped, how many detail pages were fetched, and which observations failed quality checks — so you can trace any row from a DuckDB query back to the exact page, run, and **Ed25519-signed rule** that produced it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/overview-dark.png">
@@ -51,7 +51,7 @@ A crawler framework gives you tools to write a spider. Per-page LLM scrapers tra
 | **Operations console** | Build it yourself | Hosted SaaS | **Self-hosted RBAC, schedules, proxy pools, ops alerts & audit log** |
 
 ### Good fit
-- Data-operations and Python teams collecting structured records from known recurring sites (tenders, procurement portals, regulatory notices, public catalogs).
+- Data-operations and Python teams collecting structured records from known recurring sites (release notes, security advisories, vendor changelogs, regulatory bulletins, public catalogs).
 - Organizations that must prove **where every record came from, what was rejected, and which rule version produced it**.
 - AI-agent workflows that need read, diagnose, explore, and propose access without granting autonomous production writes.
 - Self-hosters who want zero-config SQLite for evaluation and PostgreSQL 16 for team production.
@@ -65,7 +65,7 @@ A crawler framework gives you tools to write a spider. Per-page LLM scrapers tra
 
 ## Quick Start
 
-### 1. Collect four notices twice (no Docker, browser, or LLM key needed)
+### 1. Collect four advisories twice (no Docker, browser, or LLM key needed)
 
 From a checkout with Python 3.12 and [uv](https://docs.astral.sh/uv/):
 
@@ -74,7 +74,7 @@ uv sync --project backend --locked --python 3.12
 uv run --project backend python scripts/benchmark.py --collectors 1 --pages 2
 ```
 
-The [harness](scripts/benchmark.py) starts a local tender site, publishes a hand-written signed rule, and runs the real worker twice (`--pages 2` = two runs per collector):
+The [harness](scripts/benchmark.py) starts a local advisory feed, publishes a hand-written signed rule, and runs the real worker twice (`--pages 2` = two runs per collector):
 
 ```text
 run  status     stop_reason          pages  list  detail  accepted  rejected
@@ -82,7 +82,7 @@ run  status     stop_reason          pages  list  detail  accepted  rejected
 2    succeeded  next_link_exhausted      7     3       4         4         0
 ```
 
-**Eight accepted observations, four distinct notices** — all four verified new on pass 1 and unchanged on pass 2. Temporary storage is cleaned up automatically on exit.
+**Eight accepted observations, four distinct advisories** — all four verified new on pass 1 and unchanged on pass 2. Temporary storage is cleaned up automatically on exit.
 
 ### 2. Persistent local console (Docker Compose · SQLite)
 
@@ -93,7 +93,7 @@ docker compose up --build --wait
 ```
 
 1. Open **[http://127.0.0.1:8080](http://127.0.0.1:8080)** and create the first administrator account.
-2. Inspect the seeded tender source, or configure an OpenAI-compatible / Ollama model under **Settings → Models** to test AI rule exploration and repair.
+2. Inspect the seeded release notes & security advisories demo source, or configure an OpenAI-compatible / Ollama model under **Settings → Models** to test AI rule exploration and repair.
 3. Stop with `docker compose down` (omit `-v` to retain SQLite, keys, and artifacts).
 
 ### 3. Team production profile (Docker Compose · PostgreSQL 16)
@@ -205,12 +205,12 @@ Export a self-contained snapshot (do not copy the live catalog file alone — it
 
 ```bash
 uv run --project backend extrio data export --collection col_... \
-  --format duckdb --decision accepted --output notices.duckdb
+  --format duckdb --decision accepted --output advisories.duckdb
 
 uv run --project backend python - <<'PY'
 import duckdb
 
-with duckdb.connect("notices.duckdb", read_only=True) as db:
+with duckdb.connect("advisories.duckdb", read_only=True) as db:
     rows = db.execute("""
         SELECT _item_id, _source_url, _run_id, _rule_version_id
         FROM latest_accepted_entities
@@ -222,7 +222,7 @@ with duckdb.connect("notices.duckdb", read_only=True) as db:
 PY
 ```
 
-For single-table exports, replace `--format duckdb` with `--format parquet --view latest_accepted_entities --output notices.parquet` (CSV and JSONL are also supported). For continuous downstream pipelines, configure storage sinks (`postgres_sink`, `mysql_sink`, `s3_parquet_sink`, `parquet_directory_sink`, `duckdb_snapshot_sink`) or webhooks. Administrators can configure reusable PostgreSQL and MySQL databases in Settings → Data delivery targets. Administrators and engineers can bind a source by selecting a target and entering a table name.
+For single-table exports, replace `--format duckdb` with `--format parquet --view latest_accepted_entities --output advisories.parquet` (CSV and JSONL are also supported). For continuous downstream pipelines, configure storage sinks (`postgres_sink`, `mysql_sink`, `s3_parquet_sink`, `parquet_directory_sink`, `duckdb_snapshot_sink`) or webhooks. Administrators can configure reusable PostgreSQL and MySQL databases in Settings → Data delivery targets. Administrators and engineers can bind a source by selecting a target and entering a table name.
 
 ---
 
@@ -252,7 +252,7 @@ Connect to `http://127.0.0.1:8818/mcp` with `Authorization: Bearer ext_...` (pla
 
 With `data:read` and `analytics:query` granted:
 
-> List the collections I can read. For my tender collection, compare accepted observations against latest accepted entities, show the SQL you used, and trace one record back to its source URL, run, and signed rule version. Make no changes.
+> List the collections I can read. For my security advisories collection, compare accepted observations against latest accepted entities, show the SQL you used, and trace one record back to its source URL, run, and signed rule version. Make no changes.
 
 ### Tool reference
 

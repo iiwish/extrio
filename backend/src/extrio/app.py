@@ -78,9 +78,9 @@ def initialize_api(_app: FastAPI):
             has_deleted_sources = connection.execute("SELECT 1 FROM deleted_collectors LIMIT 1").fetchone()
         if not has_deleted_sources:
             store.create_collector(
-                "北京市公共资源交易演示源",
-                "采集公开招标公告，提取项目名称、采购单位、发布日期、预算、详情链接和公告正文。",
-                f"http://{settings.host}:{settings.port}/demo/tenders",
+                "发布日志与安全通告演示源",
+                "采集公开软件发布日志与安全通告，提取标题、发布方、组件、发布日期、详情链接和正文。",
+                f"http://{settings.host}:{settings.port}/demo/advisories",
                 settings.host,
             )
     if settings.seed_demo:
