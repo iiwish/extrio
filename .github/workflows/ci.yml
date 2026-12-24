@@ -23,7 +23,7 @@ jobs:
           exit-code: '1'
 
   backend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       EXTRIO_TEST_DATABASE_URL: postgresql://postgres:extrio_test@127.0.0.1:5433/postgres
     services:
