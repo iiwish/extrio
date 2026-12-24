@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import type { QueryClient } from '@tanstack/react-query'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { RouterProvider } from 'react-router-dom'
 import { createAppQueryClient, Providers } from './providers'
 import { createLiveBrowserRouter, createSandboxBrowserRouter } from './router'
@@ -11,6 +12,33 @@ export interface AppRootProps {
   createSandboxRouter?: () => AppRouter
 }
 
+interface ActiveSession {
+  sandbox: boolean
+  router: AppRouter
+  client?: QueryClient
+}
+
+function createSessionStore() {
+  let current: ActiveSession | null = null
+  const listeners = new Set<() => void>()
+  const emit = () => {
+    for (const listener of listeners) listener()
+  }
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    getSnapshot: () => current,
+    set(next: ActiveSession | null) {
+      current = next
+      emit()
+    },
+  }
+}
+
 export function AppRoot({
   createLiveRouter = createLiveBrowserRouter,
   createSandboxRouter = createSandboxBrowserRouter,
@@ -20,6 +48,8 @@ export function AppRoot({
     setSandboxActive(initial)
     return initial
   })
+  const [store] = useState(createSessionStore)
+  const active = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 
   useEffect(() => {
     const sync = () => {
@@ -35,31 +65,32 @@ export function AppRoot({
     }
   }, [])
 
-  const activeRouter = useMemo(
-    () => (sandbox ? createSandboxRouter() : createLiveRouter()),
-    [sandbox, createLiveRouter, createSandboxRouter],
-  )
-  const sandboxClient = useMemo(() => (sandbox ? createAppQueryClient() : undefined), [sandbox])
+  useEffect(() => {
+    const router = sandbox ? createSandboxRouter() : createLiveRouter()
+    const client = sandbox ? createAppQueryClient() : undefined
+    store.set({ sandbox, router, client })
+    return () => {
+      router.dispose()
+      client?.clear()
+      store.set(null)
+    }
+  }, [sandbox, createLiveRouter, createSandboxRouter, store])
 
-  useEffect(() => () => {
-    activeRouter.dispose()
-  }, [activeRouter])
+  if (!active || active.sandbox !== sandbox) {
+    return null
+  }
 
-  useEffect(() => () => {
-    sandboxClient?.clear()
-  }, [sandboxClient])
-
-  if (sandbox && sandboxClient) {
+  if (active.sandbox && active.client) {
     return (
-      <Providers key="sandbox" client={sandboxClient}>
-        <RouterProvider router={activeRouter} />
+      <Providers key="sandbox" client={active.client}>
+        <RouterProvider router={active.router} />
       </Providers>
     )
   }
 
   return (
     <Providers key="live">
-      <RouterProvider router={activeRouter} />
+      <RouterProvider router={active.router} />
     </Providers>
   )
 }

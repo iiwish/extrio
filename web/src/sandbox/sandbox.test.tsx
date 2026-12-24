@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { RouterProvider } from 'react-router-dom'
@@ -148,11 +149,13 @@ describe('Live Sandbox mode', () => {
     expect(state.authenticated).toBe(false)
   })
 
-  it('disposes browser routers on repeated sandbox enter/exit transitions without leaking popstate listeners', async () => {
+  it('disposes browser routers under StrictMode across 4 sandbox round-trips without leaking popstate listeners', async () => {
     const user = userEvent.setup()
     window.history.replaceState(null, '', '/landing')
 
+    let liveCreated = 0
     let liveDisposed = 0
+    let sandboxCreated = 0
     let sandboxDisposed = 0
     let activePopstateListeners = 0
     const origAdd = window.addEventListener.bind(window)
@@ -167,6 +170,7 @@ describe('Live Sandbox mode', () => {
     })
 
     const createLive = () => {
+      liveCreated += 1
       const r = createLiveBrowserRouter()
       const origDispose = r.dispose.bind(r)
       r.dispose = () => {
@@ -176,6 +180,7 @@ describe('Live Sandbox mode', () => {
       return r
     }
     const createSandbox = () => {
+      sandboxCreated += 1
       const r = createSandboxBrowserRouter()
       const origDispose = r.dispose.bind(r)
       r.dispose = () => {
@@ -185,33 +190,31 @@ describe('Live Sandbox mode', () => {
       return r
     }
 
-    const view = render(<AppRoot createLiveRouter={createLive} createSandboxRouter={createSandbox} />)
+    const view = render(
+      <StrictMode>
+        <AppRoot createLiveRouter={createLive} createSandboxRouter={createSandbox} />
+      </StrictMode>,
+    )
 
-    // Start on /landing -> enter sandbox (1st round)
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
-    await user.click(screen.getByRole('link', { name: '在线沙盒体验' }))
-    expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
-    expect(window.location.pathname).toBe('/sandbox')
-    expect(liveDisposed).toBe(1)
+    const baselineListeners = activePopstateListeners
+    expect(baselineListeners).toBeGreaterThan(0)
 
-    // Exit sandbox back to /landing (1st round)
-    await user.click(screen.getByRole('button', { name: '返回落地页' }))
-    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
-    expect(window.location.pathname).toBe('/landing')
-    expect(sandboxDisposed).toBe(1)
+    for (let round = 0; round < 4; round += 1) {
+      await user.click(screen.getByRole('link', { name: '在线沙盒体验' }))
+      expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
+      expect(window.location.pathname).toBe('/sandbox')
+      expect(activePopstateListeners).toBe(baselineListeners)
 
-    // Enter and exit sandbox again (2nd round)
-    await user.click(screen.getByRole('link', { name: '在线沙盒体验' }))
-    expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
-    expect(liveDisposed).toBe(2)
+      await user.click(screen.getByRole('button', { name: '返回落地页' }))
+      expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
+      expect(window.location.pathname).toBe('/landing')
+      expect(activePopstateListeners).toBe(baselineListeners)
+    }
 
-    await user.click(screen.getByRole('button', { name: '返回落地页' }))
-    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
-    expect(sandboxDisposed).toBe(2)
-
-    // Unmount releases the final active router and AppRoot popstate listener
     view.unmount()
-    expect(liveDisposed).toBe(3)
+    expect(liveDisposed).toBe(liveCreated)
+    expect(sandboxDisposed).toBe(sandboxCreated)
     expect(activePopstateListeners).toBe(0)
     expect(fetchSpy).not.toHaveBeenCalled()
 

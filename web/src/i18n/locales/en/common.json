@@ -71,9 +71,9 @@
   "confirmCancelMigration": "Confirm abandonment",
   "migrationStarted": "Migration prepared. Open the source to regenerate, review and publish the rule.",
   "sourceOpen": "Open source",
-  "tenderBody": "Review full-text advisory template",
+  "tenderBody": "Review full-text tender template",
   "templateNames": {
-    "tender_notices_v1": "Release & security advisories",
+    "tender_notices_v1": "Procurement notices",
     "public_notices_v1": "Public notices",
     "product_catalog_v1": "Product catalog",
     "events_v1": "Events"
