@@ -58,35 +58,37 @@ export function Landing() {
   }
 
   return <main className="landing" lang={i18n.language} id="top">
-    <nav aria-label={copy('主导航', 'Main navigation')}>
-      <a href="#top" className="landing-brand"><Layers aria-hidden="true" />Extrio</a>
-      <div className="landing-nav-links">
-        <a href="#architecture">{copy('核心架构', 'Architecture')}</a>
-        <a href="#features">{copy('能力矩阵', 'Capabilities')}</a>
-        <a href="#agents">{copy('Agent 与数据面', 'Agents & data')}</a>
-        <a href="#mcp">{copy('MCP 接入', 'MCP setup')}</a>
-      </div>
-      <div className="landing-nav-actions">
-        <button type="button" className="landing-nav-control" onClick={() => setAppLanguage(en ? 'zh' : 'en')}>
-          <Globe2 aria-hidden="true" />
-          {en ? '中文' : 'English'}
-        </button>
-        <a
-          href={repo}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="landing-nav-icon"
-          aria-label={copy('访问 Extrio GitHub 仓库', 'Visit Extrio on GitHub')}
-          title="GitHub"
-        >
-          <GitHubIcon />
-        </a>
-        <a href="/sandbox" className="landing-nav-cta" onClick={openSandbox}>
-          <Play aria-hidden="true" />
-          {copy('在线沙盒体验', 'Live Sandbox')}
-        </a>
-      </div>
-    </nav>
+    <div className="landing-topbar">
+      <nav aria-label={copy('主导航', 'Main navigation')}>
+        <a href="#top" className="landing-brand"><Layers aria-hidden="true" />Extrio</a>
+        <div className="landing-nav-links">
+          <a href="#architecture">{copy('核心架构', 'Architecture')}</a>
+          <a href="#features">{copy('能力矩阵', 'Capabilities')}</a>
+          <a href="#agents">{copy('Agent 与数据面', 'Agents & data')}</a>
+          <a href="#mcp">{copy('MCP 接入', 'MCP setup')}</a>
+        </div>
+        <div className="landing-nav-actions">
+          <button type="button" className="landing-nav-control" onClick={() => setAppLanguage(en ? 'zh' : 'en')}>
+            <Globe2 aria-hidden="true" />
+            {en ? '中文' : 'English'}
+          </button>
+          <a
+            href={repo}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="landing-nav-icon"
+            aria-label={copy('访问 Extrio GitHub 仓库', 'Visit Extrio on GitHub')}
+            title="GitHub"
+          >
+            <GitHubIcon />
+          </a>
+          <a href="/sandbox" className="landing-nav-cta" onClick={openSandbox}>
+            <Play aria-hidden="true" />
+            {copy('在线沙盒体验', 'Live Sandbox')}
+          </a>
+        </div>
+      </nav>
+    </div>
     <header>
       <span>{copy('v1.0.2 · 自托管数据基础设施', 'v1.0.2 · Self-hosted infrastructure')}</span>
       <h1>{title}</h1>

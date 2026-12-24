@@ -4,9 +4,20 @@ html:has(.landing) { --app-min-width: 0px; }
   background: var(--background);
   color: var(--foreground);
   min-height: 100vh;
-  padding: 22px 5vw 80px;
-  overflow: clip;
+  padding: 0 5vw 80px;
+  overflow-x: clip;
   isolation: isolate;
+}
+.landing-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  margin-inline: -5vw;
+  padding: 12px 5vw;
+  background: color-mix(in srgb, var(--background) 86%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
 }
 .landing :is(nav, a, button, b, article > div, .pipeline-bar) {
   display: flex;
@@ -128,7 +139,8 @@ html:has(.landing) { --app-min-width: 0px; }
 }
 .landing header a:first-child { background: linear-gradient(white, #c9d9ff); color: var(--background); }
 .landing header a:hover { box-shadow: 0 0 24px #477aff66; }
-.landing section { max-width: 1200px; margin: auto; scroll-margin-top: 24px; }
+.landing section { max-width: 1200px; margin: auto; scroll-margin-top: 96px; }
+.landing article[id] { scroll-margin-top: 96px; }
 .landing #architecture { position: relative; padding-block: 16px 78px; }
 .landing #architecture::before {
   content: '';
