@@ -1,6 +1,6 @@
 [project]
 name = "extrio-backend"
-version = "1.0.0"
+version = "1.0.2"
 description = "Extrio FastAPI control plane and collection workers"
 readme = "README.md"
 license = "Apache-2.0"

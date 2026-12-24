@@ -6,6 +6,21 @@ All notable changes to Extrio are documented in this file. The project follows
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-24
+
+Release `1.0.2` (`extrio-backend` `1.0.2`, `@extrio/web` `1.0.2`).
+
+### Added
+
+- **31 governed MCP tools**: Added `whoami`, `get_collection`, `list_runs`,
+  `get_ai_run`, `get_operation`, and `get_delivery`, plus `collection_id`
+  support in `create_collector` for collection-scoped source registration.
+- **Dual-scenario Agent setup prompts & full 31-tool reference**: Upgraded
+  `McpGuide` on `/landing` and `Settings → Agent Tokens` with separate local
+  launch and existing-instance copyable prompts (pinned to `v1.0.2` /
+  `EXTRIO_IMAGE_TAG=1.0.2`), alongside synchronized English and Simplified Chinese
+  README quickstart prompts.
+
 ## [1.0.0] - 2026-12-24
 
 First stable release of Extrio (`extrio-backend` `1.0.0`, `@extrio/web` `1.0.0`).

@@ -19,7 +19,7 @@ it('opens the public landing route without auth and switches languages and stage
   const memory = createMemoryRouter(router.routes, { initialEntries: ['/landing'] })
   render(<RouterProvider router={memory} />)
   expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
-  expect(screen.getByText('v1.0.1 · 自托管数据基础设施')).toBeVisible()
+  expect(screen.getByText('v1.0.2 · 自托管数据基础设施')).toBeVisible()
   expect(screen.getAllByRole('link', { name: /复制给 Agent 一键启动/ })[0]).toHaveAttribute('href', '#mcp')
   await user.click(screen.getByRole('button', { name: 'English' }))
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Web data for agents.')

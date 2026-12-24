@@ -10,12 +10,12 @@ import { enterSandbox } from '@/sandbox/sandbox-mode'
 import './landing.css'
 
 const repo = 'https://github.com/iiwish/extrio'
-const quickstartUv = `git clone --branch v1.0.1 --depth 1 https://github.com/iiwish/extrio.git
+const quickstartUv = `git clone --branch v1.0.2 --depth 1 https://github.com/iiwish/extrio.git
 cd extrio
 pnpm --dir web install --frozen-lockfile && pnpm --dir web build
 uv run --project backend extrio quickstart`
-const compose = `curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/v1.0.1/deploy/docker-compose.quickstart.yml
-EXTRIO_IMAGE_TAG=1.0.1 docker compose -f docker-compose.quickstart.yml up --pull always --wait`
+const compose = `curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/v1.0.2/deploy/docker-compose.quickstart.yml
+EXTRIO_IMAGE_TAG=1.0.2 docker compose -f docker-compose.quickstart.yml up --pull always --wait`
 
 export function Landing() {
   const { i18n } = useTranslation()
@@ -61,7 +61,7 @@ export function Landing() {
       <a href="/login">{copy('进入控制台', 'Console')} <ArrowUpRight /></a>
     </nav>
     <header>
-      <span>{copy('v1.0.1 · 自托管数据基础设施', 'v1.0.1 · Self-hosted infrastructure')}</span>
+      <span>{copy('v1.0.2 · 自托管数据基础设施', 'v1.0.2 · Self-hosted infrastructure')}</span>
       <h1>{title}</h1>
       <p>{copy('审核 AI 草稿，签名发布规则。采集时无需调用大模型。', 'Review AI drafts. Sign rules. Run without an LLM.')}</p>
       <div>
