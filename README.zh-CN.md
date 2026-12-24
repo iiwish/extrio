@@ -299,6 +299,7 @@ uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 881
 | `EXTRIO_DATABASE_POOL_MAX_SIZE` | `28` | 每个进程的 PostgreSQL 连接池上限（`>= 2 * (http + browser + ai slots) + 4`） |
 | `EXTRIO_HTTP_SLOTS` / `EXTRIO_BROWSER_SLOTS` / `EXTRIO_AI_SLOTS` | `8` / `2` / `2` | Worker 各类任务独立的并发槽位 |
 | `EXTRIO_DEFAULT_HOST_MAX_CONCURRENCY` / `EXTRIO_DEFAULT_HOST_MAX_RPS` | `4` / `4` | 每台目标主机的默认并发上限和每秒请求数上限 |
+| `EXTRIO_ADAPTER_PLUGINS` | 空 | 仅加载白名单中的[站点适配器插件](docs/adapter-plugins.md)，多个入口点名称用逗号分隔 |
 | `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | 使用 `postgres_sink` 须显式配置 `host:port` 白名单（API 和 Worker） |
 | `EXTRIO_MYSQL_SINK_HOSTS` | `""` | 使用 `mysql_sink` 须显式配置 `host:port` 白名单（API 和 Worker） |
 | `EXTRIO_AUTH_ENABLED` / `EXTRIO_AUTH_COOKIE_SECURE` | `true` / `true` | 生产环境在 TLS 代理后保持两项开启 |

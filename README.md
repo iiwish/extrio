@@ -303,6 +303,7 @@ With `data:read` and `analytics:query` granted:
 | `EXTRIO_DATABASE_POOL_MAX_SIZE` | `28` | Per-process PG pool size (`>= 2 * (http + browser + ai slots) + 4`) |
 | `EXTRIO_HTTP_SLOTS` / `EXTRIO_BROWSER_SLOTS` / `EXTRIO_AI_SLOTS` | `8` / `2` / `2` | Isolated worker concurrency lanes |
 | `EXTRIO_DEFAULT_HOST_MAX_CONCURRENCY` / `EXTRIO_DEFAULT_HOST_MAX_RPS` | `4` / `4` | Default per-host concurrency and rate caps |
+| `EXTRIO_ADAPTER_PLUGINS` | Empty | Only load the listed [site adapter plugins](docs/adapter-plugins.md) (comma-separated entry point names) |
 | `EXTRIO_POSTGRES_SINK_HOSTS` | `""` | Explicit `host:port` allowlist required for `postgres_sink` on API and Worker |
 | `EXTRIO_MYSQL_SINK_HOSTS` | `""` | Explicit `host:port` allowlist required for `mysql_sink` on API and Worker |
 | `EXTRIO_AUTH_ENABLED` / `EXTRIO_AUTH_COOKIE_SECURE` | `true` / `true` | Keep both enabled behind TLS in production |

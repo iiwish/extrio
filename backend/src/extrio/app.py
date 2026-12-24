@@ -70,6 +70,7 @@ credential_cipher = CredentialCipher(settings.credential_encryption_key_path)
 
 
 def initialize_api(_app: FastAPI):
+    settings.site_adapters()
     store.initialize()
     validate_stored_credentials(store, credential_cipher)
     _app.state.deployment_digest = deployment_digest(settings)

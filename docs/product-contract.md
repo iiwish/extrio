@@ -144,7 +144,7 @@ Item 详情的返回操作位于顶部栏，以公告标题和质量终态作为
 
 | ID | 需求 |
 | --- | --- |
-| `NFR-001` | 运行期不得调用 LLM、生成代码或加载用户提供的可执行代码。 |
+| `NFR-001` | 运行期不得调用 LLM、生成代码或加载用户提供的可执行代码。外部站点适配器仅由部署方预装并通过启动配置白名单启用。 |
 | `NFR-002` | 所有输出必须可追溯至 Tenant、CollectionVersion、SourceRevision、AccessProfileVersion（如适用）、Collector、RuleVersion、RuleAttestation、Run、HarvestObservation 和 ArtifactManifest。 |
 | `NFR-003` | 平台必须按 at-least-once 处理与交付，并通过稳定幂等键使重复尝试可识别。 |
 | `NFR-004` | 控制面月度可用性目标为 `99.9%`，计划维护窗口不超过每月 4 小时并提前通知。 |

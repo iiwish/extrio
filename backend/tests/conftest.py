@@ -24,6 +24,7 @@ os.environ.update(
         "EXTRIO_AUTH_COOKIE_SECURE": "false",
         "EXTRIO_METRICS_ENABLED": "true",
         "EXTRIO_SEED_DEMO": "true",
+        "EXTRIO_ADAPTER_PLUGINS": "",
     }
 )
 

@@ -1,4 +1,3 @@
-import copy
 import tomllib
 from importlib.metadata import version
 from pathlib import Path
@@ -21,9 +20,12 @@ def project_metadata():
     return tomllib.loads((ROOT / "backend/pyproject.toml").read_text())
 
 
-def locked_packages():
-    lock = tomllib.loads((ROOT / "backend/uv.lock").read_text())
-    return {canonicalize_name(package["name"]): package for package in lock["package"]}
+def locked_package(name, packages=None):
+    if packages is None:
+        packages = tomllib.loads((ROOT / "backend/uv.lock").read_text())["package"]
+    matches = [package for package in packages if canonicalize_name(package["name"]) == name]
+    assert len(matches) == 1, f"Missing or duplicate lock entries for {name}"
+    return matches[0]
 
 
 def assert_declared_security_floor(project, name):
@@ -51,34 +53,34 @@ def test_project_persists_security_floor(name):
 
 @pytest.mark.parametrize("name", SECURITY_RANGES)
 def test_locked_dependency_is_patched(name):
-    assert_secure_locked_version(name, locked_packages()[name]["version"])
+    assert_secure_locked_version(name, locked_package(name)["version"])
 
 
 @pytest.mark.parametrize("name", SECURITY_RANGES)
 def test_installed_dependency_matches_secure_lock(name):
-    locked_version = locked_packages()[name]["version"]
+    locked_version = locked_package(name)["version"]
     assert_secure_locked_version(name, locked_version)
     assert Version(version(name)) == Version(locked_version), f"Installed {name} differs from uv.lock"
 
 
-@pytest.mark.parametrize("change", ["missing_filelock", "old_filelock", "missing_pypdf", "old_pypdf"])
-def test_security_floor_rejects_missing_or_vulnerable_declarations(change):
-    project = copy.deepcopy(project_metadata())
-    if change.endswith("filelock"):
-        project.setdefault("tool", {}).setdefault("uv", {})["constraint-dependencies"] = (
-            [] if change.startswith("missing") else ["filelock>=3.32.4,<5"]
-        )
-        name = "filelock"
-    else:
-        dependencies = project["project"]["dependencies"]
-        project["project"]["dependencies"] = [
-            item for item in dependencies if canonicalize_name(Requirement(item).name) != "pypdf"
-        ]
-        if change.startswith("old"):
-            project["project"]["dependencies"].append("pypdf>=6,<7")
-        name = "pypdf"
+@pytest.mark.parametrize("name", SECURITY_RANGES)
+@pytest.mark.parametrize("change", ["missing", "old"])
+def test_security_floor_rejects_missing_or_vulnerable_declarations(name, change):
+    project = project_metadata()
+    dependencies = (project["tool"]["uv"]["constraint-dependencies"] if name == "filelock"
+                    else project["project"]["dependencies"])
+    dependencies[:] = [item for item in dependencies if canonicalize_name(Requirement(item).name) != name]
+    if change == "old":
+        dependencies.append({"filelock": "filelock>=3.32.4,<5", "pypdf": "pypdf>=6,<7", "soupsieve": "soupsieve>=2,<3"}[name])
     with pytest.raises(AssertionError):
         assert_declared_security_floor(project, name)
+
+
+@pytest.mark.parametrize("name", SECURITY_RANGES)
+def test_duplicate_security_lock_entries_are_rejected(name):
+    packages = [{"name": name.upper(), "version": "0"}, locked_package(name)]
+    with pytest.raises(AssertionError, match="duplicate lock entries"):
+        locked_package(name, packages)
 
 
 @pytest.mark.parametrize(

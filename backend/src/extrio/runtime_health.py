@@ -35,6 +35,7 @@ def deployment_digest(settings):
             "credential_encryption_key_path",
             "contracts_path",
             "allow_http_localhost",
+            "adapter_plugins",
             "worker_lease_seconds",
             "ocr_endpoint",
             "ocr_timeout_seconds",

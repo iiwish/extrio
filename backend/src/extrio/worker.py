@@ -172,6 +172,7 @@ class Worker:
 
     def __init__(self) -> None:
         self.settings = get_settings()
+        self.settings.site_adapters()
         self.store = Store(self.settings.database_path, database_url=self.settings.database_url or "")
         self.contracts = ContractBundle(self.settings.contracts_path)
         self.cipher = CredentialCipher(self.settings.credential_encryption_key_path)

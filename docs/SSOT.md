@@ -272,7 +272,7 @@ Extrio 的产品边界是“AI 辅助接入、人工审核发布、确定性持�
 4. Collector 定义与候选规则工作区：名称可以独立编辑；意图或 Source 入口变化使当前候选失效并阻断新 Run，直到重新探索、审核和发布。探索阶段由默认模型根据受控 DOM/JSON 样本编译 `RulePlan`，平台将其校验并转换为 GatherSpec。生成或修复前可以提交一次性操作指引，指引作为不可信意图进入当前 AiRun，不改变安全边界与人工审核门。执行中通过 Source 获取、AI 结构分析、详情发现、样本获取、AI 规则编译、确定性验证和结果整理等结构化阶段实时展示进度，并保留阶段时间与结果指标；原始提示词、思维过程、网页正文和模型响应正文不进入该记录。规则编辑表单只呈现可修改的列表 Item selector、网页业务字段 selector 与分页参数，并以简洁阶段标题和 `detailUrl` 交接标识保持执行顺序；`source`、`crawlTime`、`observedAt` 等系统字段不进入编辑表单；请求配置、字段类型、错误策略、转换、安全边界和输出合同统一在只读 JSON 中查阅，不在表单重复展示。selector 与分页参数可以作为受控 CollectorOverride 直接编辑，经最近探索样本验证后形成新候选；字段语义服从 CollectionVersion，任何已发布 RuleVersion 均不可原地修改。
 5. 编译、Schema/语义校验、样本测试、人工审核、RuleAttestation、发布和回滚 RuleVersion。
 6. `single` 单阶段直接采集与 `list_detail` 两阶段采集；HTML 使用 CSS Selector，JSON 使用 JSONPath，列表阶段支持 `none`、query `page` 与 `next_link` 分页。Source 入口是同域 iframe 外壳且外壳本身不产生记录时，探索解析同域嵌入入口并把有效入口冻结进 GatherSpec。Item 边界、身份字段、指纹字段和业务输出字段由 RulePlan 明确表达，Run 只执行规则并写入采集时间。
-7. HTTP 采集和受限浏览器采集；浏览器规则固定导航完成条件与异步内容沉降时长，运行时按规则生成可重放 DOM snapshot，不允许任意脚本或代码插件。
+7. HTTP 采集和受限浏览器采集；浏览器规则固定导航完成条件与异步内容沉降时长，运行时按规则生成可重放 DOM snapshot。采集规则不得提供脚本或代码插件。部署方可通过 `EXTRIO_ADAPTER_PLUGINS` 显式启用预装的[站点适配器](adapter-plugins.md)，默认关闭，按精确主机名路由。
 8. Cron Schedule、确定性采集 Run、AiRun、各自的 Attempt、取消、失败重试和可查询运行历史，以及站点改版后的 AI 规则修复（保留数据契约，经人工审核重新发布）。
 9. HarvestItem、Revision 与 Observation、稳定事件键、Webhook 与按运行交付的存储目标（Kafka 于后续版本提供）和受控 redelivery。
 10. ArtifactManifest、原始响应采样、失败证据、证据等价回放、受控重新处理，以及 Ed25519 签名的证据包导出（规则、attestation、运行与条目谱系的可验证 ZIP）。

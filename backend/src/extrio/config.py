@@ -1,10 +1,25 @@
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, PrivateAttr, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+if TYPE_CHECKING:
+    from extrio.adapters.registry import SiteAdapterRegistry
+
+
+def adapter_plugin_names(value: str) -> tuple[str, ...]:
+    if value == "":
+        return ()
+    names = dict.fromkeys(part.strip() for part in value.split(","))
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*", name):
+            raise ValueError(f"EXTRIO_ADAPTER_PLUGINS contains an empty or invalid plugin name: {name!r}")
+    return tuple(names)
 
 
 class Settings(BaseSettings):
@@ -42,6 +57,8 @@ class Settings(BaseSettings):
     ai_slots: int = Field(2, ge=1, le=16)
     default_host_max_concurrency: int = Field(4, ge=1, le=32)
     default_host_max_rps: float = Field(4, gt=0, le=32)
+    adapter_plugins: str = ""
+    _adapter_registry: "SiteAdapterRegistry | None" = PrivateAttr(default=None)
     proxy_host_allowlist: str = ""
     postgres_sink_hosts: str = ""
     mysql_sink_hosts: str = ""
@@ -61,6 +78,19 @@ class Settings(BaseSettings):
     model_base_url: str = "https://api.openai.com/v1"
     model_name: str = ""
     model_secret_ref: str = "env:EXTRIO_MODEL_API_KEY"
+
+    @field_validator("adapter_plugins")
+    @classmethod
+    def validate_adapter_plugins(cls, value: str) -> str:
+        return ",".join(adapter_plugin_names(value))
+
+    def site_adapters(self) -> "SiteAdapterRegistry":
+        from extrio.adapters.registry import load_adapter_registry
+
+        # Scope the registry to this settings snapshot, including model_copy overrides.
+        if self._adapter_registry is None or self._adapter_registry.allowlist != self.adapter_plugins:
+            self._adapter_registry = load_adapter_registry(self.adapter_plugins)
+        return self._adapter_registry
 
     @model_validator(mode="after")
     def configure_postgres(self) -> "Settings":
