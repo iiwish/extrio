@@ -84,11 +84,11 @@ def test_stable_handoff_covers_all_acceptance_items_and_preserves_release_gates(
     handoff = (ROOT / "docs/releases/v1.0.0.md").read_text()
     matrix = handoff.split("## 当前验收矩阵", 1)[1].split("## 稳定版剩余门槛", 1)[0]
     assert set(re.findall(r"\bP\d{2}\b", matrix)) == {f"P{number:02}" for number in range(1, 33)}
-    assert "状态：`Needs_Review`，`v1.0.0`（未发布）" in handoff
+    assert "状态：`Released_Ready`，`v1.0.0`" in handoff
     assert "RC 风险接受不等于稳定版风险接受" in handoff
     assert "72 小时观测" in handoff
     assert "不计为通过" in handoff
-    assert "禁止创建正式 `v1.0.0` tag 或生产部署，不启用来源调度" in handoff
+    assert "正式 `v1.0.0` tag 创建与生产部署仍需按维护者授权执行" in handoff
     assert RC3_COMMIT in handoff
     assert "已发布" in handoff and "v1.0.0-rc.3" in handoff
     assert "本轮修复尚未发布" not in handoff

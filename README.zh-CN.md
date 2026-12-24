@@ -34,7 +34,7 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 *基于中性软件发布说明与安全通告数据的四步闭环：**概览大屏**（吞吐、来源健康与调度）→ **来源与规则**（AccessProfile、定时频率与确定性规则）→ **数据与诊断**（分栏阅读结构化通告与拒收诊断）→ **人工审批提案**（Agent 结构化 Diff 对比审批，运行时零 LLM 调用）。*
 
 > [!NOTE]
-> **分支快照（`v1.0.0-rc.4`）**　本说明对应 `feat/agent-first-analytics` 分支当前的 `v1.0.0-rc.4` 源码快照。最新已打标签的预发布版为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)。使用已发布的 RC3 容器镜像前，请先阅读[项目状态与路线图](#项目状态与路线图)。
+> **正式版（`v1.0.0`）**　本说明对应 `main` 分支当前的 `v1.0.0` 正式版（Python `1.0.0`、Web `1.0.0`），详见 [v1.0.0 发布记录](docs/releases/v1.0.0.md) 与 [CHANGELOG](CHANGELOG.md)。使用历史预发布版 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md) 容器镜像前，请先阅读[项目状态与路线图](#项目状态与路线图)。
 
 ---
 
@@ -316,10 +316,10 @@ uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 881
 
 ## 项目状态与路线图
 
-**当前分支快照**为 `v1.0.0-rc.4`（`feat/agent-first-analytics` 未打标签候选版）。**最新标签版本**为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)（预发布版）。1.0 稳定版仍在[审核中](docs/releases/v1.0.0.md)。
+**当前版本**为 `main` 分支 `v1.0.0` 正式版（[发布记录](docs/releases/v1.0.0.md) · [更新日志](CHANGELOG.md)）。**上一预发布版**为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)。
 
 > [!IMPORTANT]
-> 发布后的扫描在**已发布的 RC3 容器镜像**中发现高危依赖告警（`filelock 3.32.4`、`pypdf 6.21.1`）。本分支的 `v1.0.0-rc.4` 已升级依赖约束（`filelock>=4.2.1,<5`、`pypdf>=6.21.4,<7`）。已发布的 RC3 镜像尚未通过生产环境安全审核。
+> 发布后的扫描在**已发布的 RC3 容器镜像**中发现高危依赖告警（`filelock 3.32.4`、`pypdf 6.21.1`）。`v1.0.0` 正式版已升级依赖约束（`filelock>=4.2.1,<5`、`pypdf>=7.2.0,<8`、`soupsieve>=4.0.0,<5`）。历史 RC3 镜像尚未通过生产环境安全审核，生产部署请使用 `v1.0.0` 构建。
 
 参阅[路线图](ROADMAP.md)、[更新日志](CHANGELOG.md)、[自托管运维](docs/self-hosted-operations.md)、[API 契约](docs/contracts/api-contract.md)、[OpenAPI](docs/contracts/openapi.yaml) 和[贡献指南](CONTRIBUTING.md)。请按[安全政策](SECURITY.md)私下报告安全漏洞。
 

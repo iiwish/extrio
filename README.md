@@ -38,7 +38,7 @@ A row count alone cannot tell you. Extrio is a self-hosted web data collection a
 *Four-step operational loop on neutral Release Notes & Security Advisories data: **Overview** throughput & health → **Sources** AccessProfile, schedule & deterministic rule workspace → **Data** split-pane reading & rejection diagnosis → **Proposals** structured diff review for human-approved, zero-LLM execution.*
 
 > [!NOTE]
-> **Branch snapshot (`v1.0.0-rc.4`):** This README documents the current `v1.0.0-rc.4` source tree (`feat/agent-first-analytics`). The latest published tagged prerelease is [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md); see [Project Status](#project-status-and-roadmap) before using published RC3 container images.
+> **Release `v1.0.0`:** This README documents the `v1.0.0` release on `main` (Python `1.0.0`, Web `1.0.0`). See the [v1.0.0 release record](docs/releases/v1.0.0.md) and [CHANGELOG](CHANGELOG.md); before using historical [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md) container images, read [Project Status](#project-status-and-roadmap).
 
 ---
 
@@ -320,10 +320,10 @@ With `data:read` and `analytics:query` granted:
 
 ## Project Status and Roadmap
 
-**Current branch snapshot:** `v1.0.0-rc.4` (untagged candidate on `feat/agent-first-analytics`). **Latest tagged release:** [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md) (prerelease). Stable 1.0 is [under review](docs/releases/v1.0.0.md).
+**Current release:** `v1.0.0` on `main` ([release record](docs/releases/v1.0.0.md) · [CHANGELOG](CHANGELOG.md)). **Previous prerelease:** [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md).
 
 > [!IMPORTANT]
-> Post-release scans flagged HIGH dependency advisories (`filelock 3.32.4`, `pypdf 6.21.1`) in the **published RC3 container images**. `v1.0.0-rc.4` on this branch upgrades constraints (`filelock>=4.2.1,<5`, `pypdf>=6.21.4,<7`). Do not treat the published RC3 images as production-cleared.
+> Post-release scans flagged HIGH dependency advisories (`filelock 3.32.4`, `pypdf 6.21.1`) in the **published RC3 container images**. `v1.0.0` upgrades dependency constraints (`filelock>=4.2.1,<5`, `pypdf>=7.2.0,<8`, `soupsieve>=4.0.0,<5`). Do not treat the historical RC3 images as production-cleared; use `v1.0.0` builds for production.
 
 See [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md), [Self-Hosted Operations](docs/self-hosted-operations.md), [API Contract](docs/contracts/api-contract.md), [OpenAPI](docs/contracts/openapi.yaml), and [CONTRIBUTING.md](CONTRIBUTING.md). Report security vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
