@@ -24,12 +24,16 @@ export function subscribeSandboxMode(listener: (value: boolean) => void): () => 
   }
 }
 
-export function enterSandbox(subpath = ''): void {
+export function enterSandbox(subpath = '', options?: { replace?: boolean }): void {
   const normalized = subpath ? (subpath.startsWith('/') ? subpath : `/${subpath}`) : ''
   const target = `${SANDBOX_BASE_PATH}${normalized}`
   setSandboxActive(true)
   if (typeof window !== 'undefined') {
-    window.history.pushState(null, '', target)
+    if (options?.replace) {
+      window.history.replaceState(null, '', target)
+    } else {
+      window.history.pushState(null, '', target)
+    }
     window.dispatchEvent(new CustomEvent('extrio:mode-change', { detail: { sandbox: true, path: target } }))
   }
 }

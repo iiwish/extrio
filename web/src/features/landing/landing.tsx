@@ -10,6 +10,14 @@ import { enterSandbox } from '@/sandbox/sandbox-mode'
 import './landing.css'
 
 const repo = 'https://github.com/iiwish/extrio'
+
+function GitHubIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.13v3.16c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z" />
+    </svg>
+  )
+}
 const quickstartUv = `git clone --branch v1.0.2 --depth 1 https://github.com/iiwish/extrio.git
 cd extrio
 pnpm --dir web install --frozen-lockfile && pnpm --dir web build
@@ -50,15 +58,34 @@ export function Landing() {
   }
 
   return <main className="landing" lang={i18n.language} id="top">
-    <nav>
-      <a href="#top"><Layers />Extrio</a>
-      <a href="#architecture">{copy('核心架构', 'Architecture')}</a>
-      <a href="#features">{copy('能力矩阵', 'Capabilities')}</a>
-      <a href="#agents">{copy('Agent 与数据面', 'Agents & data')}</a>
-      <a href="#mcp">{copy('MCP 接入', 'MCP setup')}</a>
-      <button onClick={() => setAppLanguage(en ? 'zh' : 'en')}><Globe2 />{en ? '中文' : 'English'}</button>
-      <a href="/sandbox" onClick={openSandbox}><Play />{copy('在线沙盒', 'Live Sandbox')}</a>
-      <a href="/login">{copy('进入控制台', 'Console')} <ArrowUpRight /></a>
+    <nav aria-label={copy('主导航', 'Main navigation')}>
+      <a href="#top" className="landing-brand"><Layers aria-hidden="true" />Extrio</a>
+      <div className="landing-nav-links">
+        <a href="#architecture">{copy('核心架构', 'Architecture')}</a>
+        <a href="#features">{copy('能力矩阵', 'Capabilities')}</a>
+        <a href="#agents">{copy('Agent 与数据面', 'Agents & data')}</a>
+        <a href="#mcp">{copy('MCP 接入', 'MCP setup')}</a>
+      </div>
+      <div className="landing-nav-actions">
+        <button type="button" className="landing-nav-control" onClick={() => setAppLanguage(en ? 'zh' : 'en')}>
+          <Globe2 aria-hidden="true" />
+          {en ? '中文' : 'English'}
+        </button>
+        <a
+          href={repo}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="landing-nav-icon"
+          aria-label={copy('访问 Extrio GitHub 仓库', 'Visit Extrio on GitHub')}
+          title="GitHub"
+        >
+          <GitHubIcon />
+        </a>
+        <a href="/sandbox" className="landing-nav-cta" onClick={openSandbox}>
+          <Play aria-hidden="true" />
+          {copy('在线沙盒体验', 'Live Sandbox')}
+        </a>
+      </div>
     </nav>
     <header>
       <span>{copy('v1.0.2 · 自托管数据基础设施', 'v1.0.2 · Self-hosted infrastructure')}</span>

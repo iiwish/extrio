@@ -1,8 +1,11 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/client'
 import type { AuthState } from '@/api/types'
+import { AppRoot } from '@/app/app-root'
+import { isPublicStaticSite } from '@/lib/public-static-site'
+import { setSandboxActive } from '@/sandbox/sandbox-mode'
 import { AuthGate } from './auth-gate'
 
 const unauthenticated: AuthState = {
@@ -21,6 +24,9 @@ const authenticated: AuthState = {
 
 describe('AuthGate', () => {
   afterEach(() => {
+    setSandboxActive(false)
+    vi.unstubAllEnvs()
+    window.history.replaceState(null, '', '/')
     cleanup()
     vi.restoreAllMocks()
   })
@@ -66,5 +72,37 @@ describe('AuthGate', () => {
     await user.click(screen.getByRole('button', {name:'隐藏密码'}))
     expect(password).toHaveAttribute('type','password')
     expect(login).not.toHaveBeenCalled()
+  })
+
+  it('shows the control-plane unavailable error when VITE_PUBLIC_STATIC_SITE is off and auth state fails', async () => {
+    vi.stubEnv('VITE_PUBLIC_STATIC_SITE', '')
+    expect(isPublicStaticSite()).toBe(false)
+    vi.spyOn(api, 'authState').mockRejectedValue(new Error('Network down'))
+
+    render(<AuthGate><div>采集工作台</div></AuthGate>)
+
+    expect(await screen.findByRole('heading', { name: '控制面不可用' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '在线沙盒体验' })).toHaveAttribute('href', '/sandbox')
+  })
+
+  it('redirects console routes smoothly to /sandbox without calling authState when VITE_PUBLIC_STATIC_SITE is enabled', async () => {
+    vi.stubEnv('VITE_PUBLIC_STATIC_SITE', 'true')
+    expect(isPublicStaticSite()).toBe(true)
+    expect(isPublicStaticSite('1')).toBe(true)
+    expect(isPublicStaticSite('false')).toBe(false)
+
+    window.history.replaceState(null, '', '/login')
+    const authSpy = vi.spyOn(api, 'authState')
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('Unexpected fetch in public static site mode')
+    })
+
+    render(<AppRoot />)
+
+    expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
+    await waitFor(() => expect(window.location.pathname).toBe('/sandbox'))
+    expect(screen.queryByRole('heading', { name: '控制面不可用' })).not.toBeInTheDocument()
+    expect(authSpy).not.toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

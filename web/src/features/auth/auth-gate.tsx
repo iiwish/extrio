@@ -7,7 +7,8 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { getSandboxUser, resolveSandboxLocale } from '@/sandbox/sandbox-data'
-import { exitSandbox } from '@/sandbox/sandbox-mode'
+import { enterSandbox, exitSandbox } from '@/sandbox/sandbox-mode'
+import { isPublicStaticSite } from '@/lib/public-static-site'
 
 interface AuthContextValue {
   authEnabled: boolean
@@ -157,6 +158,7 @@ function PasswordConfirmation() {
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {
+  const staticSite = isPublicStaticSite()
   const { t } = useTranslation(['auth', 'common'])
   const [state, setState] = useState<AuthState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -171,13 +173,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [t])
 
   useEffect(() => {
+    if (staticSite) {
+      enterSandbox('', { replace: true })
+      return
+    }
     const initialLoad = window.setTimeout(loadState, 0)
     window.addEventListener('extrio:auth-required', loadState)
     return () => {
       window.clearTimeout(initialLoad)
       window.removeEventListener('extrio:auth-required', loadState)
     }
-  }, [loadState])
+  }, [loadState, staticSite])
+
+  if (staticSite) {
+    return null
+  }
 
   if (loadError) {
     return (

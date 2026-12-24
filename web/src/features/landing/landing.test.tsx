@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { RouterProvider, createMemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -6,14 +6,16 @@ import { api } from '@/api/client'
 import { router } from '@/app/router'
 import { ALL_MCP_TOOLS } from '@/components/mcp-guide'
 import { setAppLanguage } from '@/i18n/language'
+import { setSandboxActive } from '@/sandbox/sandbox-mode'
 
 afterEach(() => {
+  setSandboxActive(false)
   cleanup()
   vi.restoreAllMocks()
   setAppLanguage('zh')
 })
 
-it('opens the public landing route without auth and switches languages and stages', async () => {
+it('opens the public landing route without auth, converges topnav to GitHub + Live Sandbox, and switches languages and stages', async () => {
   const auth = vi.spyOn(api, 'authState')
   const user = userEvent.setup()
   const memory = createMemoryRouter(router.routes, { initialEntries: ['/landing'] })
@@ -21,13 +23,28 @@ it('opens the public landing route without auth and switches languages and stage
   expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
   expect(screen.getByText('v1.0.2 · 自托管数据基础设施')).toBeVisible()
   expect(screen.getAllByRole('link', { name: /复制给 Agent 一键启动/ })[0]).toHaveAttribute('href', '#mcp')
+
+  const nav = screen.getByRole('navigation', { name: '主导航' })
+  expect(within(nav).queryByRole('link', { name: /进入控制台|Console/i })).not.toBeInTheDocument()
+  const githubLink = within(nav).getByRole('link', { name: '访问 Extrio GitHub 仓库' })
+  expect(githubLink).toHaveAttribute('href', 'https://github.com/iiwish/extrio')
+  expect(githubLink).toHaveAttribute('target', '_blank')
+  expect(githubLink).toHaveAttribute('rel', 'noopener noreferrer')
+  expect(githubLink).toHaveAttribute('title', 'GitHub')
+  expect(within(nav).getByRole('link', { name: '在线沙盒体验' })).toHaveAttribute('href', '/sandbox')
+  expect(document.querySelector('a[href="/login"]')).toBeNull()
+
   await user.click(screen.getByRole('button', { name: 'English' }))
   expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Web data for agents.')
-  expect(screen.getByRole('link', { name: 'Console' })).toHaveAttribute('href', '/login')
+  const enNav = screen.getByRole('navigation', { name: 'Main navigation' })
+  expect(within(enNav).queryByRole('link', { name: /Console/i })).not.toBeInTheDocument()
+  expect(within(enNav).getByRole('link', { name: 'Visit Extrio on GitHub' })).toHaveAttribute('href', 'https://github.com/iiwish/extrio')
+  expect(within(enNav).getByRole('link', { name: 'Live Sandbox' })).toHaveAttribute('href', '/sandbox')
+
   await user.click(screen.getByRole('button', { name: /Parquet/ }))
   expect(screen.getByText(/SELECT title/)).toBeVisible()
   await user.click(screen.getByRole('button', { name: '中文' }))
-  expect(screen.getByRole('link', { name: '进入控制台' })).toBeVisible()
+  expect(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('link', { name: '在线沙盒体验' })).toBeVisible()
   expect(auth).not.toHaveBeenCalled()
 })
 
