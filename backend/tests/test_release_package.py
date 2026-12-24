@@ -35,9 +35,17 @@ def test_source_distribution_builds_a_self_contained_wheel(tmp_path):
     wheel = next((tmp_path / "dist").glob("*.whl"))
     installed = tmp_path / "installed"
     with zipfile.ZipFile(wheel) as archive:
+        web = backend.parent / "web/dist"
+        if (web / "index.html").is_file():
+            assert archive.read("extrio/web_dist/index.html") == (web / "index.html").read_bytes()
+            assert any(name.startswith("extrio/web_dist/assets/") for name in archive.namelist())
+        else:
+            assert not any(name.startswith("extrio/web_dist/") for name in archive.namelist())
         for name in (
             "extrio/LICENSE",
             "extrio/NOTICE",
+            "extrio/quickstart.py",
+            "extrio/quickstart_demo.py",
             "extrio/contracts_data/gather-spec.schema.json",
             "extrio/migrations/008_item_entity_index.pg.sql",
             "extrio/migrations/008_item_entity_index.sqlite.sql",

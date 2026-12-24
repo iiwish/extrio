@@ -21,6 +21,16 @@ def parse(argv):
     options, rest = common.parse_known_args(argv)
     parser = argparse.ArgumentParser(prog="extrio", parents=[common])
     groups = parser.add_subparsers(dest="group", required=True)
+    quickstart = groups.add_parser("quickstart", help="run a local-only SQLite console, API and worker")
+    quickstart.add_argument("--host", default="127.0.0.1", help="127.0.0.1, localhost or ::1")
+    quickstart.add_argument("--port", type=int, default=8000)
+    quickstart.add_argument("--data-dir", type=Path, default=Path("~/.extrio/quickstart"))
+    quickstart.add_argument("--no-web", action="store_true", help="disable the bundled web console")
+    quickstart.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS,
+                            help="preview the URL and paths without writing files or opening ports")
+    quickstart.add_argument("--print-mcp", nargs="?", const="json", choices=["json", "codex"],
+                            help="print MCP configuration and exit without starting services")
+    groups.add_parser("mcp", help="serve the Extrio MCP tools over stdio")
     groups.add_parser("status").set_defaults(action="status")
     for group, actions in {
         "analytics": "status rebuild", "data": "sql export", "proposals": "create list get approve reject",
@@ -170,6 +180,16 @@ async def execute(args, *, transport=None):
 
 def main(argv=None):
     args = parse(argv)
+    if args.group == "quickstart":
+        from extrio.quickstart import run
+
+        return run(args)
+    if args.group == "mcp":
+        from extrio.mcp_server import run
+
+        if not args.dry_run:
+            run([], base_url=args.base_url, token=args.token)
+        return 0
     try:
         result = asyncio.run(execute(args))
         if hasattr(args, "output"):

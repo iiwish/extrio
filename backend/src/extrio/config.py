@@ -151,7 +151,18 @@ class Settings(BaseSettings):
         return self.model_copy(update=updates)
 
 
+_startup_settings: Settings | None = None
+
+
+def configure_process(settings: Settings) -> None:
+    """Install a CLI-owned profile before importing any API or worker services."""
+    global _startup_settings
+    if _startup_settings is not None or get_settings.cache_info().currsize:
+        raise RuntimeError("Extrio settings already loaded. Start quickstart in a fresh process.")
+    _startup_settings = settings
+
+
 @lru_cache
 def get_settings() -> Settings:
     project_dir = Path(__file__).resolve().parents[2]
-    return Settings().resolve_paths(project_dir)
+    return (_startup_settings or Settings()).resolve_paths(project_dir)

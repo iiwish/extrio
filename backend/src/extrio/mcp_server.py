@@ -270,13 +270,14 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
     return server
 
 
-def run():
+def run(argv=None, *, base_url=None, token=None):
     parser = argparse.ArgumentParser(prog="extrio-mcp")
     parser.add_argument("--transport", choices=("stdio", "http"), default="stdio")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8818)
-    args = parser.parse_args()
-    server = build_server(host=args.host, port=args.port, token="" if args.transport == "http" else os.getenv("EXTRIO_API_TOKEN"))
+    args = parser.parse_args(argv)
+    server = build_server(host=args.host, port=args.port, base_url=base_url,
+                          token="" if args.transport == "http" else token or os.getenv("EXTRIO_API_TOKEN"))
     if args.transport == "stdio":
         server.run(transport="stdio")
     else:
