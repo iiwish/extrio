@@ -132,7 +132,7 @@ async def test_restricted_browser_treats_model_paths_as_content_and_rejects_file
 ):
     origin, hits = poisoned_source
     network = SourceNetwork({"127.0.0.1"}, allow_localhost=True)
-    config = BrowserSnapshotConfig( delay_before_return_html=0.2)
+    config = BrowserSnapshotConfig(delay_before_return_html=0, wait_for_selector="#content .notice-title")
     url = origin + "/async?" + urlencode({"modelPath": poisoned_models["absolute"]})
     async with RestrictedBrowser(network) as browser:
         result = await browser.arun(url, config)

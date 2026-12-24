@@ -79,6 +79,7 @@ class BrowserSnapshotConfig:
     delay_before_return_html: float = 3.0
     click_selectors: tuple[str, ...] = ()
     capture_pdf: bool = False
+    wait_for_selector: str | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +161,8 @@ class RestrictedBrowser:
             response = await page.goto(url, wait_until=config.wait_until, timeout=config.page_timeout)
             for selector in config.click_selectors:
                 await page.locator("css=" + selector).click(timeout=min(config.page_timeout, 5000))
+            if config.wait_for_selector:
+                await page.locator("css=" + config.wait_for_selector).first.wait_for(state="attached", timeout=config.page_timeout)
             await asyncio.sleep(config.delay_before_return_html)
             html = await page.content()
             if self.network.credentials:
