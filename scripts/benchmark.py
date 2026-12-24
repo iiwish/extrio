@@ -146,9 +146,9 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                     "listPublishedAt": {"type": ["string", "null"], "format": "date-time"},
                     "title": {"type": "string", "minLength": 1},
                     "contentHtml": {"type": "string"},
-                    "buyer": {"type": ["string", "null"]},
-                    "region": {"type": ["string", "null"]},
-                    "budgetAmount": {"type": ["number", "null"]},
+                    "publisher": {"type": ["string", "null"]},
+                    "component": {"type": ["string", "null"]},
+                    "cvssScore": {"type": ["number", "null"]},
                     "publishAt": {"type": "string", "format": "date-time"},
                 },
                 "required": ["detailUrl", "title", "contentHtml", "publishAt"],
@@ -176,10 +176,10 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
             "list": {
                 "request": {"entrypointIndex": 0, "method": "GET", "headers": {"Accept": "text/html,application/xhtml+xml"}, "query": {}},
                 "responseType": "html",
-                "itemsSelector": "css:ul.notice-list li",
+                "itemsSelector": "css:ul.advisory-list li",
                 "fields": {
                     "detailUrl": {
-                        "selector": "css:a.notice-title::attr(href)",
+                        "selector": "css:a.advisory-title::attr(href)",
                         "valueType": "url",
                         "required": True,
                         "onError": "reject_item",
@@ -187,7 +187,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "transforms": ["trim", "absolute_url"],
                     },
                     "listTitle": {
-                        "selector": "css:a.notice-title::text",
+                        "selector": "css:a.advisory-title::text",
                         "valueType": "string",
                         "required": False,
                         "onError": "null",
@@ -221,7 +221,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                 "fields": {
                     "title": {
                         "label": "通告标题",
-                        "selector": "css:h1.notice-title::text",
+                        "selector": "css:h1.advisory-title::text",
                         "valueType": "string",
                         "required": True,
                         "onError": "reject_item",
@@ -229,33 +229,33 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "transforms": ["trim", "collapse_whitespace"],
                     },
                     "contentHtml": {
-                        "selector": "css:div.notice-content::html",
+                        "selector": "css:div.advisory-content::html",
                         "valueType": "html",
                         "required": True,
                         "onError": "reject_item",
                         "multipleMatchPolicy": "error",
                     },
-                    "buyer": {
+                    "publisher": {
                         "label": "发布方",
-                        "selector": "css:[data-field='buyer']::text",
+                        "selector": "css:[data-field='publisher']::text",
                         "valueType": "string",
                         "required": False,
                         "onError": "null",
                         "multipleMatchPolicy": "first",
                         "transforms": ["trim"],
                     },
-                    "region": {
+                    "component": {
                         "label": "影响组件",
-                        "selector": "css:[data-field='region']::text",
+                        "selector": "css:[data-field='component']::text",
                         "valueType": "string",
                         "required": False,
                         "onError": "null",
                         "multipleMatchPolicy": "first",
                         "transforms": ["trim"],
                     },
-                    "budgetAmount": {
+                    "cvssScore": {
                         "label": "CVSS 评分",
-                        "selector": "css:.notice-budget .amount::text",
+                        "selector": "css:.advisory-severity .score::text",
                         "valueType": "number",
                         "required": False,
                         "onError": "null",

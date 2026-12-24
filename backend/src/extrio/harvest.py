@@ -26,6 +26,13 @@ FIELD_RULES = {
     "budget": ("预算金额", "css:.notice-budget .amount::text", False),
 }
 
+ADVISORY_FIELD_RULES = {
+    "title": ("通告标题", "css:h1.advisory-title::text", True),
+    "publisher": ("发布方", 'css:.meta [data-field="publisher"]::text', True),
+    "publishedAt": ("发布日期", "css:time[datetime]::attr(datetime)", True),
+    "severity": ("CVSS 评分", "css:.advisory-severity .score::text", False),
+}
+
 TITLE_MISMATCH_REASON = "列表标题与详情标题不一致"
 
 DEFAULT_PROFILE: dict[str, Any] = {
@@ -42,6 +49,22 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "fieldValueTypes": {"publishedAt": "datetime"},
     "multipleMatchPolicy": "error",
     "regionSelector": 'css:.meta [data-field="region"]::text',
+}
+
+ADVISORY_PROFILE: dict[str, Any] = {
+    "name": "release_advisory",
+    "listItemsSelector": "css:.advisory-list > li",
+    "listTitleSelector": "css:a.advisory-title::text",
+    "listPublishedAtSelector": "css:time::attr(datetime)",
+    "detailLinkSelector": "css:a.advisory-title::attr(href)",
+    "detailLinkDisplaySelector": "css:a.advisory-title",
+    "paginationSelector": "css:a.pagination-next",
+    "maxPages": 20,
+    "maxItems": 10_000,
+    "fieldRules": ADVISORY_FIELD_RULES,
+    "fieldValueTypes": {"publishedAt": "datetime"},
+    "multipleMatchPolicy": "error",
+    "regionSelector": 'css:.meta [data-field="component"]::text',
 }
 
 PROCUREMENT_INTENTION_PROFILE: dict[str, Any] = {
@@ -70,6 +93,8 @@ PROCUREMENT_INTENTION_PROFILE: dict[str, Any] = {
 
 def detect_profile(html: str) -> dict[str, Any]:
     soup = BeautifulSoup(html, "html.parser")
+    if soup.select_one(".advisory-list > li a.advisory-title[href]") or soup.select_one("article.advisory"):
+        return ADVISORY_PROFILE
     if soup.select_one(".inner-ul > li a[href]") and soup.select_one(".fenye_ul"):
         return PROCUREMENT_INTENTION_PROFILE
     return DEFAULT_PROFILE
@@ -688,13 +713,20 @@ def build_candidate(
     sample_url, sample_html = detail_samples[0] if detail_samples else (collector["sourceUrl"], list_html)
     if profile is DEFAULT_PROFILE and BeautifulSoup(sample_html, "html.parser").select_one(".notice-content"):
         profile = {**profile, "fieldRules": {**FIELD_RULES, "content": ("公告正文", "css:.notice-content::text", True)}}
+    elif profile is ADVISORY_PROFILE and BeautifulSoup(sample_html, "html.parser").select_one(".advisory-content"):
+        profile = {**profile, "fieldRules": {**ADVISORY_FIELD_RULES, "content": ("通告正文", "css:.advisory-content::text", True)}}
     values = extract_fields(sample_html, sample_url, profile)
     fields = []
     for key, (label, selector, required) in profile["fieldRules"].items():
         sample = values.get(key) or "字段缺失"
         if key == "content" and len(sample) > 240:
             sample = f"{sample[:240]}…"
-        warning = "部分详情页未披露预算；发布前需要接受风险或排除此字段。" if key == "budget" else None
+        if key == "budget":
+            warning = "部分详情页未披露预算；发布前需要接受风险或排除此字段。"
+        elif key == "severity":
+            warning = "部分详情页未披露 CVSS 评分；发布前需要接受风险或排除此字段。"
+        else:
+            warning = None
         evidence_selector = selector.removeprefix("css:").split("::")[0]
         evidence_node = BeautifulSoup(sample_html, "html.parser").select_one(evidence_selector)
         fields.append(

@@ -89,3 +89,40 @@ def test_benchmark_fixture_dates_stay_in_the_default_collection_window(monkeypat
         published = datetime.fromisoformat(notice[4])
         assert 0 < (now - published).total_seconds() < 30 * 86400
         assert notice[4] in demo.tender_detail(notice[0])
+        assert notice[4] in demo.advisory_detail(notice[0])
+
+
+def test_advisory_demo_source_uses_neutral_fields_and_warnings():
+    from extrio import demo
+    from extrio.config import get_settings
+    from extrio.contracts import ContractBundle
+    from extrio.harvest import build_candidate
+
+    contracts = ContractBundle(get_settings().contracts_path)
+    collector = {
+        "id": "collector_demo_advisories",
+        "collectionId": "collection_release_advisories",
+        "collectionVersion": "1.0",
+        "sourceUrl": "http://127.0.0.1:8000/demo/advisories",
+        "sourceHost": "127.0.0.1",
+        "name": "发布日志与安全通告演示源",
+        "intent": "采集公开软件发布日志与安全通告，提取标题、发布方、组件、发布日期、详情链接和正文。",
+    }
+    candidate = build_candidate(
+        collector,
+        contracts,
+        demo.advisory_list(),
+        [("http://127.0.0.1:8000/demo/advisories/4f82", demo.advisory_detail("4f82"))],
+    )
+    fields_by_key = {field["key"]: field for field in candidate["fields"]}
+    labels = {field["label"] for field in candidate["fields"]}
+    warnings = [field["warning"] for field in candidate["fields"] if field["warning"]]
+
+    assert "采购单位" not in labels
+    assert "预算金额" not in labels
+    assert all("预算" not in warning for warning in warnings)
+    assert fields_by_key["publisher"]["label"] == "发布方"
+    assert fields_by_key["publisher"]["sample"] == "Python Security Response Team"
+    assert fields_by_key["severity"]["label"] == "CVSS 评分"
+    assert fields_by_key["severity"]["sample"] == "9.8"
+    assert "CVSS" in (fields_by_key["severity"]["warning"] or "")

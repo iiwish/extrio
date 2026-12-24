@@ -12,47 +12,73 @@ NOTICES = [
 ]
 
 
-def _render_list(base_path: str, page: int = 1) -> str:
+def _render_advisory_list(page: int = 1) -> str:
     start = (max(page, 1) - 1) * 2
     rows = NOTICES[start : start + 2]
     items = "".join(
-        f'<li data-id="{code}"><a class="notice-title" href="{base_path}/{code}">{title}</a>'
+        f'<li data-id="{code}"><a class="advisory-title" href="/demo/advisories/{code}">{title}</a>'
         f'<time datetime="{published}">{published[:10]}</time></li>'
         for code, title, _publisher, _component, published, _score in rows
     )
-    next_link = f'<a class="pagination-next" href="{base_path}?page={page + 1}">下一页</a>' if start + 2 < len(NOTICES) else ""
+    next_link = f'<a class="pagination-next" href="/demo/advisories?page={page + 1}">下一页</a>' if start + 2 < len(NOTICES) else ""
     return f"""<!doctype html><html lang="zh-CN"><head><title>Extrio 真实采集演示源</title></head>
-    <body><main><h1>发布日志与安全通告演示源</h1><ul class="notice-list">{items}</ul>{next_link}</main></body></html>"""
+    <body><main><h1>发布日志与安全通告演示源</h1><ul class="advisory-list">{items}</ul>{next_link}</main></body></html>"""
 
 
-def _render_detail(code: str) -> str:
+def _render_advisory_detail(code: str) -> str:
     notice = next((row for row in NOTICES if row[0] == code), None)
     if notice is None:
         return "<h1>Not found</h1>"
     _code, title, publisher, component, published, score = notice
-    publisher_html = f'<span data-field="buyer">{publisher}</span>' if publisher else ""
+    publisher_html = f'<span data-field="publisher">{publisher}</span>' if publisher else ""
     return f"""<!doctype html><html lang="zh-CN"><head><title>{title}</title></head><body>
-    <article class="notice"><h1 class="notice-title">{title}</h1><div class="meta">{publisher_html}
+    <article class="advisory"><h1 class="advisory-title">{title}</h1><div class="meta">{publisher_html}
+    <span data-field="component">{component}</span><time datetime="{published}">{published[:10]}</time></div>
+    <p class="advisory-severity">CVSS：<span class="score">{score}</span></p>
+    <div class="advisory-content">这是用于验证 Extrio Playwright 探索与确定性运行闭环的可重复公开安全通告与发布日志演示页面。</div></article></body></html>"""
+
+
+def _render_tender_list(page: int = 1) -> str:
+    start = (max(page, 1) - 1) * 2
+    rows = NOTICES[start : start + 2]
+    items = "".join(
+        f'<li data-id="{code}"><a class="notice-title" href="/demo/tenders/{code}">{title}</a>'
+        f'<time datetime="{published}">{published[:10]}</time></li>'
+        for code, title, _publisher, _component, published, _score in rows
+    )
+    next_link = f'<a class="pagination-next" href="/demo/tenders?page={page + 1}">下一页</a>' if start + 2 < len(NOTICES) else ""
+    return f"""<!doctype html><html lang="zh-CN"><head><title>Extrio 真实采集演示源</title></head>
+    <body><main><h1>发布日志与安全通告演示源</h1><ul class="notice-list">{items}</ul>{next_link}</main></body></html>"""
+
+
+def _render_tender_detail(code: str) -> str:
+    notice = next((row for row in NOTICES if row[0] == code), None)
+    if notice is None:
+        return "<h1>Not found</h1>"
+    _code, title, publisher, component, published, score = notice
+    buyer_html = f'<span data-field="buyer">{publisher}</span>' if publisher else ""
+    return f"""<!doctype html><html lang="zh-CN"><head><title>{title}</title></head><body>
+    <article class="notice"><h1 class="notice-title">{title}</h1><div class="meta">{buyer_html}
     <span data-field="region">{component}</span><time datetime="{published}">{published[:10]}</time></div>
     <p class="notice-budget">CVSS：<span class="amount">{score}</span></p>
-    <div class="notice-content">这是用于验证 Extrio Playwright 探索与确定性运行闭环的可重复公开安全通告与发布日志演示页面。</div></article></body></html>"""
+    <div class="notice-content">这是用于验证 Extrio Playwright 探索与确定性运行闭环的可重复公开页面。</div></article></body></html>"""
 
 
 @router.get("/advisories", response_class=HTMLResponse)
 def advisory_list(page: int = 1) -> str:
-    return _render_list("/demo/advisories", page=page)
+    return _render_advisory_list(page=page)
 
 
 @router.get("/advisories/{code}", response_class=HTMLResponse)
 def advisory_detail(code: str) -> str:
-    return _render_detail(code)
+    return _render_advisory_detail(code)
 
 
 @router.get("/tenders", response_class=HTMLResponse)
 def tender_list(page: int = 1) -> str:
-    return _render_list("/demo/tenders", page=page)
+    return _render_tender_list(page=page)
 
 
 @router.get("/tenders/{code}", response_class=HTMLResponse)
 def tender_detail(code: str) -> str:
-    return _render_detail(code)
+    return _render_tender_detail(code)
