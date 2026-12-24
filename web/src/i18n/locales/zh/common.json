@@ -71,9 +71,9 @@
   "confirmCancelMigration": "确认放弃迁移",
   "migrationStarted": "迁移已准备。请打开来源重新生成规则并审核发布。",
   "sourceOpen": "打开来源",
-  "tenderBody": "查看含正文的标讯模板",
+  "tenderBody": "查看含正文的结构化公告模板",
   "templateNames": {
-    "tender_notices_v1": "采购标讯",
+    "tender_notices_v1": "安全公告与发布日志",
     "public_notices_v1": "公共公告",
     "product_catalog_v1": "产品目录",
     "events_v1": "活动日程"

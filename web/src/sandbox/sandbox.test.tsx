@@ -3,8 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiRequestError, api, downloadEvidenceBundle, exportItemsDownload } from '@/api/client'
+import { AppRoot } from '@/app/app-root'
 import { createAppQueryClient, Providers } from '@/app/providers'
-import { createSandboxMemoryRouter } from '@/app/router'
+import { createLiveBrowserRouter, createSandboxBrowserRouter, createSandboxMemoryRouter } from '@/app/router'
 import { setAppLanguage } from '@/i18n/language'
 import {
   sandboxAccessProfiles,
@@ -145,5 +146,77 @@ describe('Live Sandbox mode', () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
     expect(state.authEnabled).toBe(true)
     expect(state.authenticated).toBe(false)
+  })
+
+  it('disposes browser routers on repeated sandbox enter/exit transitions without leaking popstate listeners', async () => {
+    const user = userEvent.setup()
+    window.history.replaceState(null, '', '/landing')
+
+    let liveDisposed = 0
+    let sandboxDisposed = 0
+    let activePopstateListeners = 0
+    const origAdd = window.addEventListener.bind(window)
+    const origRemove = window.removeEventListener.bind(window)
+    const addSpy = vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, options) => {
+      if (type === 'popstate') activePopstateListeners += 1
+      return origAdd(type, listener, options)
+    })
+    const removeSpy = vi.spyOn(window, 'removeEventListener').mockImplementation((type, listener, options) => {
+      if (type === 'popstate') activePopstateListeners -= 1
+      return origRemove(type, listener, options)
+    })
+
+    const createLive = () => {
+      const r = createLiveBrowserRouter()
+      const origDispose = r.dispose.bind(r)
+      r.dispose = () => {
+        liveDisposed += 1
+        origDispose()
+      }
+      return r
+    }
+    const createSandbox = () => {
+      const r = createSandboxBrowserRouter()
+      const origDispose = r.dispose.bind(r)
+      r.dispose = () => {
+        sandboxDisposed += 1
+        origDispose()
+      }
+      return r
+    }
+
+    const view = render(<AppRoot createLiveRouter={createLive} createSandboxRouter={createSandbox} />)
+
+    // Start on /landing -> enter sandbox (1st round)
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
+    await user.click(screen.getByRole('link', { name: '在线沙盒体验' }))
+    expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
+    expect(window.location.pathname).toBe('/sandbox')
+    expect(liveDisposed).toBe(1)
+
+    // Exit sandbox back to /landing (1st round)
+    await user.click(screen.getByRole('button', { name: '返回落地页' }))
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
+    expect(window.location.pathname).toBe('/landing')
+    expect(sandboxDisposed).toBe(1)
+
+    // Enter and exit sandbox again (2nd round)
+    await user.click(screen.getByRole('link', { name: '在线沙盒体验' }))
+    expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
+    expect(liveDisposed).toBe(2)
+
+    await user.click(screen.getByRole('button', { name: '返回落地页' }))
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('为 Agent 采集网页数据')
+    expect(sandboxDisposed).toBe(2)
+
+    // Unmount releases the final active router and AppRoot popstate listener
+    view.unmount()
+    expect(liveDisposed).toBe(3)
+    expect(activePopstateListeners).toBe(0)
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    addSpy.mockRestore()
+    removeSpy.mockRestore()
+    window.history.replaceState(null, '', '/')
   })
 })

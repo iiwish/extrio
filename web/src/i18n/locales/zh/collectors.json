@@ -276,7 +276,7 @@
       "contractLabel": "数据合同",
       "collectorLabel": "采集来源",
       "nameLabel": "需求名称",
-      "namePlaceholder": "例如：全国公共资源交易标讯",
+      "namePlaceholder": "例如：云基础设施发布日志与安全公告",
       "intentPlaceholder": "描述需要采集的内容与关键字段"
     },
     "sources": {

@@ -276,7 +276,7 @@
       "contractLabel": "Data contract",
       "collectorLabel": "Sources",
       "nameLabel": "Requirement name",
-      "namePlaceholder": "e.g. National public resource trading notices",
+      "namePlaceholder": "e.g. Cloud Infrastructure Release Notes & Security Advisories",
       "intentPlaceholder": "Describe the content to collect and the key fields"
     },
     "sources": {

@@ -86,8 +86,8 @@ export function inspectSourceUrls(value: string): SourceLineInspection[] {
 function downloadCsvTemplate() {
   const content = [
     'entryUrl,mode,name,scopeHint',
-    'http://www.ccgp-beijing.gov.cn/yxgk/sjcgyx/A002003001index_1.htm,exact,北京市级采购意向,采集北京市级预算单位采购意向',
-    'http://www.ccgp-beijing.gov.cn/yxgk/qjcgyx/A002003002index_1.htm,,北京区级采购意向,采集北京市区级预算单位采购意向',
+    'https://relnotes.k8s.io/release,exact,Kubernetes Upstream Releases,Collect upstream Kubernetes release notes and version tags',
+    'https://openssl-library.org/news/secadv/,,OpenSSL Security Advisories,Collect OpenSSL CVE disclosures and patched version notes',
   ].join('\r\n')
   const url = URL.createObjectURL(new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' }))
   const anchor = document.createElement('a')
@@ -312,7 +312,7 @@ export function NewCollectorPage() {
           <div className="form-fields source-form-fields">
             <label className="field-group" htmlFor="source-urls">
               <span>{t('create.sources.manualLabel')}</span>
-              <div className="source-batch-input"><Globe2 /><Textarea ref={sourceInputRef} id="source-urls" value={sourceInput} aria-invalid={Boolean(formErrors.sources)} aria-describedby={`source-format-help${formErrors.sources ? ' source-error' : ''}`} onChange={(event) => { setSourceInput(event.target.value); setFormErrors((current) => ({ ...current, sources: undefined })) }} placeholder={'http://www.ccgp-beijing.gov.cn/yxgk/sjcgyx/A002003001index_1.htm\nhttp://www.ccgp-beijing.gov.cn/yxgk/qjcgyx/A002003002index_1.htm'} rows={6} /></div>
+              <div className="source-batch-input"><Globe2 /><Textarea ref={sourceInputRef} id="source-urls" value={sourceInput} aria-invalid={Boolean(formErrors.sources)} aria-describedby={`source-format-help${formErrors.sources ? ' source-error' : ''}`} onChange={(event) => { setSourceInput(event.target.value); setFormErrors((current) => ({ ...current, sources: undefined })) }} placeholder={'https://relnotes.k8s.io/release\nhttps://openssl-library.org/news/secadv/'} rows={6} /></div>
               {formErrors.sources && <small id="source-error" className="field-error">{formErrors.sources}</small>}
             </label>
 

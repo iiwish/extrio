@@ -105,4 +105,5 @@ export function createLiveBrowserRouter() {
   return createBrowserRouter(liveRouteTree)
 }
 
-export const router = createBrowserRouter(liveRouteTree)
+// Route table reference for tests without eagerly attaching a browser popstate listener.
+export const router = { routes: liveRouteTree }
