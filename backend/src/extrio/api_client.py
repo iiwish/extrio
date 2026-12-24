@@ -9,7 +9,9 @@ import httpx
 
 
 class ClientError(Exception):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def segment(value):
@@ -56,5 +58,8 @@ class ApiClient:
                 error = response.json()
             except ValueError:
                 error = {}
-            raise ClientError(f"HTTP {response.status_code} {error.get('code', 'API_ERROR')}: {error.get('message', 'Request failed')}")
+            raise ClientError(
+                f"HTTP {response.status_code} {error.get('code', 'API_ERROR')}: {error.get('message', 'Request failed')}",
+                status_code=response.status_code,
+            )
         return response.content if raw else response.json()

@@ -160,6 +160,11 @@ def server(**kwargs):
     return mcp_server.build_server(transport=httpx.ASGITransport(app=control_plane.app), **kwargs)
 
 
+def agent(store, scopes, collections=None):
+    audit = {"actorId": store.list_users()[0]["id"], "tenantId": "default", "requestId": "test_mcp"}
+    return issue(store, TokenRequest(name="MCP", role="engineer", scopes=scopes, allowedCollectionIds=collections), audit)
+
+
 def result_payload(result) -> dict[str, Any]:
     assert not result.isError, result.content
     return result.structuredContent
@@ -173,7 +178,9 @@ def error_text(result) -> str:
 async def test_governed_tool_catalog(store: Store) -> None:
     async with create_connected_server_and_client_session(server()) as session:
         tools = await session.list_tools()
+        assert len(tools.tools) == 31
         assert {tool.name for tool in tools.tools} == {
+            "whoami", "get_collection", "list_runs", "get_ai_run", "get_operation", "get_delivery",
             "list_collectors", "get_data_freshness", "get_operational_diagnostics",
             "get_collector",
             "query_items",
@@ -187,6 +194,144 @@ async def test_governed_tool_catalog(store: Store) -> None:
         by_name = {tool.name: tool for tool in tools.tools}
         assert "human review" in by_name["create_collection"].description
         assert "no LLM" in by_name["trigger_run"].description
+        limit = by_name["list_runs"].inputSchema["properties"]["limit"]
+        assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, 200, 20)
+
+
+async def test_whoami_only_returns_agent_metadata(store, monkeypatch):
+    from extrio import agent_tokens
+
+    token = agent(store, ["data:read"], ["collection_one"])
+    authenticate = agent_tokens.authenticate
+
+    def with_private_fields(store, bearer):
+        principal = authenticate(store, bearer)
+        if principal:
+            principal.update(token=bearer, password="private-password", internalKey="internal-key")
+        return principal
+
+    monkeypatch.setattr(agent_tokens, "authenticate", with_private_fields)
+    async with create_connected_server_and_client_session(server(token=token["token"])) as session:
+        result = await call_tool(session, "whoami")
+        assert result_payload(result) == {
+            "id": token["id"], "agentTokenId": token["id"], "actorType": "agent", "ownerType": "user",
+            "role": "engineer", "scopes": ["data:read"], "allowedCollectionIds": ["collection_one"],
+        }
+        for private in (token["tokenPrefix"], "private-password", "internal-key"):
+            assert private not in str(result)
+    async with create_connected_server_and_client_session(server(token="ext_invalid")) as session:
+        assert "401" in error_text(await call_tool(session, "whoami"))
+
+
+async def test_scoped_collection_revision_draft_and_source_creation(store):
+    from extrio.collection_fields import DEFAULT_COLLECTION_FIELDS
+
+    collection = store.create_collection("Notices", "Collect notices")
+    cid = collection["id"]
+    draft = store.change_collection(cid, collection["revision"], {"fieldDraft": {"fields": DEFAULT_COLLECTION_FIELDS}})
+    version = store.publish_collection_version(cid, draft["revision"], "reviewer")
+    token = agent(store, ["read:all", "collections:write", "collectors:write"], [cid])
+    async with create_connected_server_and_client_session(server(token=token["token"])) as session:
+        args = {"collection_id": cid}
+        before = result_payload(await call_tool(session, "get_collection", args))
+        assert before["activeVersionId"] == version["id"]
+        assert before["activeVersion"]["fields"] == version["fields"]
+        fields = before["fieldDraft"]["fields"]
+        fields[0]["label"] = "Draft title"
+        edit = {**args, "revision": before["revision"], "field_draft": {"fields": fields}}
+        updated = result_payload(await call_tool(session, "update_collection_draft", edit))
+        assert updated["revision"] == before["revision"] + 1
+        assert "COLLECTION_CONFLICT" in error_text(await call_tool(session, "update_collection_draft", edit))
+        source = {"name": "New site", "intent": "Collect notices", "source_url": "https://news.example.com/list"}
+        assert "403" in error_text(await call_tool(session, "create_collector", source))
+        created = result_payload(await call_tool(session, "create_collector", {**source, **args}))
+        assert created["collectionId"] == cid
+        after = result_payload(await call_tool(session, "get_collection", args))
+        assert after["fieldDraft"] == edit["field_draft"]
+        assert after["activeVersion"] == before["activeVersion"]
+        assert [row["id"] for row in after["sources"]] == [created["id"]]
+        assert len(store.list_collections()) == 1
+
+
+async def test_list_runs_filters_and_pages_scoped_history(store):
+    source = seed_published_collector(store)
+    other = store.create_collector("Other", "Other", "https://outside.test", "outside.test", collection_id="outside")
+    for rid, sid, status in (("a", source["id"], "succeeded"), ("b", source["id"], "succeeded"),
+                             ("c", source["id"], "failed"), ("hidden", other["id"], "succeeded")):
+        store.save_run({"id": rid, "collectorId": sid, "status": status, "items": [{"raw": "private"}]})
+    token = agent(store, ["read:all"], [source["collectionId"]])
+    async with create_connected_server_and_client_session(server(token=token["token"])) as session:
+        all_runs = result_payload(await call_tool(session, "list_runs"))
+        assert all_runs["total"] == 3 and all_runs["untrustedContentNotice"]
+        assert all_runs["counts"] == {"all": 3, "attention": 1, "succeeded": 2}
+        assert "private" not in str(all_runs)
+        args = {"collector_id": source["id"], "status": "succeeded", "limit": 1}
+        first = result_payload(await call_tool(session, "list_runs", args))
+        second = result_payload(await call_tool(session, "list_runs", {**args, "cursor": first["page"]["nextCursor"]}))
+        assert {page["items"][0]["id"] for page in (first, second)} == {"a", "b"}
+        assert second["page"]["nextCursor"] is None
+        failed = result_payload(await call_tool(session, "list_runs", {"status": "attention", "limit": 200}))
+        assert [row["id"] for row in failed["items"]] == ["c"]
+        assert result_payload(await call_tool(session, "list_runs", {"collector_id": other["id"]}))["total"] == 0
+        for invalid in ({"limit": 0}, {"limit": 201}, {"cursor": "0"}, {"cursor": "2&status=all"}, {"status": "bogus"}):
+            assert (await call_tool(session, "list_runs", invalid)).isError
+
+
+async def test_scoped_ai_operation_delivery_and_replay_proposal(store, tmp_path):
+    from test_delivery import make_delivery_chain
+
+    _, _, source, _, delivery = make_delivery_chain(tmp_path, store_override=store)
+    owner = source["collectionId"]
+    scoped = agent(store, ["read:all", "ai:explore", "proposals:create"], [owner])
+    async with create_connected_server_and_client_session(server(token=scoped["token"])) as session:
+        op = result_payload(await call_tool(session, "trigger_explore", {"collector_id": source["id"]}))
+        operation = result_payload(await call_tool(session, "get_operation", {"operation_id": op["id"]}))
+        assert operation["status"] == "queued" and operation["progress"] == 0 and operation["pollAfterMs"] > 0
+        ai = result_payload(await call_tool(session, "get_ai_run", {"ai_run_id": operation["aiRunId"]}))
+        assert ai["operationId"] == op["id"] and ai["candidateFields"] is None
+        detail = result_payload(await call_tool(session, "get_delivery", {"delivery_id": delivery["id"]}))
+        assert detail["redeliveryCount"] == 0 and detail["attempts"] == []
+        assert "s3cret" not in str(detail) and "secretEncrypted" not in detail
+        proposal = result_payload(await call_tool(session, "create_proposal", {
+            "target_type": "delivery", "target_id": detail["id"], "action": "replay_delivery",
+            "expected_revision": detail["redeliveryCount"], "rationale": "Review replay", "payload": {}, "impact_summary": {},
+        }))
+        assert proposal["status"] == "pending" and store.get_delivery(delivery["id"])["redeliveryCount"] == 0
+
+    calls = [
+        ("get_collection", {"collection_id": owner}), ("get_operation", {"operation_id": op["id"]}),
+        ("get_ai_run", {"ai_run_id": ai["id"]}), ("get_delivery", {"delivery_id": delivery["id"]}),
+        ("create_collector", {"collection_id": owner, "name": "Other", "intent": "Collect", "source_url": "https://other.test"}),
+    ]
+    for token in (agent(store, ["data:read"]), agent(store, ["read:all", "collectors:write"], ["outside"])):
+        async with create_connected_server_and_client_session(server(token=token["token"])) as session:
+            for name, args in calls:
+                assert "403" in error_text(await call_tool(session, name, args)), name
+            if "read:all" not in token["scopes"]:
+                assert "403" in error_text(await call_tool(session, "list_runs"))
+            else:
+                assert result_payload(await call_tool(session, "list_runs"))["items"] == []
+
+
+async def test_ai_candidate_fields_require_visible_matching_source(store):
+    source = seed_published_collector(store)
+    token = agent(store, ["read:all"], [source["collectionId"]])
+    digest = source["candidate"]["digest"]
+    store.save_operation({"id": "op", "kind": "explore", "status": "succeeded", "pollAfterMs": 1000}, source["id"])
+    store.save_ai_run({"id": "ai", "collectorId": source["id"], "status": "succeeded", "candidateRuleDigest": digest},
+                      source["id"], "op")
+    async with create_connected_server_and_client_session(server(token=token["token"])) as session:
+        async def read_ai():
+            return result_payload(await call_tool(session, "get_ai_run", {"ai_run_id": "ai"}))
+
+        run = await read_ai()
+        assert run["candidateRuleDigest"] == digest and run["untrustedContentNotice"]
+        assert {field["key"] for field in run["candidateFields"]} == set(REVIEW_DECISIONS)
+        assert all("sample" not in field and "selector" not in field for field in run["candidateFields"])
+        store.save_collector({**source, "candidate": {**source["candidate"], "digest": "changed"}})
+        assert (await read_ai())["candidateFields"] is None
+        store.save_collector({**source, "collectionId": store.create_collection("Outside", "Hidden")["id"]})
+        assert (await read_ai())["candidateFields"] is None
 
 
 async def test_list_collectors_summaries(store: Store) -> None:
@@ -487,8 +632,12 @@ async def test_invalid_resource_id_is_tool_error(store):
         with pytest.raises(mcp_server.ToolError, match="VALIDATION_FAILED"):
             mcp_server.segment(value)
     async with create_connected_server_and_client_session(server()) as s:
-        result = await s.call_tool("get_item", {"item_id": "a/b"})
-        assert result.isError and "VALIDATION_FAILED" in result.content[0].text
+        for name, key in (("get_item", "item_id"), ("get_collection", "collection_id"), ("get_operation", "operation_id"),
+                          ("get_ai_run", "ai_run_id"), ("get_delivery", "delivery_id"), ("list_runs", "collector_id"),
+                          ("create_collector", "collection_id")):
+            args = {"name": "Source", "intent": "Collect", "source_url": "https://example.com"} if name == "create_collector" else {}
+            for value in ("../items", "a%2Fb", "x?y#z"):
+                assert "VALIDATION_FAILED" in error_text(await call_tool(s, name, {**args, key: value}))
 
 
 async def test_analytics_and_governed_commands(store):
@@ -517,7 +666,11 @@ async def test_analytics_and_governed_commands(store):
         op = await invoke("trigger_run", collector_id=published["id"])
         assert op["receipt"]["auditEventId"]
         assert (await invoke("cancel_run", operation_id=op["operationId"]))["receipt"]["action"] == "cancel_run"
-        assert (await invoke("trigger_repair", collector_id=published["id"]))["receipt"]["action"] == "trigger_repair"
+        terminal = await invoke("get_operation", operation_id=op["operationId"])
+        assert terminal["status"] == "cancelled" and terminal["progress"] == 100
+        repair = await invoke("trigger_repair", collector_id=published["id"])
+        assert repair["receipt"]["action"] == "trigger_repair"
+        assert (await invoke("get_ai_run", ai_run_id=repair["aiRunId"]))["operationId"] == repair["id"]
 
 
 async def test_freshness_and_diagnostics_are_scoped_and_read_only(store):

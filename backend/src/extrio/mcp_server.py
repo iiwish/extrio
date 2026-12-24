@@ -3,12 +3,13 @@ import argparse
 import os
 import re
 from contextvars import ContextVar
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import Field
 from starlette.responses import JSONResponse
 
 from extrio.api_client import ApiClient, ClientError
@@ -76,16 +77,24 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
     server = FastMCP("extrio", instructions=NOTICE, host=host, port=port, stateless_http=True, json_response=True)
     local = ApiClient(base_url, token, transport=transport)
 
-    async def api(path, **kwargs):
+    async def api(path, *, optional_source=False, **kwargs):
         client = caller.get() or local
         if not (client.token or "").startswith("ext_"):
             raise ToolError("AUTH_REQUIRED: configure EXTRIO_API_TOKEN")
         try:
             return await client.request(path, **kwargs)
         except ClientError as exc:
+            # A historical AI run can remain visible after its source moves or is deleted.
+            if optional_source and exc.status_code in (403, 404):
+                return None
             raise ToolError(str(exc)) from None
         except httpx.HTTPError:
             raise ToolError("API_UNAVAILABLE") from None
+
+    @server.tool()
+    async def whoami() -> dict[str, Any]:
+        """Inspect the authenticated agent's role, scopes and collection restrictions. Empty allowedCollectionIds means unrestricted."""
+        return pick(await api("/agent-identity"), "id agentTokenId actorType ownerType role scopes allowedCollectionIds")
 
     @server.tool()
     async def list_collectors(page: int = 1, limit: int = 20) -> dict[str, Any]:
@@ -146,9 +155,12 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
                                                                   "limit": limit, "includeRejected": include_rejected})
 
     @server.tool()
-    async def create_collector(name: str, intent: str, source_url: str) -> dict[str, Any]:
-        """Create a source without exploring or publishing it."""
-        row = await api("/collectors", method="POST", body={"name": name, "intent": intent, "sourceUrl": source_url})
+    async def create_collector(name: str, intent: str, source_url: str, collection_id: str | None = None) -> dict[str, Any]:
+        """Create a source without exploring or publishing it. Collection-scoped agents must supply an allowed collection_id."""
+        body = {"name": name, "intent": intent, "sourceUrl": source_url}
+        if collection_id is not None:
+            body["collectionId"] = segment(collection_id)
+        row = await api("/collectors", method="POST", body=body)
         return marked(pick(row, "id collectionId name sourceUrl managementRevision status receipt"))
 
     @server.tool()
@@ -227,6 +239,26 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
                        "message": "Exploration queued. The rule requires human review before any data is collected."})
 
     @server.tool()
+    async def list_runs(collector_id: str | None = None, status: str | None = None,
+                        limit: Annotated[int, Field(ge=1, le=200)] = 20, cursor: str | None = None) -> dict[str, Any]:
+        """List runs by source and status (all, attention, succeeded). Reuse page.nextCursor with the same filters and limit."""
+        # The runs endpoint applies status only in numbered mode and ignores a raw cursor.
+        if cursor is not None and not re.fullmatch(r"[1-9][0-9]{0,9}", cursor):
+            raise ToolError("INVALID_CURSOR: use page.nextCursor from list_runs")
+        params = {"collectorId": segment(collector_id) if collector_id is not None else None,
+                  "status": status, "limit": limit, "page": int(cursor or "1")}
+        data = await api("/runs", params=params)
+        info = data["pagination"]
+        next_cursor = str(info["page"] + 1) if info["page"] < info["totalPages"] else None
+        return marked({"items": [run_summary(row) for row in data["items"]], "pagination": info,
+                       "page": {"nextCursor": next_cursor}, "total": data["total"], "counts": data["counts"]})
+
+    @server.tool()
+    async def get_operation(operation_id: str) -> dict[str, Any]:
+        """Poll an asynchronous operation for progress, pollAfterMs and terminal status."""
+        return marked(await api(f"/operations/{segment(operation_id)}"))
+
+    @server.tool()
     async def get_run(run_id: str) -> dict[str, Any]:
         """Check execution status, integrity and counts."""
         return marked(run_summary(await api("/runs/" + segment(run_id))))
@@ -237,6 +269,15 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
         data = await api("/collections", params={"page": page, "limit": limit})
         return marked({"items": [pick(r, "id name status activeVersionId sourceCount") for r in data["items"]],
                        "pagination": data["pagination"]})
+
+    @server.tool()
+    async def get_collection(collection_id: str) -> dict[str, Any]:
+        """Read published fields and the draft. Pass revision to update_collection_draft. Requires read:all."""
+        row = await api(f"/collections/{segment(collection_id)}")
+        return marked({**pick(row, "id name intent status revision collectionVersion activeVersionId activeVersion latestVersionNumber "
+                              "sourceCount publishedSourceCount createdAt updatedAt"),
+                       "fieldDraft": row.get("fieldDraft"),
+                       "sources": [pick(source, "id name status lifecycle activeRuleVersion") for source in row["sources"]]})
 
     @server.tool()
     async def get_collection_schema(collection_id: str) -> dict[str, Any]:
@@ -259,6 +300,23 @@ def build_server(*, host="127.0.0.1", port=8818, base_url=None, token=None, tran
         data = await api("/ai-runs", params={"collectorId": collector_id, "limit": limit, "page": page})
         return marked({"items": [pick(r, "id collectorId status reviewStatus initiatedBy kind createdAt") for r in data["items"]],
                        "pagination": data["pagination"]})
+
+    @server.tool()
+    async def get_ai_run(ai_run_id: str) -> dict[str, Any]:
+        """Inspect exploration or repair. candidateFields is null unless the visible source still has the matching candidate."""
+        run = await api(f"/ai-runs/{segment(ai_run_id)}")
+        fields = None
+        if run.get("candidateRuleDigest") and not run.get("collectorDeleted"):
+            source = await api(f"/collectors/{segment(run['collectorId'])}", optional_source=True)
+            candidate = (source or {}).get("candidate") or {}
+            if candidate.get("digest") == run["candidateRuleDigest"]:
+                fields = [pick(field, "key label required confidence warning") for field in candidate["fields"]]
+        return marked({**run, "candidateFields": fields})
+
+    @server.tool()
+    async def get_delivery(delivery_id: str) -> dict[str, Any]:
+        """Inspect delivery attempts and use redeliveryCount as expected_revision for a replay_delivery proposal."""
+        return marked(await api(f"/deliveries/{segment(delivery_id)}"))
 
     @server.tool()
     async def list_deliveries(collector_id: str, limit: int = 20) -> dict[str, Any]:
