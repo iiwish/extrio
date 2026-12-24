@@ -6,7 +6,7 @@ import type { AuthState, AuthUser } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { sandboxUser } from '@/sandbox/sandbox-data'
+import { getSandboxUser, resolveSandboxLocale } from '@/sandbox/sandbox-data'
 import { exitSandbox } from '@/sandbox/sandbox-mode'
 
 interface AuthContextValue {
@@ -35,11 +35,13 @@ export function useAuth() {
 }
 
 export function SandboxGate({ children }: { children: ReactNode }) {
+  const { i18n } = useTranslation()
+  const locale = resolveSandboxLocale(i18n.resolvedLanguage ?? i18n.language)
   return (
     <AuthContext.Provider value={{
       authEnabled: false,
       isSandbox: true,
-      user: sandboxUser,
+      user: getSandboxUser(locale),
       logout: async () => { exitSandbox('/landing') },
     }}>
       {children}
