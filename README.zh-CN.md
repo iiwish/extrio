@@ -27,6 +27,12 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
 *桌面运维控制台支持暗色（Obsidian Dark）与亮色（Alabaster Light）双主题以及英文与简体中文界面，适用于宽度 ≥ 1024 px 的桌面视口。截图来自预置演示数据的本地实例。[规则工作区截图](docs/assets/screenshots/rule-workspace.png) · [查看图文导览](docs/showcase.md)。*
 
+### 20 秒核心工作流演示
+
+<img alt="Extrio 20 秒工作流演示：概览大屏、采集来源与确定性规则配置、结构化公告分栏阅读与拒收诊断、以及 Agent 提案人工审批对比" src="docs/images/demo-workflow.webp" width="100%">
+
+*基于中性软件发布说明与安全通告数据的四步闭环：**概览大屏**（吞吐、来源健康与调度）→ **来源与规则**（AccessProfile、定时频率与确定性规则）→ **数据与诊断**（分栏阅读结构化通告与拒收诊断）→ **人工审批提案**（Agent 结构化 Diff 对比审批，运行时零 LLM 调用）。*
+
 > [!NOTE]
 > **分支快照（`v1.0.0-rc.4`）**　本说明对应 `feat/agent-first-analytics` 分支当前的 `v1.0.0-rc.4` 源码快照。最新已打标签的预发布版为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)。使用已发布的 RC3 容器镜像前，请先阅读[项目状态与路线图](#项目状态与路线图)。
 

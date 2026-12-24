@@ -31,6 +31,12 @@ A row count alone cannot tell you. Extrio is a self-hosted web data collection a
 
 *Desktop operational console with Obsidian Dark and Alabaster Light themes (English and Simplified Chinese, optimized for desktop viewports ≥ 1024 px). Local instance with seeded demonstration data. [Rule workspace](docs/assets/screenshots/rule-workspace.png) · [Take the annotated walkthrough](docs/showcase.md).*
 
+### 20-Second Workflow Walkthrough
+
+<img alt="Extrio 20-second workflow demo: Overview dashboard, deterministic collector and rule configuration, structured advisory reading with rejection diagnosis, and two-phase Agent proposal diff approval" src="docs/images/demo-workflow.webp" width="100%">
+
+*Four-step operational loop on neutral Release Notes & Security Advisories data: **Overview** throughput & health → **Sources** AccessProfile, schedule & deterministic rule workspace → **Data** split-pane reading & rejection diagnosis → **Proposals** structured diff review for human-approved, zero-LLM execution.*
+
 > [!NOTE]
 > **Branch snapshot (`v1.0.0-rc.4`):** This README documents the current `v1.0.0-rc.4` source tree (`feat/agent-first-analytics`). The latest published tagged prerelease is [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md); see [Project Status](#project-status-and-roadmap) before using published RC3 container images.
 

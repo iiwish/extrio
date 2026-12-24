@@ -20,7 +20,7 @@ build-backend = "hatchling.build"
 name = "acme-changelog"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["extrio-backend==1.0.0rc4"]
+dependencies = ["extrio-backend==1.0.0"]
 
 [project.entry-points."extrio.site_adapters"]
 acme_changelog = "acme_changelog:adapter"

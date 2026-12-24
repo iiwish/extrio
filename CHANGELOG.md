@@ -4,54 +4,53 @@ All notable changes to Extrio are documented in this file. The project follows
 [Semantic Versioning](https://semver.org/) and keeps pending work under
 `Unreleased`.
 
-## [Unreleased] (`v1.0.0-rc.4` candidate)
+## [Unreleased]
 
-Current branch snapshot: `v1.0.0-rc.4` (Python `1.0.0rc4`, Web `1.0.0-rc.4`,
-untagged candidate on `feat/agent-first-analytics`). Stable `v1.0.0` remains
-unpublished and `Needs_Review`; see the [stable handoff](docs/releases/v1.0.0.md).
+## [1.0.0] - 2026-12-24
+
+First stable release of Extrio (`extrio-backend` `1.0.0`, `@extrio/web` `1.0.0`).
 
 ### Added
 
-- Query immutable Parquet partitions with read-only DuckDB SQL, export portable
-  snapshots, and deliver run data to PostgreSQL, S3, local Parquet directories
-  or DuckDB files through storage sinks.
-- Issue scoped agent tokens and connect through 25 MCP tools over stdio or
-  Streamable HTTP. Two-phase proposals require human approval and check the
-  target revision and digest before applying changes.
-- Store encrypted, versioned AccessProfile credentials, verify access on demand
-  and pause affected schedules when credentials expire.
-- Configure proxy pools and independent host and egress limits with jitter
-  and adaptive AIMD pacing. Manage schedules and traffic policies by host,
-  and investigate clustered failures.
-- Sign controlled POST retrieval requests and filters, queue batch exploration
-  with IntakeBatch, and extract PDF text with optional external OCR.
-- Receive signed operational webhooks for expired credentials, repeated
-  failures, tripped proxy pools and overdue schedules.
-- Retry one rejected observation without moving the checkpoint and inspect
-  the full observation history for an entity.
+- **Deterministic collection engine & Ed25519-signed rules**: AI drafts and
+  repairs extraction rules, humans review evidence and Ed25519-sign immutable
+  rule versions (RFC 8785 canonical digest), and `extrio-worker` executes them
+  deterministically with zero LLM calls at runtime. Supports controlled GET/POST
+  requests, filters, HTML/JSON/PDF/OCR extraction, Playwright rendering, and
+  batch exploration (`IntakeBatch`).
+- **Analytics & downstream delivery**: Query immutable Parquet partitions via
+  sandboxed read-only DuckDB SQL (`observations`, `latest_entities`,
+  `latest_accepted_entities`), export portable DuckDB/Parquet/CSV/JSONL
+  snapshots, and deliver run data to reusable PostgreSQL / MySQL business
+  databases, S3 Parquet, local Parquet directories, DuckDB files, or webhooks.
+- **25 governed MCP tools & two-phase proposals**: Issue collection-scoped agent
+  tokens and connect over stdio or Streamable HTTP (`extrio-mcp`). High-impact
+  mutations (`publish_rule`, `toggle_schedule`, `update_collector_intent`,
+  `delete_collector`, `delete_collection`, `replay_delivery`) require two-phase
+  human approval verified against target revision and `v2:` payload digest.
+- **External site adapter plugin mechanism**: Opt-in exact-host site adapters
+  loaded via allowlisted `EXTRIO_ADAPTER_PLUGINS` entry points, keeping core
+  collection neutral and extensible.
+- **Access profiles, network controls & ops alerts**: Encrypted, versioned
+  `AccessProfile` credentials with cross-origin redirect stripping and
+  `auth_expired` auto-pause; dual-layer host/egress rate limiting with jitter,
+  AIMD pacing, and proxy pools; HMAC-signed operational alert webhooks; and
+  single-item rejected retry without advancing checkpoints.
 
 ### Changed
 
-- The desktop console uses compact light and dark themes, URL-backed detail
-  tabs and consistent scrolling across workspaces.
+- The desktop operational console (≥ 1024 px) ships with Obsidian Dark and
+  Alabaster Light themes, English and Simplified Chinese locales, URL-backed
+  detail tabs, and a neutral Release Notes & Security Advisories showcase.
 
 ### Security
 
-- Update `filelock` to 4.2.1 to address HIGH finding CVE-2026-112940, reported for
-  rebuilt images after RC3 was published.
-- Update `pypdf` to 6.21.4 to address HIGH findings CVE-2026-115572, CVE-2026-115580,
-  and CVE-2026-115585, plus the denial-of-service advisories CVE-2026-119203 through
-  CVE-2026-119209 published on 2026-10-29.
-- The published RC3 images still contain the affected versions.
-
-### Documentation
-
-- Record the published RC3 artifact verification and its public receipts.
-- Rewrite the English and Chinese READMEs around the review-then-run workflow, a
-  comparison with other approaches, and a concise project status. Move development
-  details into CONTRIBUTING and README screenshots into `docs/assets/screenshots/`.
-- Replace outdated alpha and Crawl4AI references in CONTRIBUTING, SUPPORT, SECURITY,
-  the console walkthrough, the backend README, and the rules guide.
+- Upgraded `filelock>=4.2.1,<5` (CVE-2026-112940), `pypdf>=7.2.0,<8`
+  (CVE-2026-115572, CVE-2026-115580, CVE-2026-115585, and CVE-2026-119203
+  through CVE-2026-119209), `soupsieve>=4.0.0,<5`, and refreshed Web runtime
+  dependencies.
+- Historical RC3 container images remain untouched and still contain earlier
+  dependency versions; use `v1.0.0` builds for production.
 
 ## 1.0.0-rc.3 - 2026-10-23
 
