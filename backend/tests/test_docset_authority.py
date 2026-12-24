@@ -82,19 +82,19 @@ def test_current_contracts_distinguish_published_rc_from_unpublished_stable() ->
 
 def test_stable_handoff_covers_all_acceptance_items_and_preserves_release_gates() -> None:
     handoff = (ROOT / "docs/releases/v1.0.0.md").read_text()
-    matrix = handoff.split("## 当前验收矩阵", 1)[1].split("## 稳定版剩余门槛", 1)[0]
+    matrix = handoff.split("## 当前验收矩阵", 1)[1].split("## 正式版验证、边界与发布步骤", 1)[0]
     assert set(re.findall(r"\bP\d{2}\b", matrix)) == {f"P{number:02}" for number in range(1, 33)}
-    assert "状态：`Released_Ready`，`v1.0.0`" in handoff
+    assert "状态：`Released`，`v1.0.0`" in handoff
     assert "RC 风险接受不等于稳定版风险接受" in handoff
     assert "72 小时观测" in handoff
     assert "不计为通过" in handoff
-    assert "正式 `v1.0.0` tag 创建与生产部署仍需按维护者授权执行" in handoff
+    assert "用户已明确授权发布正式版 `v1.0.0`" in handoff
     assert RC3_COMMIT in handoff
     assert "已发布" in handoff and "v1.0.0-rc.3" in handoff
     assert "本轮修复尚未发布" not in handoff
     assert "既有实例未升级" in handoff
     assert "不构成历史或新增高危风险接受" in handoff
-    assert "稳定版安全结论和验收结果仍须呈交用户，再取得相应发布授权" in handoff
+    assert "不修改既有 RC 标签、制品或历史冻结证据" in handoff
     assert "[RC2 发布记录](v1.0-rc.2.md)" in handoff
     assert 'v1.0-rc.2.md' in handoff
     assert "准备中" not in handoff

@@ -3,7 +3,7 @@
   "docsetVersion": "v0.47.0",
   "productVersion": "v1.0.0",
   "status": "Ready_For_User_Review",
-  "generatedAt": "2026-12-24T03:56:55.694Z",
+  "generatedAt": "2026-12-24T03:59:21.462Z",
   "repositoryState": {
     "kind": "git_repository",
     "defaultBranch": "main"
@@ -172,7 +172,7 @@
     {
       "path": "docs/releases/v1.0.0.md",
       "version": "v1.0.0",
-      "sha256": "f0d05559587d1460fa1f403ecc1a01bb52c62fdbbcc0c9621b88c5269bc44995"
+      "sha256": "3d11fbd065ac48230414411af9b1f7bf9470d716021b28b8612044cad2c11028"
     },
     {
       "path": "docs/releases/v1.0-rc.2.md",
