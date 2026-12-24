@@ -9,6 +9,8 @@ The worker executes it deterministically — **zero LLM calls at runtime**.
 
 [Quick Start](#quick-start) · [Why Extrio](#why-extrio) · [Architecture](#architecture) · [Python & DuckDB](#python-and-duckdb-analytics) · [MCP Server](#mcp-server-25-governed-tools) · [Security](#security-and-governance) · [简体中文](README.zh-CN.md)
 
+[Live landing page & sandbox](https://extrio-web.pages.dev)
+
 [![RC3 prerelease](https://img.shields.io/badge/Status-RC3_Prerelease-orange)](https://github.com/iiwish/extrio/tree/4f3929202d65601ced4ace3656eb726c64287459)
 [![CI](https://github.com/iiwish/extrio/actions/workflows/ci.yml/badge.svg)](https://github.com/iiwish/extrio/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -16,6 +18,56 @@ The worker executes it deterministically — **zero LLM calls at runtime**.
 [![MCP](https://img.shields.io/badge/MCP-25_Governed_Tools-6E56CF.svg)](#mcp-server-25-governed-tools)
 
 </div>
+
+---
+
+## Quick Start
+
+**60-second guide** · Choose a path. First installs, builds and downloads take extra time.
+
+### A · Run the console and demo locally in 30 seconds (recommended)
+
+Run this from the repository root with Python 3.12, [uv](https://docs.astral.sh/uv/) and built Web assets. With a Web-enabled wheel installed, run `extrio quickstart` instead.
+
+```sh
+uv run --project backend extrio quickstart
+```
+
+<details>
+<summary>Fresh checkout? Build the Web assets once with Node.js 22 and pnpm before starting.</summary>
+
+```sh
+git clone https://github.com/iiwish/extrio.git
+cd extrio
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+```
+
+</details>
+
+Sign in at [127.0.0.1:8000](http://127.0.0.1:8000) with the credentials printed once in the terminal. In **Sources**, open the release notes and security advisories demo and click **Run now**. Expect partial success. **Data** shows three accepted records. One lacks a publisher and is rejected. Ctrl+C stops the stack and keeps `~/.extrio/quickstart`.
+
+### B · Docker Compose without a source checkout or build
+
+For local evaluation, download the [Compose file](deploy/docker-compose.quickstart.yml). This requires a published GHCR image pair. Use A until the first stable `latest` is available, or set `EXTRIO_IMAGE_TAG` to a published version.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/main/deploy/docker-compose.quickstart.yml &&
+docker compose -f docker-compose.quickstart.yml up --pull always --wait
+```
+
+Create the first administrator at [127.0.0.1:8080](http://127.0.0.1:8080). The console starts empty. Only Web is published. Set `EXTRIO_PORT` to change its port. Stop with `docker compose -f docker-compose.quickstart.yml down` to keep the named volume. For public access, use the [production guide](deploy/README.md).
+
+### C · Connect Claude Code, Cursor or Codex via MCP in 60 seconds
+
+Keep A running. In another terminal, print the host configuration for your client. With the wheel, omit `uv run --project backend`.
+
+```sh
+uv run --project backend extrio quickstart --print-mcp        # Claude Code / Cursor (JSON)
+uv run --project backend extrio quickstart --print-mcp codex  # Codex (TOML)
+```
+
+In **Settings → Agent Token**, issue a token scoped to the demo requirement with `read:all`. Copy the output into your local MCP configuration, replace the `EXTRIO_API_TOKEN` placeholder with the token shown once, then ask the agent to call `list_collectors`.
 
 ---
 
@@ -69,7 +121,7 @@ A crawler framework gives you tools to write a spider. Per-page LLM scrapers tra
 
 ---
 
-## Quick Start
+## Benchmarks and source deployments
 
 ### 1. Collect four advisories twice (no Docker, browser, or LLM key needed)
 

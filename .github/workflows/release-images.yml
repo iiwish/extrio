@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag, for example v0.2.0-rc.1
+        description: Release tag, for example v1.0.0 or v1.1.0-rc.1
         required: true
         type: string
 
@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
       actions: read
       packages: write
       id-token: write
@@ -160,12 +160,36 @@ jobs:
           python3 scripts/verify-release.py
       - name: Promote verified image manifests
         run: |
-          docker buildx imagetools create --tag "${BACKEND_IMAGE}:${RELEASE_TAG}" --tag "${BACKEND_IMAGE}:sha-${VERIFIED_SHA}" "${BACKEND_IMAGE}@${{ steps.backend.outputs.digest }}"
-          docker buildx imagetools create --tag "${WEB_IMAGE}:${RELEASE_TAG}" --tag "${WEB_IMAGE}:sha-${VERIFIED_SHA}" "${WEB_IMAGE}@${{ steps.web.outputs.digest }}"
+          version=${RELEASE_TAG#v}
+          aliases=("$RELEASE_TAG" "$version" "sha-$VERIFIED_SHA" "sha-${VERIFIED_SHA:0:12}")
+          if [[ "$version" != *-* ]]; then
+            # Backfills must not roll floating tags back to older releases.
+            minor=${version%.*}
+            stable=$(git tag --sort=-version:refname | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$')
+            newest_minor=$(awk -F. -v prefix="v$minor" '$1 "." $2 == prefix {print; exit}' <<< "$stable")
+            if [[ "$RELEASE_TAG" == "$newest_minor" ]]; then aliases+=("$minor"); fi
+            if [[ "$RELEASE_TAG" == "$(head -n1 <<< "$stable")" ]]; then aliases+=(latest); fi
+          fi
+          promote() {
+            local image=$1 digest=$2 alias
+            local tags=()
+            for alias in "${aliases[@]}"; do tags+=(--tag "$image:$alias"); done
+            docker buildx imagetools create "${tags[@]}" "$image@$digest"
+          }
+          promote "$BACKEND_IMAGE" "${{ steps.backend.outputs.digest }}"
+          promote "$WEB_IMAGE" "${{ steps.web.outputs.digest }}"
+
+  release:
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Create GitHub release
-        if: startsWith(env.RELEASE_TAG, 'v')
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           flags=()
           if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi

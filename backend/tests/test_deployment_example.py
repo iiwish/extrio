@@ -28,3 +28,23 @@ def test_public_proxy_requires_https_and_blocks_bootstrap():
     assert "proxy_pass http://127.0.0.1:8080;" in config
     assert "proxy_set_header X-Forwarded-Proto https;" in config
     assert "proxy_cache off;" in config
+
+
+def test_quickstart_uses_prebuilt_images_and_only_exposes_local_web():
+    config = yaml.safe_load((ROOT / "deploy/docker-compose.quickstart.yml").read_text())
+    services = config["services"]
+    assert set(services) == {"api", "worker", "web"}
+    assert "extrio-data" in config["volumes"]
+    for name, service in services.items():
+        image = "web" if name == "web" else "backend"
+        assert service["image"] == f"ghcr.io/iiwish/extrio-{image}:${{EXTRIO_IMAGE_TAG:-latest}}"
+        assert "build" not in service and "network_mode" not in service
+        if name == "web":
+            assert service["ports"] == ["127.0.0.1:${EXTRIO_PORT:-8080}:8080"]
+            continue
+        assert not service.get("ports")
+        assert service["command"] == f"extrio-{name}"
+        assert service["volumes"] == ["extrio-data:/var/lib/extrio"]
+        env = service["environment"]
+        assert env["EXTRIO_AUTH_ENABLED"] == "true"
+        assert env["EXTRIO_CORS_ORIGINS"] == "http://127.0.0.1:${EXTRIO_PORT:-8080}"

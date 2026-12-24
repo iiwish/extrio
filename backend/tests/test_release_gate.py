@@ -11,7 +11,7 @@ SHA = "a" * 40
 
 
 def workflow():
-    return yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
+    return yaml.load((ROOT / ".github/workflows/release-images.yml").read_text(), Loader=yaml.BaseLoader)
 
 
 def test_release_labels_are_promoted_only_after_checks_scan_and_signatures():
@@ -133,3 +133,31 @@ def test_release_gate_required_jobs_match_repository_workflows(gate):
         config = yaml.load((ROOT / path).read_text(), Loader=yaml.BaseLoader)
         assert set(config["jobs"]) == required
         assert "workflow_dispatch" in config["on"]
+
+
+@pytest.mark.parametrize(("tag", "floating"), [
+    ("v1.10.0", {"1.10", "latest"}),
+    ("v1.9.1", {"1.9"}),
+    ("v1.9.0", set()),
+    ("v2.0.0-rc.1", set()),
+])
+def test_image_promotion_tags_verified_digest(tag, floating):
+    steps = workflow()["jobs"]["publish"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == "Promote verified image manifests")
+    for image in ("backend", "web"):
+        script = script.replace("${{ steps." + image + ".outputs.digest }}", f"sha256:{image}")
+    stubs = """
+    git() { printf '%s\\n' v2.0.0-rc.1 v1.10.0 v1.9.1 v1.9.0; }
+    docker() { echo "$@"; }
+    """
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", stubs + script],
+        env={"VERIFIED_SHA": SHA, "RELEASE_TAG": tag, "BACKEND_IMAGE": "backend", "WEB_IMAGE": "web"},
+        check=True, capture_output=True, text=True,
+    )
+    for image, line in zip(("backend", "web"), result.stdout.splitlines(), strict=True):
+        args = line.split()
+        assert args[:3] == ["buildx", "imagetools", "create"]
+        assert args[-1] == f"{image}@sha256:{image}"
+        labels = {tag, tag[1:], f"sha-{SHA}", f"sha-{SHA[:12]}"} | floating
+        assert set(args[4:-1:2]) == {f"{image}:{label}" for label in labels}

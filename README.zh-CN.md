@@ -9,6 +9,8 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
 [快速开始](#快速开始) · [为什么选择 Extrio](#为什么选择-extrio) · [架构](#架构) · [Python 与 DuckDB](#python-与-duckdb-分析) · [MCP 服务](#mcp-服务与-25-个受控工具) · [安全与治理](#安全与治理) · [English](README.md)
 
+[在线主页与沙盒](https://extrio-web.pages.dev)
+
 [![RC3 prerelease](https://img.shields.io/badge/Status-RC3_Prerelease-orange)](https://github.com/iiwish/extrio/tree/4f3929202d65601ced4ace3656eb726c64287459)
 [![CI](https://github.com/iiwish/extrio/actions/workflows/ci.yml/badge.svg)](https://github.com/iiwish/extrio/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -16,6 +18,56 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 [![MCP](https://img.shields.io/badge/MCP-25_Governed_Tools-6E56CF.svg)](#mcp-服务与-25-个受控工具)
 
 </div>
+
+---
+
+## 快速开始
+
+**60 秒上手** · 按需选择一条路径。首次安装、构建和下载需要额外时间。
+
+### A · 一条命令本机试用，30 秒跑通 Web 与演示源（推荐）
+
+在已构建 Web 的源码目录中，使用 Python 3.12 和 [uv](https://docs.astral.sh/uv/) 运行下方命令。已安装含 Web 资源的 wheel 时，直接运行 `extrio quickstart`。
+
+```sh
+uv run --project backend extrio quickstart
+```
+
+<details>
+<summary>首次检出源码？启动前用 Node.js 22 和 pnpm 构建一次 Web。</summary>
+
+```sh
+git clone https://github.com/iiwish/extrio.git
+cd extrio
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+```
+
+</details>
+
+用终端首次显示的账号和密码登录 [127.0.0.1:8000](http://127.0.0.1:8000)。进入「来源」→「软件发布日志与安全通告演示源」→「立即运行」。预期结果为部分成功，在「数据」中可见三条通过记录，另一条因缺少发布方被拒。Ctrl+C 停止服务，数据保留在 `~/.extrio/quickstart`。
+
+### B · Docker Compose 免克隆、免编译
+
+本机试用只需下载 [Compose 文件](deploy/docker-compose.quickstart.yml)。此路径依赖 GHCR 已发布的成对镜像。首个稳定版 `latest` 可用前，请使用路径 A，或将 `EXTRIO_IMAGE_TAG` 设为已发布的版本。
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/main/deploy/docker-compose.quickstart.yml &&
+docker compose -f docker-compose.quickstart.yml up --pull always --wait
+```
+
+打开 [127.0.0.1:8080](http://127.0.0.1:8080) 创建首个管理员。控制台初始无来源，仅 Web 映射到本机，可用 `EXTRIO_PORT` 更换端口。执行 `docker compose -f docker-compose.quickstart.yml down` 停止并保留命名卷。外网部署请使用[生产模板](deploy/README.md)。
+
+### C · 60 秒通过 MCP 接入 Claude Code、Cursor 或 Codex
+
+保持路径 A 运行。在另一个终端为客户端生成宿主机配置。已安装 wheel 时省略 `uv run --project backend`。
+
+```sh
+uv run --project backend extrio quickstart --print-mcp        # Claude Code / Cursor (JSON)
+uv run --project backend extrio quickstart --print-mcp codex  # Codex (TOML)
+```
+
+在「设置 → Agent Token」签发限定演示需求的 `read:all` 令牌。把输出复制到本机 MCP 配置，用仅显示一次的令牌替换 `EXTRIO_API_TOKEN` 占位符，然后让智能体调用 `list_collectors`。
 
 ---
 
@@ -65,7 +117,7 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
 ---
 
-## 快速开始
+## 基准测试与源码部署
 
 ### 1. 连续采集两轮，每轮四条安全通告（无需 Docker、浏览器或大模型密钥）
 

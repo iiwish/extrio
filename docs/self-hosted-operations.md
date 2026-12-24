@@ -51,6 +51,8 @@ API 与 Worker 可以同时启动。数据库初始化使用独立串行门：SQ
 
 发布只接受存在于 `main` 历史中的版本标签。`scripts/verify-release.py` 核验标签对应的实际提交，要求该提交最新的 CI 和 Container verification 工作流全部成功，且 `repository-security`、`backend`、`web`、`compose-e2e` 均实际通过；缺失、跳过、运行中或失败状态都会阻止发布。手动发布的镜像 `sha-*` 标签使用目标提交，不使用发起工作流的分支 SHA。
 
+[`release-images.yml`](../.github/workflows/release-images.yml) 由 `v*` 标签推送触发，手动补发时填写已有标签（如 `v1.0.0`）。手动运行只发布镜像。两个镜像均保留原始版本标签、去掉 `v` 的版本号、`sha-<完整提交号>` 和 `sha-<前 12 位>`。稳定版按 Git 标签的版本号排序，同一小版本的最高补丁版更新 `1.0` 等别名，全局最高稳定版更新 `latest`。预发布版不更新这些浮动标签。
+
 镜像先以独立的 `candidate-*` 标签构建，两个架构的扫描、签名和 provenance 均通过后，再将已验证的摘要提升为版本标签和 `sha-*` 标签。候选标签不代表正式发布；失败的候选不提升。提升前再次核验标签提交和 CI。镜像仓库不提供前后端两个标签的联合事务，部署应使用同一成功发布的摘要组合，不自动追随候选标签。
 
 缺少目标提交的容器检查时，可在该版本标签上手动运行 CI 和 Container verification，等待完成后重新发起 Release containers。此流程不绕过失败检查。签名、SBOM 和摘要供消费者验证，不构成生产 SLA 证明。
