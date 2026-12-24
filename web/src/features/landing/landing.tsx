@@ -10,12 +10,12 @@ import { enterSandbox } from '@/sandbox/sandbox-mode'
 import './landing.css'
 
 const repo = 'https://github.com/iiwish/extrio'
-const quickstartUv = `git clone https://github.com/iiwish/extrio.git
+const quickstartUv = `git clone --branch v1.0.1 --depth 1 https://github.com/iiwish/extrio.git
 cd extrio
 pnpm --dir web install --frozen-lockfile && pnpm --dir web build
 uv run --project backend extrio quickstart`
-const compose = `curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/main/deploy/docker-compose.quickstart.yml
-docker compose -f docker-compose.quickstart.yml up --pull always --wait`
+const compose = `curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/v1.0.1/deploy/docker-compose.quickstart.yml
+EXTRIO_IMAGE_TAG=1.0.1 docker compose -f docker-compose.quickstart.yml up --pull always --wait`
 
 export function Landing() {
   const { i18n } = useTranslation()

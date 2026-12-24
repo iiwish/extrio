@@ -39,7 +39,7 @@ export const MCP_TOOL_GROUPS: readonly McpToolGroup[] = [
       { name: 'get_collection', scope: 'read:all' },
       { name: 'get_collection_schema', scope: 'read:all | data:read' },
       { name: 'dataset_summary', scope: 'read:all | data:read' },
-      { name: 'create_collection', scope: 'collections:write (+ collectors:write, ai:explore)' },
+      { name: 'create_collection', scope: 'collections:write | collectors:write + ai:explore' },
       { name: 'update_collection_draft', scope: 'collections:write' },
     ],
   },
