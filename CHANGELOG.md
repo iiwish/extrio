@@ -4,10 +4,11 @@ All notable changes to Extrio are documented in this file. The project follows
 [Semantic Versioning](https://semver.org/) and keeps pending work under
 `Unreleased`.
 
-## [Unreleased]
+## [Unreleased] (`v1.0.0-rc.4` candidate)
 
-Stable `v1.0.0` remains unpublished and `Needs_Review`; see the
-[stable handoff](docs/releases/v1.0.0.md).
+Current branch snapshot: `v1.0.0-rc.4` (Python `1.0.0rc4`, Web `1.0.0-rc.4`,
+untagged candidate on `feat/agent-first-analytics`). Stable `v1.0.0` remains
+unpublished and `Needs_Review`; see the [stable handoff](docs/releases/v1.0.0.md).
 
 ### Added
 

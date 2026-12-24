@@ -23,12 +23,16 @@ The worker executes it deterministically — **zero LLM calls at runtime**.
 
 A row count alone cannot tell you. Extrio is a self-hosted web data collection and analytics control plane for teams that track recurring publications such as tenders, regulatory notices, and public announcements. It records where pagination stopped, how many detail pages were fetched, and which observations failed quality checks — so you can trace any row from a DuckDB query back to the exact page, run, and **Ed25519-signed rule** that produced it.
 
-![Extrio rule workspace showing a published, frozen rule with list and detail stages](docs/assets/screenshots/rule-workspace.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/screenshots/overview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/screenshots/overview-light.png">
+  <img alt="Extrio desktop operational console overview showing KPI sparklines, collection throughput, source health, and daily schedule" src="docs/assets/screenshots/overview-light.png">
+</picture>
 
-*Desktop operational console (English and Simplified Chinese, optimized for desktop viewports ≥ 1024 px). Local instance with seeded demonstration data. [Take the annotated walkthrough](docs/showcase.md).*
+*Desktop operational console with Obsidian Dark and Alabaster Light themes (English and Simplified Chinese, optimized for desktop viewports ≥ 1024 px). Local instance with seeded demonstration data. [Rule workspace](docs/assets/screenshots/rule-workspace.png) · [Take the annotated walkthrough](docs/showcase.md).*
 
 > [!NOTE]
-> **Branch snapshot:** This README documents the current source tree (`feat/agent-first-analytics` @ `766fbcc`). The latest tagged prerelease is [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md); see [Project Status](#project-status-and-roadmap) before using published RC3 container images.
+> **Branch snapshot (`v1.0.0-rc.4`):** This README documents the current `v1.0.0-rc.4` source tree (`feat/agent-first-analytics`). The latest published tagged prerelease is [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md); see [Project Status](#project-status-and-roadmap) before using published RC3 container images.
 
 ---
 
@@ -309,10 +313,10 @@ With `data:read` and `analytics:query` granted:
 
 ## Project Status and Roadmap
 
-**Latest tagged release:** [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md) (prerelease). Stable 1.0 is [under review](docs/releases/v1.0.0.md).
+**Current branch snapshot:** `v1.0.0-rc.4` (untagged candidate on `feat/agent-first-analytics`). **Latest tagged release:** [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md) (prerelease). Stable 1.0 is [under review](docs/releases/v1.0.0.md).
 
 > [!IMPORTANT]
-> Post-release scans flagged HIGH dependency advisories (`filelock 3.32.4`, `pypdf 6.21.1`) in the **published RC3 container images**. This branch updates constraints (`filelock>=4.2.1,<5`, `pypdf>=6.21.4,<7`) for the next candidate. Do not treat the published RC3 images as production-cleared.
+> Post-release scans flagged HIGH dependency advisories (`filelock 3.32.4`, `pypdf 6.21.1`) in the **published RC3 container images**. `v1.0.0-rc.4` on this branch upgrades constraints (`filelock>=4.2.1,<5`, `pypdf>=6.21.4,<7`). Do not treat the published RC3 images as production-cleared.
 
 See [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md), [Self-Hosted Operations](docs/self-hosted-operations.md), [API Contract](docs/contracts/api-contract.md), [OpenAPI](docs/contracts/openapi.yaml), and [CONTRIBUTING.md](CONTRIBUTING.md). Report security vulnerabilities privately per [SECURITY.md](SECURITY.md).
 

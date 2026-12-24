@@ -23,12 +23,12 @@ Worker 按签名规则确定性执行，**运行时不调用大模型**。
 
 只看总条数，分不清这两种情况。Extrio 是一个可自托管的网页数据采集与分析控制平台，适合持续跟踪招标信息、监管通知和公示公告的团队。它记录翻页停在哪里、抓取了多少个详情页、哪些观测记录没通过质量检查。你可以从 DuckDB 查询结果中的任意一行，追溯到对应的源页面、采集运行和**经 Ed25519 签名的规则版本**。
 
-![Extrio 规则工作区展示已发布并冻结的规则，包括列表与详情两个阶段](docs/assets/screenshots/rule-workspace.png)
+![Extrio 中文桌面运维控制台概览大屏，展示核心 KPI 趋势卡、采集吞吐曲线、来源实时健康与今日调度时间线](docs/assets/screenshots/overview-light-zh.png)
 
-*桌面运维控制台支持英文和简体中文，适用于宽度 ≥ 1024 px 的桌面视口。截图来自预置演示数据的本地实例。[查看图文导览](docs/showcase.md)。*
+*桌面运维控制台支持暗色（Obsidian Dark）与亮色（Alabaster Light）双主题以及英文与简体中文界面，适用于宽度 ≥ 1024 px 的桌面视口。截图来自预置演示数据的本地实例。[规则工作区截图](docs/assets/screenshots/rule-workspace.png) · [查看图文导览](docs/showcase.md)。*
 
 > [!NOTE]
-> **分支快照**　本说明对应 `feat/agent-first-analytics` 分支的源码快照 `766fbcc`。最新打标签的预发布版为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)。使用已发布的 RC3 容器镜像前，请先阅读[项目状态与路线图](#项目状态与路线图)。
+> **分支快照（`v1.0.0-rc.4`）**　本说明对应 `feat/agent-first-analytics` 分支当前的 `v1.0.0-rc.4` 源码快照。最新已打标签的预发布版为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)。使用已发布的 RC3 容器镜像前，请先阅读[项目状态与路线图](#项目状态与路线图)。
 
 ---
 
@@ -309,10 +309,10 @@ uv run --project backend extrio-mcp --transport http --host 127.0.0.1 --port 881
 
 ## 项目状态与路线图
 
-**最新标签版本**为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)（预发布版）。1.0 稳定版仍在[审核中](docs/releases/v1.0.0.md)。
+**当前分支快照**为 `v1.0.0-rc.4`（`feat/agent-first-analytics` 未打标签候选版）。**最新标签版本**为 [v1.0.0-rc.3](docs/releases/v1.0-rc.3.md)（预发布版）。1.0 稳定版仍在[审核中](docs/releases/v1.0.0.md)。
 
 > [!IMPORTANT]
-> 发布后的扫描在**已发布的 RC3 容器镜像**中发现高危依赖告警（`filelock 3.32.4`、`pypdf 6.21.1`）。本分支已为下一候选版更新依赖约束（`filelock>=4.2.1,<5`、`pypdf>=6.21.4,<7`）。已发布的 RC3 镜像尚未通过生产环境安全审核。
+> 发布后的扫描在**已发布的 RC3 容器镜像**中发现高危依赖告警（`filelock 3.32.4`、`pypdf 6.21.1`）。本分支的 `v1.0.0-rc.4` 已升级依赖约束（`filelock>=4.2.1,<5`、`pypdf>=6.21.4,<7`）。已发布的 RC3 镜像尚未通过生产环境安全审核。
 
 参阅[路线图](ROADMAP.md)、[更新日志](CHANGELOG.md)、[自托管运维](docs/self-hosted-operations.md)、[API 契约](docs/contracts/api-contract.md)、[OpenAPI](docs/contracts/openapi.yaml) 和[贡献指南](CONTRIBUTING.md)。请按[安全政策](SECURITY.md)私下报告安全漏洞。
 
