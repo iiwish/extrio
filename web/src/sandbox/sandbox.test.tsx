@@ -201,7 +201,7 @@ describe('Live Sandbox mode', () => {
     expect(baselineListeners).toBeGreaterThan(0)
 
     for (let round = 0; round < 4; round += 1) {
-      await user.click(screen.getByRole('link', { name: '在线沙盒体验' }))
+      await user.click(screen.getByRole('link', { name: 'Live Sandbox 在线只读体验' }))
       expect(await screen.findByRole('region', { name: '只读在线沙盒状态条' })).toBeVisible()
       expect(window.location.pathname).toBe('/sandbox')
       expect(activePopstateListeners).toBe(baselineListeners)

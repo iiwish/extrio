@@ -14,14 +14,16 @@
 .mcp-guide ol { counter-reset: step; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin: 14px 0; }
 .mcp-guide li { display: flex; gap: 8px; counter-increment: step; }
 .mcp-guide li::before { content: counter(step, decimal-leading-zero); flex: none; font: 600 13px/1.6 monospace; color: var(--primary); }
-.mcp-snippets { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.mcp-snippets button { cursor: pointer; padding: 5px 9px; border-radius: 5px; color: var(--muted-foreground); font-weight: 550; }
-.mcp-snippets button[aria-pressed=true] { background: var(--accent); color: var(--accent-foreground); }
-.mcp-snippets .mcp-copy { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--primary); }
+.mcp-snippets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mcp-snippets button { cursor: pointer; padding: 5px 10px; border-radius: 6px; color: var(--muted-foreground); font-weight: 550; border: 1px solid transparent; }
+.mcp-snippets button:hover { color: var(--foreground); background: var(--accent); }
+.mcp-snippets button[aria-pressed=true] { background: var(--accent); color: var(--accent-foreground); border-color: var(--border); }
+.mcp-snippets .mcp-copy { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--primary); border-color: var(--border); background: var(--background); }
+.mcp-snippets .mcp-copy:hover { background: var(--accent); }
 .mcp-copy svg { width: 15px; height: 15px; }
 .mcp-snippets pre {
   width: 100%;
-  max-height: 17em;
+  max-height: 22em;
   overflow: auto;
   white-space: pre-wrap;
   background: var(--background);
@@ -29,9 +31,31 @@
   border-radius: 6px;
   padding: 12px 16px;
   font-size: 12px;
+  line-height: 1.6;
+  color: var(--foreground);
 }
 .mcp-guide p { width: 100%; margin: 8px 0; color: var(--muted-foreground); font-size: 12px; }
-.mcp-guide dl > div { display: grid; grid-template-columns: 32% minmax(0, 1fr); gap: 10px; border-top: 1px solid var(--border); padding: 5px 0; }
-.mcp-guide dl { margin-top: 8px; }
-.mcp-guide dt span, .mcp-guide dd { font: 12px/1.6 monospace; }
-.mcp-guide dt span { display: block; color: var(--muted-foreground); }
+.mcp-tools-panel { margin-top: 8px; }
+.mcp-tool-groups { display: grid; gap: 14px; margin-top: 10px; }
+.mcp-tool-group {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  overflow: hidden;
+}
+.mcp-tool-group h3 {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+}
+.mcp-tool-group h3 span { color: var(--muted-foreground); font-weight: 400; }
+.mcp-tool-group table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+.mcp-tool-group th, .mcp-tool-group td { padding: 6px 12px; text-align: left; vertical-align: top; border-top: 1px solid var(--border); }
+.mcp-tool-group thead th { border-top: none; color: var(--muted-foreground); font-weight: 500; font-size: 11px; }
+.mcp-tool-group th:nth-child(1), .mcp-tool-group td:nth-child(1) { width: 25%; }
+.mcp-tool-group th:nth-child(2), .mcp-tool-group td:nth-child(2) { width: 27%; }
+.mcp-tool-group td code { font-family: monospace; font-size: 12px; color: var(--primary); }
+.mcp-scope { font-family: monospace; font-size: 11px; color: var(--muted-foreground); }

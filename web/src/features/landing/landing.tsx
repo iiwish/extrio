@@ -10,9 +10,12 @@ import { enterSandbox } from '@/sandbox/sandbox-mode'
 import './landing.css'
 
 const repo = 'https://github.com/iiwish/extrio'
-const compose = `git clone https://github.com/iiwish/extrio.git
+const quickstartUv = `git clone https://github.com/iiwish/extrio.git
 cd extrio
-docker compose up --build --wait`
+pnpm --dir web install --frozen-lockfile && pnpm --dir web build
+uv run --project backend extrio quickstart`
+const compose = `curl -fsSLO https://raw.githubusercontent.com/iiwish/extrio/main/deploy/docker-compose.quickstart.yml
+docker compose -f docker-compose.quickstart.yml up --pull always --wait`
 
 export function Landing() {
   const { i18n } = useTranslation()
@@ -58,12 +61,12 @@ export function Landing() {
       <a href="/login">{copy('进入控制台', 'Console')} <ArrowUpRight /></a>
     </nav>
     <header>
-      <span>{copy('自托管数据基础设施', 'Self-hosted infrastructure')}</span>
+      <span>{copy('v1.0.1 · 自托管数据基础设施', 'v1.0.1 · Self-hosted infrastructure')}</span>
       <h1>{title}</h1>
       <p>{copy('审核 AI 草稿，签名发布规则。采集时无需调用大模型。', 'Review AI drafts. Sign rules. Run without an LLM.')}</p>
       <div>
-        <a href="/sandbox" onClick={openSandbox}><Play />{copy('在线沙盒体验', 'Live Sandbox')}<ArrowRight /></a>
-        <a href="#start">{copy('部署 Extrio', 'Deploy Extrio')}<ArrowRight /></a>
+        <a href="#mcp"><Bot />{copy('复制给 Agent 一键启动', 'Copy Prompt for Your Agent')}<ArrowRight /></a>
+        <a href="/sandbox" onClick={openSandbox}><Play />{copy('Live Sandbox 在线只读体验', 'Live Sandbox (Read-only)')}<ArrowRight /></a>
         <a href={docs}>{copy('查看文档', 'Documentation')}<ArrowUpRight /></a>
       </div>
     </header>
@@ -105,13 +108,17 @@ export function Landing() {
     <section id="start">
       <div>
         <h2>{copy('自托管 Extrio', 'Self-host Extrio')}</h2>
-        <p>{copy('可先在只读在线沙盒中体验核心闭环，或 1 分钟本地启动自托管实例（本机 8080 端口创建管理员）。', 'Explore the read-only Live Sandbox with zero setup, or self-host locally in 1 minute and create your administrator on localhost:8080.')}</p>
+        <p>{copy('可先在 Live Sandbox 在线只读体验核心闭环，或直接复制上方提示词给你的 AI Agent 在本机启动：uv quickstart（127.0.0.1:8000，含中性演示源）或 Docker Compose（127.0.0.1:8080，初始为空）。', 'Explore the read-only Live Sandbox with zero setup, or hand the prompt above to your AI agent to launch locally via uv quickstart (127.0.0.1:8000, includes demo source) or Docker Compose (127.0.0.1:8080, starts empty).')}</p>
+        <a href="#mcp"><Bot />{copy('复制给 Agent 一键启动', 'Copy Prompt for Agent')}<ArrowRight /></a>
         <a href="/sandbox" onClick={openSandbox}><Play />{copy('打开在线只读沙盒', 'Open Read-only Sandbox')}<ArrowRight /></a>
         <a href={docs}>{copy('部署文档', 'Setup guide')}<ArrowUpRight /></a>
         <a href={repo}>GitHub <ArrowUpRight /></a>
       </div>
-      <div><b><Terminal />Docker Compose</b><pre>{compose}</pre>
-        <b><Terminal />CLI · {copy('在源码目录运行', 'From the repository')}</b><pre>uv run --project backend extrio --help</pre>
+      <div>
+        <b><Terminal />uv Quickstart · {copy('127.0.0.1:8000（含演示源）', '127.0.0.1:8000 (with demo source)')}</b>
+        <pre>{quickstartUv}</pre>
+        <b><Terminal />Docker Compose · {copy('127.0.0.1:8080（免编译，初始为空）', '127.0.0.1:8080 (no build, starts empty)')}</b>
+        <pre>{compose}</pre>
       </div>
     </section>
   </main>

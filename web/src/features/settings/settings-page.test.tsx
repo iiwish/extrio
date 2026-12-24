@@ -143,7 +143,8 @@ describe('agent tokens', () => {
     }])
     mount('/settings?tab=tokens', true)
     expect(await screen.findByText('签发人不可用')).toBeInTheDocument()
-    expect(screen.getByText(/get_data_freshness · get_operational_diagnostics/).parentElement).toHaveTextContent('read:all')
+    expect(screen.getByText('get_data_freshness').closest('tr')).toHaveTextContent('read:all')
+    expect(screen.getByText('get_operational_diagnostics').closest('tr')).toHaveTextContent('read:all')
     expect(screen.getByRole('button', { name: '撤销' })).toBeEnabled()
   })
 
