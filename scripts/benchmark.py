@@ -90,14 +90,105 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
     Deterministic by construction: identical inputs always produce the same
     GatherSpec and therefore the same rule digest. finalize_rule_spec() fixes
     ruleVersionId and the integrity digest at publication time.
+
+    Supports both the default neutral `/demo/advisories` source and the legacy
+    `/demo/tenders` alias used by existing smoke/soak harnesses.
     """
+    legacy_tender = urlsplit(entrypoint).path.startswith("/demo/tenders")
+    if legacy_tender:
+        collection_id = "collection_nationwide_tender"
+        template_id = "template_tender_notice"
+        list_items_selector = "css:ul.notice-list li"
+        list_link_selector = "css:a.notice-title::attr(href)"
+        list_title_selector = "css:a.notice-title::text"
+        detail_title_label = "公告标题"
+        detail_title_selector = "css:h1.notice-title::text"
+        detail_content_selector = "css:div.notice-content::html"
+        extra_schema = {
+            "buyer": {"type": ["string", "null"]},
+            "region": {"type": ["string", "null"]},
+            "budgetAmount": {"type": ["number", "null"]},
+        }
+        extra_fields = {
+            "buyer": {
+                "label": "采购单位",
+                "selector": "css:[data-field='buyer']::text",
+                "valueType": "string",
+                "required": False,
+                "onError": "null",
+                "multipleMatchPolicy": "first",
+                "transforms": ["trim"],
+            },
+            "region": {
+                "label": "所属区域",
+                "selector": "css:[data-field='region']::text",
+                "valueType": "string",
+                "required": False,
+                "onError": "null",
+                "multipleMatchPolicy": "first",
+                "transforms": ["trim"],
+            },
+            "budgetAmount": {
+                "label": "预算金额",
+                "selector": "css:.notice-budget .amount::text",
+                "valueType": "number",
+                "required": False,
+                "onError": "null",
+                "multipleMatchPolicy": "first",
+                "transforms": ["trim", {"type": "regex_extract", "pattern": "[0-9][0-9,]*(?:\\.[0-9]+)?", "group": 0}],
+            },
+        }
+    else:
+        collection_id = "collection_release_advisories"
+        template_id = "template_release_advisory"
+        list_items_selector = "css:ul.advisory-list li"
+        list_link_selector = "css:a.advisory-title::attr(href)"
+        list_title_selector = "css:a.advisory-title::text"
+        detail_title_label = "通告标题"
+        detail_title_selector = "css:h1.advisory-title::text"
+        detail_content_selector = "css:div.advisory-content::html"
+        extra_schema = {
+            "publisher": {"type": ["string", "null"]},
+            "component": {"type": ["string", "null"]},
+            "cvssScore": {"type": ["number", "null"]},
+        }
+        extra_fields = {
+            "publisher": {
+                "label": "发布方",
+                "selector": "css:[data-field='publisher']::text",
+                "valueType": "string",
+                "required": False,
+                "onError": "null",
+                "multipleMatchPolicy": "first",
+                "transforms": ["trim"],
+            },
+            "component": {
+                "label": "影响组件",
+                "selector": "css:[data-field='component']::text",
+                "valueType": "string",
+                "required": False,
+                "onError": "null",
+                "multipleMatchPolicy": "first",
+                "transforms": ["trim"],
+            },
+            "cvssScore": {
+                "label": "CVSS 评分",
+                "selector": "css:.advisory-severity .score::text",
+                "valueType": "number",
+                "required": False,
+                "onError": "null",
+                "multipleMatchPolicy": "first",
+                "transforms": ["trim", {"type": "regex_extract", "pattern": "[0-9][0-9,]*(?:\\.[0-9]+)?", "group": 0}],
+            },
+        }
+
     return {
         "schemaVersion": "extrio.gather.v1",
         "ruleVersionId": "rv_benchmark_placeholder",
         "tenantId": "tenant_demo",
         "collectorId": collector_id,
         "collectionVersionRef": {
-            "collectionId": "collection_release_advisories",
+            "collectionId": collection_id,
             "collectionVersionId": "collection_version_001",
             "version": "1.0",
         },
@@ -107,7 +198,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
             "configDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
         },
         "templateRef": {
-            "templateId": "template_release_advisory",
+            "templateId": template_id,
             "templateVersionId": "template_version_001",
             "version": "1.0",
         },
@@ -146,9 +237,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                     "listPublishedAt": {"type": ["string", "null"], "format": "date-time"},
                     "title": {"type": "string", "minLength": 1},
                     "contentHtml": {"type": "string"},
-                    "publisher": {"type": ["string", "null"]},
-                    "component": {"type": ["string", "null"]},
-                    "cvssScore": {"type": ["number", "null"]},
+                    **extra_schema,
                     "publishAt": {"type": "string", "format": "date-time"},
                 },
                 "required": ["detailUrl", "title", "contentHtml", "publishAt"],
@@ -176,10 +265,10 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
             "list": {
                 "request": {"entrypointIndex": 0, "method": "GET", "headers": {"Accept": "text/html,application/xhtml+xml"}, "query": {}},
                 "responseType": "html",
-                "itemsSelector": "css:ul.advisory-list li",
+                "itemsSelector": list_items_selector,
                 "fields": {
                     "detailUrl": {
-                        "selector": "css:a.advisory-title::attr(href)",
+                        "selector": list_link_selector,
                         "valueType": "url",
                         "required": True,
                         "onError": "reject_item",
@@ -187,7 +276,7 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "transforms": ["trim", "absolute_url"],
                     },
                     "listTitle": {
-                        "selector": "css:a.advisory-title::text",
+                        "selector": list_title_selector,
                         "valueType": "string",
                         "required": False,
                         "onError": "null",
@@ -220,8 +309,8 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                 "responseType": "html",
                 "fields": {
                     "title": {
-                        "label": "通告标题",
-                        "selector": "css:h1.advisory-title::text",
+                        "label": detail_title_label,
+                        "selector": detail_title_selector,
                         "valueType": "string",
                         "required": True,
                         "onError": "reject_item",
@@ -229,39 +318,13 @@ def build_gather_spec(collector_id: str, entrypoint: str, host: str) -> dict[str
                         "transforms": ["trim", "collapse_whitespace"],
                     },
                     "contentHtml": {
-                        "selector": "css:div.advisory-content::html",
+                        "selector": detail_content_selector,
                         "valueType": "html",
                         "required": True,
                         "onError": "reject_item",
                         "multipleMatchPolicy": "error",
                     },
-                    "publisher": {
-                        "label": "发布方",
-                        "selector": "css:[data-field='publisher']::text",
-                        "valueType": "string",
-                        "required": False,
-                        "onError": "null",
-                        "multipleMatchPolicy": "first",
-                        "transforms": ["trim"],
-                    },
-                    "component": {
-                        "label": "影响组件",
-                        "selector": "css:[data-field='component']::text",
-                        "valueType": "string",
-                        "required": False,
-                        "onError": "null",
-                        "multipleMatchPolicy": "first",
-                        "transforms": ["trim"],
-                    },
-                    "cvssScore": {
-                        "label": "CVSS 评分",
-                        "selector": "css:.advisory-severity .score::text",
-                        "valueType": "number",
-                        "required": False,
-                        "onError": "null",
-                        "multipleMatchPolicy": "first",
-                        "transforms": ["trim", {"type": "regex_extract", "pattern": "[0-9][0-9,]*(?:\\.[0-9]+)?", "group": 0}],
-                    },
+                    **extra_fields,
                     "publishAt": {
                         "label": "发布时间",
                         "selector": "css:div.meta time::attr(datetime)",

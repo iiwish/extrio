@@ -126,3 +126,36 @@ def test_advisory_demo_source_uses_neutral_fields_and_warnings():
     assert fields_by_key["severity"]["label"] == "CVSS 评分"
     assert fields_by_key["severity"]["sample"] == "9.8"
     assert "CVSS" in (fields_by_key["severity"]["warning"] or "")
+
+
+def test_benchmark_gather_spec_supports_advisories_and_legacy_tenders():
+    from extrio import demo
+    from extrio.harvest import contract_field_values, discover_from_spec
+
+    advisory_url = "http://127.0.0.1:8000/demo/advisories"
+    advisory_spec = benchmark.build_gather_spec("col_adv", advisory_url, "127.0.0.1")
+    adv_links, _ = discover_from_spec(demo.advisory_list(), advisory_url, advisory_spec["collect"]["list"])
+    assert len(adv_links) == 2
+    adv_values = contract_field_values(
+        demo.advisory_detail("4f82"),
+        adv_links[0],
+        advisory_spec["collect"]["detail"]["fields"],
+    )
+    assert adv_values["title"] == demo.NOTICES[0][1]
+    assert adv_values["publisher"] == "Python Security Response Team"
+    assert adv_values["component"] == "CPython"
+    assert adv_values["cvssScore"] == 9.8
+
+    tender_url = "http://127.0.0.1:8000/demo/tenders?benchmarkCollector=1"
+    tender_spec = benchmark.build_gather_spec("col_tender", tender_url, "127.0.0.1")
+    tender_links, _ = discover_from_spec(demo.tender_list(), tender_url, tender_spec["collect"]["list"])
+    assert len(tender_links) == 2
+    tender_values = contract_field_values(
+        demo.tender_detail("4f82"),
+        tender_links[0],
+        tender_spec["collect"]["detail"]["fields"],
+    )
+    assert tender_values["title"] == demo.NOTICES[0][1]
+    assert tender_values["buyer"] == "Python Security Response Team"
+    assert tender_values["region"] == "CPython"
+    assert tender_values["budgetAmount"] == 9.8
