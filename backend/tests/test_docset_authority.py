@@ -26,8 +26,8 @@ def test_product_contract_defers_scope_and_ux_policy_to_ssot() -> None:
 
     assert "| 文档版本 | `v0.47.0` |" in product_contract
     assert "| 文档版本 | `v0.47.0` |" in ssot
-    assert "| 对应产品版本 | `v1.0.0`（未发布） |" in product_contract
-    assert "| 对应产品版本 | `v1.0.0`（未发布） |" in ssot
+    assert "| 对应产品版本 | `v1.0.0`（`Released`） |" in product_contract
+    assert "| 对应产品版本 | `v1.0.0`（`Released`） |" in ssot
     assert "| 产品需求 | [`product-contract.md`](./product-contract.md) | `v0.47.0` |" in ssot
     assert "v0.6" not in product_contract
 
@@ -58,8 +58,10 @@ def test_current_contracts_distinguish_published_rc_from_unpublished_stable() ->
         "docs/releases/v0.2-acceptance.md",
     ):
         document = (ROOT / path).read_text()
-        assert "`v1.0.0`（未发布）" in document
-        assert "`Needs_Review`" in document
+        assert "`v1.0.0`（`Released`）" in document
+        assert "`Released`" in document
+        assert "`v1.0.0`（未发布）" not in document
+        assert "`Needs_Review`" not in document
         assert "v1.0.0.md" in document
         assert "`v1.0.0-rc.1`（未发布）" not in document
         assert re.search(r"已发布.*v1\.0\.0-rc\.3", document)
