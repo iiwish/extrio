@@ -3,16 +3,20 @@ import type { ReactNode } from 'react'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ThemeProvider } from './theme-switch'
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { staleTime: 15_000, retry: false },
-    mutations: { retry: false },
-  },
-})
+export function createAppQueryClient() {
+  return new QueryClient({
+    defaultOptions: {
+      queries: { staleTime: 15_000, retry: false },
+      mutations: { retry: false },
+    },
+  })
+}
 
-export function Providers({ children }: { children: ReactNode }) {
+const defaultQueryClient = createAppQueryClient()
+
+export function Providers({ children, client = defaultQueryClient }: { children: ReactNode; client?: QueryClient }) {
   return (
-    <QueryClientProvider client={queryClient}>
+    <QueryClientProvider client={client}>
       <ThemeProvider><TooltipProvider delayDuration={300}>{children}</TooltipProvider></ThemeProvider>
     </QueryClientProvider>
   )

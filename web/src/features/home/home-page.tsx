@@ -70,11 +70,11 @@ function Schedule({ data }: { data: OverviewSummary }) {
 
 export function HomePage() {
   const { t, i18n } = useTranslation('home')
-  const { user } = useAuth()
+  const { user, isSandbox } = useAuth()
   const canManage = user.role === 'administrator' || user.role === 'engineer'
   const [range, setRange] = useState<WindowKey>('runs24h')
   const query = useQuery({ queryKey: ['overview', 'summary'], queryFn: ({ signal }) => api.overviewSummary(50, signal), refetchInterval: 60000 })
-  const runtime = useQuery({ queryKey: ['runtime', user.id, user.role], queryFn: api.runtime, enabled: canManage, refetchInterval: 60000, retry: false })
+  const runtime = useQuery({ queryKey: ['runtime', user.id, user.role, isSandbox], queryFn: api.runtime, enabled: canManage || isSandbox, refetchInterval: 60000, retry: false })
   const slots = runtime.data?.slots
   const data = query.data
   const points = data?.throughputSeries?.[range]

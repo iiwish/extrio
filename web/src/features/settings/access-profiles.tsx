@@ -9,15 +9,15 @@ import { Input } from '@/components/ui/input'
 import { cookieKeys } from './cookie-session'
 import { useAuth } from '@/features/auth/auth-gate'
 
-export function canReadProfiles(enabled: boolean, role: string) {
-  return enabled && ['administrator', 'engineer', 'reviewer'].includes(role)
+export function canReadProfiles(enabled: boolean, role: string, isSandbox = false) {
+  return isSandbox || (enabled && ['administrator', 'engineer', 'reviewer'].includes(role))
 }
 
 export function useProfiles() {
-  const { user, authEnabled } = useAuth()
+  const { user, authEnabled, isSandbox } = useAuth()
   return useQuery({
-    queryKey: ['access-profiles', user.id], queryFn: api.accessProfiles,
-    enabled: canReadProfiles(authEnabled, user.role), retry: false,
+    queryKey: ['access-profiles', user.id, isSandbox], queryFn: api.accessProfiles,
+    enabled: canReadProfiles(authEnabled, user.role, isSandbox), retry: false,
   })
 }
 
@@ -162,11 +162,11 @@ export function AccessProfileDialog({ action, close, sourceUrl, onCreated }: {
 
 export function AccessProfiles() {
   const { t } = useTranslation('settings')
-  const { user, authEnabled } = useAuth()
+  const { user, authEnabled, isSandbox } = useAuth()
   const query = useProfiles()
   const [action, setAction] = useState<Action>()
-  if (!canReadProfiles(authEnabled, user.role)) return null
-  const manage = user.role === 'administrator'
+  if (!canReadProfiles(authEnabled, user.role, isSandbox)) return null
+  const manage = !isSandbox && user.role === 'administrator'
   return <section className="rounded-lg border bg-card p-3 text-sm">
     <header className="flex items-center justify-between"><h2 className="font-semibold">{t('tabs.access')}</h2>
       {manage && <Button onClick={() => setAction({ kind: 'create' })}>{t('access.create')}</Button>}

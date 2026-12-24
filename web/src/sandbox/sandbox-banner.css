@@ -1,0 +1,69 @@
+.sandbox-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 5px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  font-size: 12px;
+  line-height: 1.35;
+  flex-shrink: 0;
+}
+
+.sandbox-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--foreground);
+}
+
+.sandbox-banner-info strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sandbox-banner-sep {
+  color: var(--muted-foreground);
+}
+
+.sandbox-banner-desc {
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sandbox-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent);
+  flex-shrink: 0;
+}
+
+.sandbox-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sandbox-quickstart-block {
+  display: grid;
+  gap: 10px;
+}
+
+.sandbox-quickstart-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-x: auto;
+}

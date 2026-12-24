@@ -8,6 +8,7 @@ import type { AgentToken, AgentTokenInput, UserRole } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { useAuth } from '@/features/auth/auth-gate'
 import './agent-tokens.css'
 
 const scopes = {
@@ -22,6 +23,7 @@ type Mode = 'create' | 'issued' | AgentToken | null
 
 export function AgentTokens() {
   const { t, i18n } = useTranslation('settings')
+  const { isSandbox } = useAuth()
   const query = useQuery({ queryKey: ['agent-tokens'], queryFn: api.agentTokens, gcTime: 0, retry: false })
   const [mode, setMode] = useState<Mode>(null)
   const collections = useQuery({ queryKey: ['token-collections'], queryFn: api.collections, enabled: mode === 'create', retry: false })
@@ -102,9 +104,10 @@ export function AgentTokens() {
       <div className="token-actions flex flex-wrap items-center gap-2">
         <AgentPromptCopy />
         <Button variant="outline" size="icon-sm" aria-label={t('tokens.refresh')} disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw /></Button>
-        <Button size="sm" disabled={busy} onClick={() => { setError(''); setMode('create') }}><Plus />{t('tokens.create')}</Button>
+        <Button size="sm" disabled={busy || isSandbox} title={isSandbox ? t('common:sandbox.readOnlyNotice') : undefined} onClick={() => { setError(''); setMode('create') }}><Plus />{t('tokens.create')}</Button>
       </div>
     </header>
+    {isSandbox && <p className="mb-3 text-xs text-muted-foreground">{t('common:sandbox.readOnlyNotice')}</p>}
     {!mode && error && <p role="alert" className="text-destructive">{error}</p>}
     {query.isError ? <p role="alert">{t('tokens.failure')}</p> : query.isPending ? <p>{t('tokens.load')}</p> :
       <table aria-label={t('tokens.title')}>
@@ -123,10 +126,10 @@ export function AgentTokens() {
             {row.revokedAt && <small>{date(row.revokedAt)}</small>}</td>
           <td><div className="grid gap-1">
             {row.status === 'active' && !row.replacedByTokenId &&
-              <Button size="sm" variant="outline" disabled={busy} title={t('tokens.rotateHint')} onClick={() => void rotate(row)}>
+              <Button size="sm" variant="outline" disabled={busy || isSandbox} title={isSandbox ? t('common:sandbox.readOnlyNotice') : t('tokens.rotateHint')} onClick={() => void rotate(row)}>
                 {t('tokens.rotate')}
               </Button>}
-            {(row.status === 'active' || row.status === 'issuer_inactive') && <Button size="sm" variant="outline" onClick={() => { setError(''); setMode(row) }} disabled={busy}>{t('tokens.revoke')}</Button>}
+            {(row.status === 'active' || row.status === 'issuer_inactive') && <Button size="sm" variant="outline" onClick={() => { setError(''); setMode(row) }} disabled={busy || isSandbox} title={isSandbox ? t('common:sandbox.readOnlyNotice') : undefined}>{t('tokens.revoke')}</Button>}
           </div></td>
         </tr>)}
         {!query.data.length && <tr><td colSpan={7} className="text-center text-muted-foreground">{t('tokens.empty')}</td></tr>}</tbody>

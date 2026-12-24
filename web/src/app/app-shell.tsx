@@ -5,6 +5,7 @@ import { useAuth } from '@/features/auth/auth-gate'
 import { Button } from '@/components/ui/button'
 import { APP_LANGUAGES, getAppLanguage, setAppLanguage, type AppLanguage } from '@/i18n/language'
 import { ThemeSwitch } from './theme-switch'
+import { SandboxBanner } from '@/sandbox/sandbox-banner'
 import { ArrowLeft, ChevronRight, ClipboardCheck, Database, FileText, Layers3, LayoutDashboard, PlayCircle, Settings2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -70,6 +71,7 @@ function MainNav() {
 
 export function AppShell() {
   const { t, i18n } = useTranslation(['common', 'app'])
+  const { isSandbox } = useAuth()
   const location = useLocation()
   const main = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
@@ -144,6 +146,7 @@ export function AppShell() {
       </aside>
 
       <div className="app-column">
+        {isSandbox && <SandboxBanner />}
         <header className="topbar">
           <div role="group" className="topbar-context" aria-label={t('aria.currentPage')}>
             {contextualBackTarget && <NavLink end className="topbar-back" to={contextualBackTarget} aria-label={contextualBackLabel} title={contextualBackLabel}><ArrowLeft /></NavLink>}

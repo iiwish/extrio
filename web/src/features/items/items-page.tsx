@@ -25,10 +25,12 @@ import {
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useAuth } from '@/features/auth/auth-gate'
 import { useWorkspaceLink } from '@/lib/workspace-navigation'
 
 export function ItemsPage() {
   const { t } = useTranslation('items')
+  const { isSandbox } = useAuth()
   const [searchParams] = useSearchParams()
   const search = searchParams.get('q') ?? ''
   const decision = searchParams.get('decision') ?? 'all'
@@ -109,7 +111,7 @@ export function ItemsPage() {
           <Button variant="outline" size="icon-sm" aria-label={t('common:action.refresh')} title={t('common:action.refresh')} disabled={query.isFetching} onClick={() => void query.refetch()}><RefreshCw /></Button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" disabled={exportMutation.isPending} aria-label={t('export.aria')}>
+              <Button variant="outline" size="sm" disabled={exportMutation.isPending || isSandbox} title={isSandbox ? t('common:sandbox.readOnlyNotice') : undefined} aria-label={t('export.aria')}>
                 {exportMutation.isPending ? <LoaderCircle className="animate-spin" /> : <Download />}{t('export.title')}
               </Button>
             </DropdownMenuTrigger>

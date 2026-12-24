@@ -72,7 +72,7 @@ function Changes({ p }: { p: Proposal }) {
 
 function ProposalReview({ id, onDecided }: { id: string; onDecided: () => void }) {
   const { t, i18n } = useTranslation('common', { keyPrefix: 'proposals' })
-  const { user, authEnabled } = useAuth()
+  const { user, authEnabled, isSandbox } = useAuth()
   const [note, setNote] = useState('')
   const [confirm, setConfirm] = useState<Decision | null>(null)
   const cache = useQueryClient()
@@ -129,7 +129,7 @@ function ProposalReview({ id, onDecided }: { id: string; onDecided: () => void }
             </DialogFooter>
           </DialogContent>
         </Dialog>
-      </footer> : <p>{t('human')}</p>)}
+      </footer> : <p className="text-muted-foreground text-xs">{isSandbox ? t('sandbox.readOnlyNotice', { keyPrefix: '' }) : t('human')}</p>)}
       <h3>{t('rationale')}</h3><p className="whitespace-pre-wrap">{p.rationale}</p>
       <Changes p={p} />
       {p.decidedByUserId && <footer>

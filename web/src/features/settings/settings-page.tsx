@@ -13,9 +13,9 @@ import { ModelSettingsPage, SystemSettingsPage } from './model-settings-page'
 export function SettingsPage() {
   const { t } = useTranslation('settings')
   const [params, setParams] = useSearchParams()
-  const { user, authEnabled } = useAuth()
-  const manageTokens = authEnabled && user.role === 'administrator'
-  const access = canReadProfiles(authEnabled, user.role)
+  const { user, authEnabled, isSandbox } = useAuth()
+  const manageTokens = (authEnabled && user.role === 'administrator') || isSandbox
+  const access = canReadProfiles(authEnabled, user.role, isSandbox)
   const operations = ['administrator', 'engineer'].includes(user.role)
   const requested = params.get('tab')
   const allowed = ((requested === 'destinations' || requested === 'alerts' || requested === 'network') && operations) ||

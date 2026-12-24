@@ -6,9 +6,12 @@ import type { AuthState, AuthUser } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { sandboxUser } from '@/sandbox/sandbox-data'
+import { exitSandbox } from '@/sandbox/sandbox-mode'
 
 interface AuthContextValue {
   authEnabled: boolean
+  isSandbox: boolean
   user: AuthUser
   logout: () => Promise<void>
 }
@@ -20,10 +23,28 @@ const developmentUser: AuthUser = {
   role: 'administrator',
 }
 
-const AuthContext = createContext<AuthContextValue>({ authEnabled: false, user: developmentUser, logout: async () => {} })
+const AuthContext = createContext<AuthContextValue>({
+  authEnabled: false,
+  isSandbox: false,
+  user: developmentUser,
+  logout: async () => {},
+})
 
 export function useAuth() {
   return useContext(AuthContext)
+}
+
+export function SandboxGate({ children }: { children: ReactNode }) {
+  return (
+    <AuthContext.Provider value={{
+      authEnabled: false,
+      isSandbox: true,
+      user: sandboxUser,
+      logout: async () => { exitSandbox('/landing') },
+    }}>
+      {children}
+    </AuthContext.Provider>
+  )
 }
 
 function AuthForm({ state, onAuthenticated }: { state: AuthState; onAuthenticated: (state: AuthState) => void }) {
@@ -157,7 +178,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [loadState])
 
   if (loadError) {
-    return <main className="auth-screen"><section className="auth-panel auth-unavailable"><AlertCircle /><h1>{t('error.unavailableTitle')}</h1><p>{loadError}</p><Button variant="outline" onClick={loadState}>{t('action.retry', { ns: 'common' })}</Button></section></main>
+    return (
+      <main className="auth-screen">
+        <section className="auth-panel auth-unavailable">
+          <AlertCircle />
+          <h1>{t('error.unavailableTitle')}</h1>
+          <p>{loadError}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={loadState}>{t('action.retry', { ns: 'common' })}</Button>
+            <Button asChild><a href="/sandbox">{t('sandbox.tryLiveSandbox', { ns: 'common' })}</a></Button>
+            <Button asChild variant="ghost"><a href="/landing">{t('sandbox.backToLanding', { ns: 'common' })}</a></Button>
+          </div>
+        </section>
+      </main>
+    )
   }
   if (!state) {
     return <main className="auth-screen" aria-label={t('state.connecting')}><LoaderCircle className="auth-loader animate-spin" /></main>
@@ -171,7 +205,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     await loadState()
   }
 
-  return <AuthContext.Provider value={{ authEnabled: state.authEnabled, user: state.user, logout }}>
+  return <AuthContext.Provider value={{ authEnabled: state.authEnabled, isSandbox: false, user: state.user, logout }}>
     {children}
     {state.authEnabled && <PasswordConfirmation key={state.user.id} />}
   </AuthContext.Provider>

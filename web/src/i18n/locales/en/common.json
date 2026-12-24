@@ -412,5 +412,20 @@
     "historyDesc": "All immutable version releases, output schemas, and frozen fields",
     "noVersions": "No published versions yet",
     "frozenFields": "Frozen Fields ({{count}})"
+  },
+  "sandbox": {
+    "bannerAria": "Read-only Live Sandbox status bar",
+    "bannerTitle": "Read-only Live Sandbox",
+    "bannerSubtitle": "Isolated sample data (Release Notes & Security Advisories), zero backend mutations",
+    "quickstartAction": "Local 1-Min Quickstart",
+    "backToLanding": "Back to Landing",
+    "tryLiveSandbox": "Try Live Sandbox",
+    "quickstartTitle": "Start Extrio Locally in 1 Minute",
+    "quickstartDescription": "Run the full read/write control plane, Ed25519 signed execution, and DuckDB SQL analytics on your machine.",
+    "quickstartHint": "Open http://localhost:8080 after startup to create an administrator, or run `extrio quickstart` locally for full read/write execution.",
+    "copyCommand": "Copy command",
+    "copied": "Copied",
+    "openDocs": "View documentation",
+    "readOnlyNotice": "Read-only Live Sandbox — run `extrio quickstart` locally for full read/write execution."
   }
 }

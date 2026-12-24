@@ -3,9 +3,10 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight, ArrowUpRight, Bot, Boxes, Braces, CheckCircle2, Database,
-  FileKey2, Globe2, Layers, LockKeyhole, ShieldCheck, Sparkles, Terminal,
+  FileKey2, Globe2, Layers, LockKeyhole, Play, ShieldCheck, Sparkles, Terminal,
 } from 'lucide-react'
 import { setAppLanguage } from '@/i18n/language'
+import { enterSandbox } from '@/sandbox/sandbox-mode'
 import './landing.css'
 
 const repo = 'https://github.com/iiwish/extrio'
@@ -39,6 +40,12 @@ export function Landing() {
     [LockKeyhole, 'AccessProfileVersion', copy('隔离目标侧凭据', 'Isolated target credentials'), copy('凭据版本与加密密钥分层管理，支持密钥轮换。每次跳转都检查凭据发送范围，遇到 auth_expired 即熔断。', 'Separate credential versions from rotating encryption keys. Check credential scope at every redirect and stop on auth_expired.')],
   ] as const
 
+  const openSandbox = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    event.preventDefault()
+    enterSandbox()
+  }
+
   return <main className="landing" lang={i18n.language} id="top">
     <nav>
       <a href="#top"><Layers />Extrio</a>
@@ -47,6 +54,7 @@ export function Landing() {
       <a href="#agents">{copy('Agent 与数据面', 'Agents & data')}</a>
       <a href="#mcp">{copy('MCP 接入', 'MCP setup')}</a>
       <button onClick={() => setAppLanguage(en ? 'zh' : 'en')}><Globe2 />{en ? '中文' : 'English'}</button>
+      <a href="/sandbox" onClick={openSandbox}><Play />{copy('在线沙盒', 'Live Sandbox')}</a>
       <a href="/login">{copy('进入控制台', 'Console')} <ArrowUpRight /></a>
     </nav>
     <header>
@@ -54,6 +62,7 @@ export function Landing() {
       <h1>{title}</h1>
       <p>{copy('审核 AI 草稿，签名发布规则。采集时无需调用大模型。', 'Review AI drafts. Sign rules. Run without an LLM.')}</p>
       <div>
+        <a href="/sandbox" onClick={openSandbox}><Play />{copy('在线沙盒体验', 'Live Sandbox')}<ArrowRight /></a>
         <a href="#start">{copy('部署 Extrio', 'Deploy Extrio')}<ArrowRight /></a>
         <a href={docs}>{copy('查看文档', 'Documentation')}<ArrowUpRight /></a>
       </div>
@@ -96,7 +105,8 @@ export function Landing() {
     <section id="start">
       <div>
         <h2>{copy('自托管 Extrio', 'Self-host Extrio')}</h2>
-        <p>{copy('启动后在本机 8080 端口创建管理员。', 'Create the administrator account on localhost:8080.')}</p>
+        <p>{copy('可先在只读在线沙盒中体验核心闭环，或 1 分钟本地启动自托管实例（本机 8080 端口创建管理员）。', 'Explore the read-only Live Sandbox with zero setup, or self-host locally in 1 minute and create your administrator on localhost:8080.')}</p>
+        <a href="/sandbox" onClick={openSandbox}><Play />{copy('打开在线只读沙盒', 'Open Read-only Sandbox')}<ArrowRight /></a>
         <a href={docs}>{copy('部署文档', 'Setup guide')}<ArrowUpRight /></a>
         <a href={repo}>GitHub <ArrowUpRight /></a>
       </div>

@@ -1,7 +1,8 @@
 {
   "environment": {
     "mock": "Mock contract environment",
-    "live": "Live API mode"
+    "live": "Live API mode",
+    "sandbox": "Read-only Sandbox"
   },
   "error": {
     "connectionFailed": "Cannot reach the control plane. Confirm the local API is running or enable the mock contract environment.",

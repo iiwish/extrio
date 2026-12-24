@@ -1,4 +1,6 @@
 import i18next from 'i18next'
+import { resolveSandboxRequest, sandboxReadOnlyError } from '@/sandbox/sandbox-fetcher'
+import { isSandboxActive } from '@/sandbox/sandbox-mode'
 
 import type {
   OpsAlertChannel, OpsAlertInput, OpsAlertPatch, OpsAlertTestResult, AccessProfileVerification,
@@ -85,6 +87,7 @@ const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim()
 export const API_BASE_URL = (configuredBaseUrl || '/api/v1').replace(/\/$/, '')
 
 export function apiEnvironmentLabel() {
+  if (isSandboxActive()) return i18next.t('api:environment.sandbox')
   return import.meta.env.VITE_ENABLE_MOCKS === 'true'
     ? i18next.t('api:environment.mock')
     : i18next.t('api:environment.live')
@@ -118,6 +121,11 @@ export function onStepUp(confirm: () => Promise<boolean>) {
 }
 
 async function request<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
+  if (isSandboxActive()) {
+    const result = resolveSandboxRequest<T>(path, init)
+    if (result.ok) return result.data
+    throw new ApiRequestError(result.error, result.status)
+  }
   let response: Response
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -199,6 +207,9 @@ function itemQueryParams(query: ItemsQuery) {
 }
 
 export async function exportItemsDownload(query: ItemsExportQuery): Promise<Blob> {
+  if (isSandboxActive()) {
+    throw new ApiRequestError(sandboxReadOnlyError(), 403)
+  }
   const params = itemQueryParams(query)
   if (query.collectionId) params.set('collectionId', query.collectionId)
   params.set('format', query.format)
@@ -233,6 +244,9 @@ export interface EvidenceBundleQuery {
 }
 
 export async function downloadEvidenceBundle(collectorId: string, query: EvidenceBundleQuery = {}): Promise<Blob> {
+  if (isSandboxActive()) {
+    throw new ApiRequestError(sandboxReadOnlyError(), 403)
+  }
   const params = new URLSearchParams()
   for (const key of ['since', 'until', 'ruleVersionId'] as const) {
     const value = query[key]?.trim()
